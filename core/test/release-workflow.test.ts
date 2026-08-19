@@ -51,14 +51,34 @@ describe("GitLab release pipeline", () => {
     expect(workflow).toContain("apt-get install -y --no-install-recommends openssh-client python3 sqlite3");
   });
 
-  test("starts required CI after each job-token branch push without a persistent trigger token", () => {
+  test("lets GitLab start ordinary MR CI without a duplicate same-project trigger", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     const push = readFileSync(branchPush, "utf8");
-    expect(workflow).toContain('$CI_PIPELINE_SOURCE == "pipeline"');
-    expect(push).toContain('"$CI_API_V4_URL/projects/$CI_PROJECT_ID/trigger/pipeline"');
-    expect(push).toContain('JOB-TOKEN: $CI_JOB_TOKEN');
-    expect(push).toContain('--form-string "ref=$branch"');
+    expect(push).toContain("merge_request.create");
+    expect(workflow).not.toContain('$CI_PIPELINE_SOURCE == "pipeline"');
+    expect(push).not.toContain("trigger/pipeline");
+    expect(push).not.toContain("CI_API_V4_URL");
     expect(push).not.toContain("PIPELINE_TRIGGER_TOKEN");
+  });
+
+  test("recognizes a generated release in squash, fast-forward, and merge commits", () => {
+    const workflow = readFileSync(releaseWorkflow, "utf8");
+    expect(workflow).toContain(
+      '$CI_COMMIT_MESSAGE =~ /(^|\\n)chore\\(main\\): release(\\n|$)/',
+    );
+    expect(workflow).toContain(
+      '$CI_COMMIT_MESSAGE !~ /(^|\\n)chore\\(main\\): release(\\n|$)/',
+    );
+    expect(workflow).toContain('printf "%s\\n" "$CI_COMMIT_MESSAGE" | grep -qx "chore(main): release"');
+  });
+
+  test("links the generated changelog from the release merge request", () => {
+    const workflow = readFileSync(releaseWorkflow, "utf8");
+    const push = readFileSync(branchPush, "utf8");
+    expect(workflow).toContain(
+      'MR_DESCRIPTION="Release v${version}. Review the generated notes in [CHANGELOG.md](${CI_PROJECT_URL}/-/blob/release/main/CHANGELOG.md)."',
+    );
+    expect(push).toContain("merge_request.description=$MR_DESCRIPTION");
   });
 
   test("signs the checksum manifest with the GitLab OIDC identity", () => {
