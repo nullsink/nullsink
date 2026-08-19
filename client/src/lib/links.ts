@@ -2,7 +2,7 @@
 // is a one-line change rather than a hunt across pages.
 
 // Community links — used in the Layout header/footer and the home orient column (HomeOrient).
-export const GITHUB_URL = "https://github.com/nullsink/nullsink";
+export const SOURCE_URL = "https://gitlab.com/c99e/nullsink";
 export const DISCORD_URL = "https://discord.gg/7Y5YPQJnPD";
 export const MATRIX_URL = "https://matrix.to/#/#nullsink:matrix.org";
 

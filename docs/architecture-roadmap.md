@@ -1,7 +1,7 @@
 # Architecture roadmap
 
-Status source for [issue #58](https://github.com/nullsink/nullsink/issues/58). The
-diagram source is [`architecture-roadmap.html`](architecture-roadmap.html); the rendered
+This document is the status source for the boundary migration. The diagram source is
+[`architecture-roadmap.html`](architecture-roadmap.html); the rendered
 artifact is [`architecture-roadmap.png`](architecture-roadmap.png).
 
 ![nullsink architecture: current system and target app-box boundary](architecture-roadmap.png)

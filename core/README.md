@@ -46,7 +46,7 @@ regression — high value for the billing/ledger core. The config is committed (
 Stryker itself is **not** a dependency (it pulls a large Node tree), so install it on demand:
 
 ```sh
-# whole core — slow (~25 min; runs the full suite per mutant, so it's a periodic probe, not a per-PR gate)
+# whole core — slow (~25 min; runs the full suite per mutant, so it's a periodic probe, not a per-MR gate)
 bunx --package @stryker-mutator/core stryker run
 
 # scope to what you changed — fast

@@ -5,7 +5,7 @@
   "license": "AGPL-3.0-or-later",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nullsink/nullsink.git",
+    "url": "https://gitlab.com/c99e/nullsink.git",
     "directory": "core"
   },
   "homepage": "https://nullsink.is",

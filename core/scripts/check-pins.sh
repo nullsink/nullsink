@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Compare the pinned external versions in deploy/lib.sh against upstream's latest release and report any
-# that are behind. READ-ONLY, notify-only — never bumps anything. Run locally, or in CI (the check-pins
-# workflow opens an issue when this exits non-zero). Uses the public GitHub release API; unauthenticated
-# works (rate-limited) — CI passes a token via GH_TOKEN. Exit 0 = all current, 1 = something behind.
-# Human status lines go to stderr; stdout carries ONLY the markdown report (the issue body) when behind.
+# that are behind. READ-ONLY, notify-only — never bumps anything. Run locally, or in CI (a non-zero scheduled
+# job is the notification). Uses the public GitHub release API for these upstream projects; unauthenticated
+# works with rate limits, and GH_TOKEN can be supplied locally if needed. Exit 0 = current, 1 = behind.
+# Human status lines go to stderr; stdout carries ONLY the markdown report when behind.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,7 +13,7 @@ btc_pinned="$(pin BITCOIN_VERSION deploy/node-box/lib.sh)"
 xmr_pinned="$(pin MONERO_VERSION deploy/lib.sh)"
 tf_pinned="$(pin TINFOIL_PROXY_VERSION deploy/lib.sh)"   # Tinfoil verifying proxy keeps its leading v
 
-gh_get() {  # GET a URL, adding the auth header only when GH_TOKEN is set (CI); unauth works too (rate-limited)
+gh_get() {  # GET a URL, adding the auth header only when GH_TOKEN is set; unauth works too (rate-limited)
   if [ -n "${GH_TOKEN:-}" ]; then
     curl -fsSL -H "authorization: Bearer $GH_TOKEN" "$1"
   else
@@ -44,7 +44,7 @@ check "Monero CLI" "$xmr_pinned" monero-project/monero v
 check "tinfoil-proxy" "$tf_pinned" tinfoilsh/tinfoil-proxy ""   # empty prefix: keep the v on both sides
 
 if [ "$behind" -eq 1 ]; then
-  printf '%s' "$report"          # stdout: the markdown report (used as the issue body)
+  printf '%s' "$report"          # stdout: the markdown report printed in the failed scheduled job
   exit 1
 fi
 echo "all pins current" >&2
