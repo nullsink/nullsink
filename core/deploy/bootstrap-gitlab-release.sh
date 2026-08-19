@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# One-time bridge for an existing box whose installed v1.14.1 deploy tree still fetches nullsink releases
+# only from GitHub. Download and checksum-verify the GitLab-aware deploy bundle, then run its deploy.sh from
+# the temporary verified tree. That deploy installs the new tree in /opt/nullsink before continuing, so every
+# later release uses the ordinary /opt/nullsink/deploy/deploy.sh path.
+set -euo pipefail
+
+tag="${1:-}"
+release_base="${RELEASE_BASE_URL:-https://gitlab.com/c99e/nullsink/-/releases}"
+
+fail() {
+  echo "bootstrap: $*" >&2
+  exit 1
+}
+
+[ "$(id -u)" -eq 0 ] || fail "run as root: sudo bash bootstrap-gitlab-release.sh <vX.Y.Z>"
+[[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+  || fail "expected a stable release tag such as v1.15.0"
+
+for command in awk curl sha256sum tar; do
+  command -v "$command" >/dev/null || fail "$command is required"
+done
+
+umask 077
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+archive="deploy-${tag}.tar.gz"
+
+fetch() {
+  curl --fail --location --silent --show-error \
+    --proto '=https' --proto-redir '=https' \
+    "$release_base/$tag/downloads/$1" -o "$tmp/$1"
+}
+
+echo ">>> Fetching the GitLab deploy bridge for $tag"
+fetch "$archive"
+fetch SHA256SUMS
+
+awk -v expected="$archive" \
+  '$2 == expected && length($1) == 64 && $1 !~ /[^0-9a-fA-F]/ { found = 1 } END { exit !found }' \
+  "$tmp/SHA256SUMS" \
+  || fail "SHA256SUMS has no entry for $archive"
+(cd "$tmp" && sha256sum --check --ignore-missing SHA256SUMS) \
+  || fail "release checksum verification failed"
+
+mkdir "$tmp/extracted"
+tar --no-same-owner -xzf "$tmp/$archive" -C "$tmp/extracted"
+for required in deploy.sh lib.sh; do
+  [ -f "$tmp/extracted/deploy/$required" ] \
+    || fail "$archive is missing deploy/$required"
+done
+grep -Fq 'https://gitlab.com/c99e/nullsink/-/releases' "$tmp/extracted/deploy/lib.sh" \
+  || fail "$archive does not contain the GitLab-aware deploy library"
+
+# Preserve an operator-supplied public mirror for the verified tree's subsequent artifact downloads.
+export RELEASE_BASE_URL="$release_base"
+echo ">>> Running the verified GitLab-aware deploy for $tag"
+bash "$tmp/extracted/deploy/deploy.sh" "$tag"

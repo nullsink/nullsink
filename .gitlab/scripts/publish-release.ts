@@ -25,6 +25,7 @@ const assets = [
   `deploy-${tag}.tar.gz`,
   `nullsink-node-box-${tag}.tar.gz`,
   `nullsink-ui-${tag}.tar.gz`,
+  "bootstrap-gitlab-release.sh",
   "SHA256SUMS",
   "SHA256SUMS.sigstore.json",
 ];

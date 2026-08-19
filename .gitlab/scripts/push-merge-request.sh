@@ -11,6 +11,8 @@ shift 2
 : "${CI_SERVER_HOST:?CI_SERVER_HOST is required}"
 : "${CI_PROJECT_PATH:?CI_PROJECT_PATH is required}"
 : "${CI_DEFAULT_BRANCH:?CI_DEFAULT_BRANCH is required}"
+: "${CI_API_V4_URL:?CI_API_V4_URL is required}"
+: "${CI_PROJECT_ID:?CI_PROJECT_ID is required}"
 
 git config user.name "nullsink release bot"
 git config user.email "release-bot@nullsink.is"
@@ -33,3 +35,12 @@ git push --force "$push_url" "HEAD:refs/heads/$branch" \
   -o "merge_request.target=${CI_DEFAULT_BRANCH}" \
   -o "merge_request.title=$title" \
   -o merge_request.remove_source_branch
+
+# GitLab deliberately does not create a pipeline for a repository push authenticated with CI_JOB_TOKEN.
+# Start one explicitly on the just-pushed SHA. The job token keeps this credential short-lived and GitLab
+# records the new pipeline as a downstream `pipeline` source, which workflow:rules permits without re-running
+# either branch-generating automation job.
+curl --fail-with-body --silent --show-error --request POST \
+  --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+  --form-string "ref=$branch" \
+  "$CI_API_V4_URL/projects/$CI_PROJECT_ID/trigger/pipeline"
