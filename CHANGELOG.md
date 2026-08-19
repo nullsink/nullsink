@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.2](https://gitlab.com/c99e/nullsink/-/compare/v1.14.1...v1.14.2) (2026-08-19)
+
+### Bug Fixes
+
+* **ci:** complete GitLab release migration ([701f2dd](https://gitlab.com/c99e/nullsink/-/commit/701f2ddcdeec067b4a375718ed24cd2f78255dcc))
+* **ci:** repair generated release workflow ([8f9ca65](https://gitlab.com/c99e/nullsink/-/commit/8f9ca65d8f6908d3335ec6280ea60d5dc8c24085))
+
 ## [1.14.1](https://github.com/nullsink/nullsink/compare/v1.14.0...v1.14.1) (2026-08-15)
 
 
