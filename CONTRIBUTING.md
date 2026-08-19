@@ -7,7 +7,7 @@ high bar for correctness — especially anything touching the billing/ledger pat
 
 - **Money and privacy are load-bearing.** Changes to metering, holds/refunds, the ledger, the payment rails,
   header scrubbing, or logging get extra scrutiny. If a change could affect billing correctness or what the
-  service can see/retain, say so explicitly in the PR and add a test.
+  service can see/retain, say so explicitly in the merge request and add a test.
 - **Discuss large changes first.** Open an issue before a big refactor or a new feature so we can agree on the
   shape before you spend the effort.
 - **Security issues do not go in public issues/PRs.** Report them privately — see [SECURITY.md](SECURITY.md).
@@ -32,30 +32,43 @@ Install the pre-push hook so the same checks CI runs happen locally before a pus
 git config core.hooksPath .githooks
 ```
 
-A PR must pass typecheck + tests for both packages (CI enforces it).
+A merge request must pass typecheck + tests for both packages (CI enforces it).
+
+### One-time GitLab project settings
+
+- No project runner is required on GitLab.com: untagged jobs use its hosted Linux runners automatically.
+- Under **Settings → CI/CD → Job token permissions**, leave the current project in the allowlist, then in
+  the separate **Permissions** block enable **Allow Git push requests to the repository**.
+  The release and price-sync jobs then push only their generated branches with `CI_JOB_TOKEN`; no personal
+  access token or user password is stored in CI.
+- Keep `main` protected, require a successful pipeline, and use squash merging so the merge-request title is
+  the Conventional Commit subject seen by release automation.
+- After `.gitlab-ci.yml` is committed to GitLab, under **Build → Pipeline schedules**, add `0 7 * * *` on
+  `main` with the `schedule_task` input set to `sync-prices`, and `0 6 * * 1` on `main` with that input set
+  to `check-pins` (UTC). The pin check is notify-only: a stale pin makes
+  that scheduled job red and prints the report; it never changes a version or checksum.
 
 ## Releases
 
-Releases are automated with [release-please](https://github.com/googleapis/release-please) — you don't
-write the changelog or bump versions by hand.
+Releases are automated by the GitLab pipeline — you don't write the changelog or bump versions by hand.
 
-- Land work via **squash merge** with a Conventional Commit PR title (`feat(scope): …`, `fix: …`). The
-  squashed subject is the only thing release-please reads, so the title is what matters.
+- Land work via **squash merge** with a Conventional Commit merge-request title (`feat(scope): …`,
+  `fix: …`). The squashed subject is the release input, so the title is what matters.
 - Pinned runtime dependency updates use `deps(scope): …`, appear under **Maintenance**, and are patch-release
   units (for example, `deps(deploy): update pinned runtime dependencies`). Other operator-visible maintenance
   may use `chore(scope): …` and will appear in that section when a release is already being cut, but `chore`
-  alone does not trigger a release PR. Keep internal CI/test/style housekeeping under its own hidden type;
+  alone does not trigger a release MR. Keep internal CI/test/style housekeeping under its own hidden type;
   reserve “version bump” for nullsink's own release version.
-- release-please keeps an open "release PR" that bumps the version and regenerates `CHANGELOG.md` from the
-  commits since the last release. Merge it when you want to cut a release.
-- Merging the release PR tags `vX.Y.Z` and creates the GitHub Release; CI then builds and attaches the
-  two service binaries, read-only `nsk`, deploy tree, and client UI tarball (with `SHA256SUMS`).
+- `.gitlab/scripts/prepare-release.ts` keeps a `release/main` MR that bumps both package versions,
+  `core/deploy/setup.sh`, and `CHANGELOG.md` from commits since the last release. Merge it when you want to cut.
+- Merging that release MR tags `vX.Y.Z` and creates the GitLab Release. CI publishes the three service
+  binaries, read-only `nsk`, deploy tree, node bundle, client UI, `SHA256SUMS`, and its Sigstore bundle.
 
 Pre-1.0, `feat` and breaking changes bump the minor (`0.x`), `fix` bumps the patch.
 
 ## Licensing of contributions
 
-The whole repo is licensed **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)). By opening a pull request you
+The whole repo is licensed **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)). By opening a merge request you
 agree your contribution is licensed under that license (inbound=outbound) — no CLA, no copyright assignment,
 and no commit sign-off required.
 

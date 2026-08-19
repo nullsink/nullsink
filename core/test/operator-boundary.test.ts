@@ -31,7 +31,7 @@ test("the live database exception is limited to the two read-only views", () => 
 });
 
 test("release and deployment retain only the read-only nsk artifact", () => {
-  const release = readFileSync(`${ROOT}/.github/workflows/release.yml`, "utf8");
+  const release = readFileSync(`${ROOT}/.gitlab-ci.yml`, "utf8");
   const library = readFileSync(`${CORE}/deploy/lib.sh`, "utf8");
   const deploy = readFileSync(`${CORE}/deploy/deploy.sh`, "utf8");
 

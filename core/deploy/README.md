@@ -192,6 +192,12 @@ For live investigation, install `nsk` explicitly and run `sudo -u nullsink nsk �
 has group-read access to both stores but no write bit; the wrapper pins both isolated paths. It exposes only
 `balances` and `financials`; `/buy` remains the only supported way to create or add token credit.
 
-**Release fetch is plain `curl`.** The release helpers in `lib.sh` pull public GitHub Release assets
-over HTTPS and verify them against `SHA256SUMS` — no `gh`, no auth on the box. Build provenance is attested
-in CI (`release.yml`); verify off-box with `gh attestation verify <file> --repo nullsink/nullsink`.
+**Release fetch is plain `curl`.** The release helpers in `lib.sh` pull public GitLab Release assets over
+HTTPS and verify them against `SHA256SUMS` — no forge CLI or auth on the box. GitHub-era tags fall back to
+their original public assets. New checksum manifests are signed in CI with GitLab OIDC; verify off-box with:
+
+```sh
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity 'https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main' \
+  --certificate-oidc-issuer 'https://gitlab.com'
+```

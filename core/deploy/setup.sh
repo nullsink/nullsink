@@ -30,15 +30,14 @@ PENDING=()
 todo() { PENDING+=("$1"); note "$1"; }                  # inline warning AND add to the end-of-run checklist
 
 # --- Pinned external toolchain (bump deliberately) ---
-# nullsink app release: the GitHub Release tag whose self-contained binary the box runs (fetched + checksum-
-# verified + activated by install_binary). AUTO-BUMPED to each release by release-please — the
-# `x-release-please-version` annotation on the line below + the generic extra-files entry in
-# release-please-config.json — so a fresh bootstrap installs the current release without a manual edit.
+# nullsink app release: the GitLab Release tag whose self-contained binary the box runs (fetched + checksum-
+# verified + activated by install_binary). AUTO-BUMPED in the generated release MR by
+# .gitlab/scripts/prepare-release.ts so a fresh bootstrap installs the current release without a manual edit.
 # deploy/deploy.sh <tag> rolls an existing box to any tag. Env-overridable so a re-run can pin a specific
 # release WITHOUT editing this file (and without downgrading a box already past the default):
 # `sudo env RELEASE_TAG=vX.Y.Z deploy/setup.sh` — e.g. adding a setup-only component (the tinfoil-proxy
 # attestation sidecar) onto a newer box, or staging an RC.
-RELEASE_TAG="${RELEASE_TAG:-v1.14.1}" # x-release-please-version
+RELEASE_TAG="${RELEASE_TAG:-v1.14.1}"
 # All external dependency pins and verified installers live in lib.sh. setup.sh uses them for bootstrap;
 # upgrade-component.sh uses the same definitions for narrow day-two upgrades, so the two paths cannot drift.
 # --- Env/rail helpers. ---
@@ -182,7 +181,7 @@ fi
 step "Configuring tinfoil-proxy (enclave attestation sidecar)"
 # Install + enable the local verifying proxy when the Tinfoil rail is active, BEFORE the app (re)start below so
 # the app's first Tinfoil request reaches a ready proxy (and the flipped TINFOIL_BASE_URL resolves). The unit
-# was refreshed by install_units above. GUARDED like the binary install: a transient GitHub/Tinfoil fetch
+# was refreshed by install_units above. GUARDED like the binary install: a transient Tinfoil release fetch
 # failure must NOT abort the bootstrap — Tinfoil simply fails closed until it's installed; OpenAI/Anthropic are
 # unaffected. To bump the proxy, bump the pin above + re-run setup.sh (the rail-daemon model — deploy.sh refreshes
 # the unit but never installs this binary).

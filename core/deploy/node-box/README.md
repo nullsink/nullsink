@@ -11,7 +11,7 @@ alerting stack.
 
 Fresh-host provisioning is intentionally not implemented as an imperative shell script. It will move to
 the Ansible role tracked in issue #162; until then, this bundle supports existing nodes only. Verify its
-checksum and GitHub build attestation before use.
+checksum against the GitLab-OIDC-signed `SHA256SUMS` manifest before use.
 
 The app box must configure an explicit HTTP(S) `BITCOIN_RPC_URL` for the node. App releases neither ship
 nor manage bitcoind.

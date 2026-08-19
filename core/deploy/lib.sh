@@ -9,14 +9,23 @@ PAYMENTS_ENV_FILE="${PAYMENTS_ENV_FILE:-/etc/nullsink-payments.env}"
 BACKUP_ENV_FILE="${BACKUP_ENV_FILE:-/etc/nullsink-backup.env}"
 MONITOR_ENV_FILE="${MONITOR_ENV_FILE:-/etc/nullsink-monitor.env}"
 
-# The GitHub repo slug the box pulls release assets from — single source of truth for release fetch helpers.
-# Env-overridable so a public fork/mirror can point elsewhere without editing this file.
-REPO="${REPO:-nullsink/nullsink}"
+# Public GitLab Release base used by every nullsink artifact fetch. Env-overridable so a public fork or
+# mirror can point elsewhere without editing this file. The GitHub base is a read-only compatibility path
+# for tags published before the forge migration; new releases are published only on GitLab.
+RELEASE_BASE_URL="${RELEASE_BASE_URL:-https://gitlab.com/c99e/nullsink/-/releases}"
+LEGACY_RELEASE_BASE_URL="${LEGACY_RELEASE_BASE_URL:-https://github.com/nullsink/nullsink/releases/download}"
 
-# Fetch one PUBLIC Release asset $2 for tag $1 into dir $3. The repo is public, so a plain unauthenticated
-# curl works — no gh, no auth on the box. -L follows GitHub's 302 to the asset CDN; -f fails the pipeline
-# on a 404/5xx. Callers still `test -f` + `verify_sums` what lands here.
-fetch_asset() { curl -fsSL "https://github.com/$REPO/releases/download/$1/$2" -o "$3/$2"; }
+# Fetch one PUBLIC Release asset $2 for tag $1 into dir $3. GitLab's direct asset links are backed by its
+# Generic Package registry and need no auth. Fall back only when GitLab has no migrated release for an old
+# GitHub-era tag. Callers still `test -f` + `verify_sums` what lands here.
+fetch_asset() {
+  local tag="$1" asset="$2" dest="$3/$2"
+  if curl -fsSL "$RELEASE_BASE_URL/$tag/downloads/$asset" -o "$dest"; then
+    return 0
+  fi
+  rm -f -- "$dest"
+  curl -fsSL "$LEGACY_RELEASE_BASE_URL/$tag/$asset" -o "$dest"
+}
 
 # Verify downloaded assets against a SHA256SUMS in $1, running from that dir. The checksum is the ONLY thing
 # standing between a corrupted or tampered download and an installed+activated binary, so it must fail LOUD and

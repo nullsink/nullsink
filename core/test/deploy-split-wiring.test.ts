@@ -10,7 +10,11 @@ import { fileURLToPath } from "node:url";
 const deploy = (name: string) => fileURLToPath(new URL(`../deploy/${name}`, import.meta.url));
 const src = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.meta.url));
 const releaseWorkflow = readFileSync(
-  fileURLToPath(new URL("../../.github/workflows/release.yml", import.meta.url)),
+  fileURLToPath(new URL("../../.gitlab-ci.yml", import.meta.url)),
+  "utf8",
+);
+const releasePublisher = readFileSync(
+  fileURLToPath(new URL("../../.gitlab/scripts/publish-release.ts", import.meta.url)),
   "utf8",
 );
 
@@ -337,10 +341,8 @@ test("release archives and root extraction cannot inherit the CI runner identity
   );
 });
 
-test("the release publishes and attests all three service binaries", () => {
-  const checksum = releaseWorkflow.match(/- name: checksum[\s\S]*?(?=\n\s+- name:)/)?.[0] ?? "";
-  const attestation = releaseWorkflow.match(/- name: attest build provenance[\s\S]*?(?=\n\s+- name:)/)?.[0] ?? "";
-  const upload = releaseWorkflow.match(/gh release upload "\$TAG"[\s\S]*?--clobber/)?.[0] ?? "";
+test("the release publishes all three service binaries and signs their checksum manifest", () => {
+  const checksum = releaseWorkflow.match(/sha256sum nullsink-[^\n]+/)?.[0] ?? "";
 
   for (const binary of [
     "nullsink-ledger-linux-x64",
@@ -348,14 +350,15 @@ test("the release publishes and attests all three service binaries", () => {
     "nullsink-payments-linux-x64",
   ]) {
     expect(checksum).toContain(binary);
-    expect(attestation).toContain(binary);
-    expect(upload).toContain(binary);
+    expect(releasePublisher).toContain(`"${binary}"`);
   }
+  expect(releaseWorkflow).toContain("cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json");
+  expect(releasePublisher).toContain('"SHA256SUMS.sigstore.json"');
   expect(releaseWorkflow).toContain(
     'mv core/nullsink-proxy-linux-x64 core/nullsink-ledger-linux-x64 core/nullsink-payments-linux-x64 core/nsk-linux-x64 .',
   );
   expect(releaseWorkflow).toContain(
-    "ledger + proxy + payments services",
+    "nullsink-ledger-linux-x64",
   );
 });
 

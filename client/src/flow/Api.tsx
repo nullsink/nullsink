@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { Layout } from "../Layout.tsx";
 import { AnthropicMark, CodeBlock, Copy, KvRow, ModelChip, Ns, OpenAiMark, SquareGlyph, TinfoilMark } from "../ui.tsx";
-import { EXT, GITHUB_URL } from "../lib/links.ts";
+import { EXT, SOURCE_URL } from "../lib/links.ts";
 
 // /api — the API reference, read as TWO WIRE FORMATS side by side. The left rail is always Anthropic
 // Messages, the right rail is always OpenAI-compatible; each format-specific concept (auth, endpoints,
@@ -321,7 +321,7 @@ export function Api() {
             Wiring up an agent? Setup for <strong>Claude Code</strong>, <strong>Hermes</strong>,{" "}
             <strong>OpenClaw</strong> and <strong>Pi</strong> — including the Claude adaptive-thinking config —
             is in the{" "}
-            <a href={`${GITHUB_URL}#connect-a-client`} {...EXT}>
+            <a href={`${SOURCE_URL}#connect-a-client`} {...EXT}>
               integration guide
             </a>
             .
@@ -376,8 +376,8 @@ export function Api() {
         </ul>
         <p className="band-note">
           Need a stripped feature or an unlisted model? Open a{" "}
-          <a href={GITHUB_URL} {...EXT}>
-            GitHub issue
+          <a href={`${SOURCE_URL}/-/issues/new`} {...EXT}>
+            GitLab issue
           </a>
           .
         </p>

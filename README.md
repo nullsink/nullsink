@@ -186,9 +186,9 @@ git config core.hooksPath .githooks
 
 ## Deploy
 
-Boxes run only verified release artifacts — no source, no Bun on the box. A git tag
-(`vX.Y.Z`) triggers `.github/workflows/release.yml`, which builds the self-contained linux-x64
-artifacts and publishes them as a GitHub Release:
+Boxes run only verified release artifacts — no source, no Bun on the box. Merging the generated
+`chore(main): release` merge request runs the release job in `.gitlab-ci.yml`, creates the versioned git tag,
+and publishes the self-contained linux-x64 artifacts as a GitLab Release:
 
 - **`nullsink-ledger-linux-x64`** — the ledger trust domain: balances, holds, sessions, and applied credits.
 - **`nullsink-proxy-linux-x64`** — the stateless proxy trust domain: metered `/v1` forwarding and `/balance`.
@@ -198,6 +198,7 @@ artifacts and publishes them as a GitHub Release:
 - **`nullsink-node-box-<tag>.tar.gz`** — standalone Bitcoin Core node day-two tooling; never installed on the app box.
 - **`nullsink-ui-<tag>.tar.gz`** — the static purchase UI (`client/dist`); Caddy serves it at the edge.
 - **`SHA256SUMS`** — checksums over the seven artifacts; the box verifies with `sha256sum -c` before installing.
+- **`SHA256SUMS.sigstore.json`** — GitLab OIDC/Sigstore signature bundle for authenticating the checksum manifest off-box.
 
 On a box, `core/deploy/deploy.sh <tag>` fetches and checksum-verifies those artifacts,
 atomically swaps all three binary symlinks in lockstep plus the UI symlink, refreshes the
