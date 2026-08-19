@@ -6,6 +6,8 @@ const titleScript = fileURLToPath(new URL("../../.gitlab/scripts/check-merge-req
 const releaseWorkflow = fileURLToPath(new URL("../../.gitlab-ci.yml", import.meta.url));
 const releasePreparer = fileURLToPath(new URL("../../.gitlab/scripts/prepare-release.ts", import.meta.url));
 const releasePublisher = fileURLToPath(new URL("../../.gitlab/scripts/publish-release.ts", import.meta.url));
+const branchPush = fileURLToPath(new URL("../../.gitlab/scripts/push-merge-request.sh", import.meta.url));
+const gitLabBootstrap = fileURLToPath(new URL("../deploy/bootstrap-gitlab-release.sh", import.meta.url));
 
 function checkTitle(title: string) {
   return Bun.spawnSync(["bash", titleScript, title], { stdout: "pipe", stderr: "pipe" });
@@ -49,6 +51,16 @@ describe("GitLab release pipeline", () => {
     expect(workflow).toContain("apt-get install -y --no-install-recommends openssh-client python3 sqlite3");
   });
 
+  test("starts required CI after each job-token branch push without a persistent trigger token", () => {
+    const workflow = readFileSync(releaseWorkflow, "utf8");
+    const push = readFileSync(branchPush, "utf8");
+    expect(workflow).toContain('$CI_PIPELINE_SOURCE == "pipeline"');
+    expect(push).toContain('"$CI_API_V4_URL/projects/$CI_PROJECT_ID/trigger/pipeline"');
+    expect(push).toContain('JOB-TOKEN: $CI_JOB_TOKEN');
+    expect(push).toContain('--form-string "ref=$branch"');
+    expect(push).not.toContain("PIPELINE_TRIGGER_TOKEN");
+  });
+
   test("signs the checksum manifest with the GitLab OIDC identity", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     expect(workflow).toContain("SIGSTORE_ID_TOKEN:");
@@ -65,5 +77,17 @@ describe("GitLab release pipeline", () => {
     const publisher = readFileSync(releasePublisher, "utf8");
     expect(publisher).toContain('direct_asset_path: `/${asset}`');
     expect(publisher).toContain('link_type: "package"');
+  });
+
+  test("publishes a checksum-listed bridge for the first GitLab-only deployment", () => {
+    const workflow = readFileSync(releaseWorkflow, "utf8");
+    const publisher = readFileSync(releasePublisher, "utf8");
+    const bootstrap = readFileSync(gitLabBootstrap, "utf8");
+    expect(workflow).toContain('bootstrap-gitlab-release.sh > SHA256SUMS');
+    expect(publisher).toContain('"bootstrap-gitlab-release.sh"');
+    expect(bootstrap).toContain('sha256sum --check --ignore-missing SHA256SUMS');
+    expect(bootstrap.indexOf("sha256sum --check")).toBeLessThan(
+      bootstrap.indexOf('bash "$tmp/extracted/deploy/deploy.sh" "$tag"'),
+    );
   });
 });

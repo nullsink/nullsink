@@ -7,7 +7,7 @@ import { DISCORD_URL, EXT, MATRIX_URL, SOURCE_URL } from "./lib/links.ts";
 // adoption pages (api → models). The footer opens with the
 // never-collect chips — the site-wide trust signature (red = the "hard absolute" grammar: short,
 // unqualified negations only; anything needing a caveat stays off the row) — then the policy links
-// (privacy + terms) on the left and the community links (GitLab, Discord, Matrix) on the right; external
+// (privacy + terms) on the left and the community links (source, Discord, Matrix) on the right; external
 // <a> navigations are unaffected by the strict CSP.
 export function Layout({
   children,
@@ -52,7 +52,7 @@ export function Layout({
           </nav>
           <nav className="foot-links" aria-label="community">
             <a href={SOURCE_URL} {...EXT}>
-              gitlab
+              source
             </a>
             <a href={DISCORD_URL} {...EXT}>
               discord

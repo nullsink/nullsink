@@ -115,6 +115,35 @@ cannot install or manage bitcoind. (The lint runner lives in
 
 ## One-time boundary migrations
 
+### First GitLab-only release
+
+The deploy tree installed by the last GitHub release (`v1.14.1`) only knows the old GitHub asset URL. For the
+first release published exclusively on GitLab, download the release's standalone bridge and checksum manifest,
+verify the bridge before running it, then let it fetch and verify the GitLab-aware deploy bundle:
+
+```sh
+tag=vX.Y.Z
+base="https://gitlab.com/c99e/nullsink/-/releases/$tag/downloads"
+bootstrap_dir="$(mktemp -d)"
+curl -fsSL "$base/SHA256SUMS" -o "$bootstrap_dir/SHA256SUMS"
+curl -fsSL "$base/bootstrap-gitlab-release.sh" -o "$bootstrap_dir/bootstrap-gitlab-release.sh"
+(cd "$bootstrap_dir" && awk '$2 == "bootstrap-gitlab-release.sh" && length($1) == 64 { found = 1 } END { exit !found }' SHA256SUMS && \
+  sha256sum --check --ignore-missing SHA256SUMS)
+sudo bash "$bootstrap_dir/bootstrap-gitlab-release.sh" "$tag"
+rm -r -- "$bootstrap_dir"
+```
+
+The bridge does not install unchecked code: it downloads `deploy-<tag>.tar.gz`, verifies it against the release
+manifest, and runs `deploy.sh` from that temporary verified bundle. The normal health gate and rollback remain
+in force. The verified deploy replaces `/opt/nullsink/deploy` with its GitLab-aware version before continuing;
+all later releases use the usual command:
+
+```sh
+sudo /opt/nullsink/deploy/deploy.sh vX.Y.Z
+```
+
+Old tags continue to fall back to their historical GitHub Release assets.
+
 The installed pre-Step-4 `deploy.sh` cannot contain the new refusal gate retroactively. For this one boundary-
 crossing release, verify the new `deploy-<tag>.tar.gz` off-box, copy it to the app box, extract it into a temporary
 directory, and run `deploy.sh <tag>` from there — **not** the old `/opt/nullsink/deploy/deploy.sh`. It installs the

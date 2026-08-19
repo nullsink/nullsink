@@ -61,8 +61,12 @@ Releases are automated by the GitLab pipeline — you don't write the changelog 
   reserve “version bump” for nullsink's own release version.
 - `.gitlab/scripts/prepare-release.ts` keeps a `release/main` MR that bumps both package versions,
   `core/deploy/setup.sh`, and `CHANGELOG.md` from commits since the last release. Merge it when you want to cut.
+- GitLab does not emit pipelines for repository pushes made with `CI_JOB_TOKEN`, so the branch-generation
+  helper immediately starts a same-branch pipeline through GitLab's trigger API. Generated release and
+  price-sync MRs therefore receive required typecheck, test, build, and lint coverage without a PAT.
 - Merging that release MR tags `vX.Y.Z` and creates the GitLab Release. CI publishes the three service
-  binaries, read-only `nsk`, deploy tree, node bundle, client UI, `SHA256SUMS`, and its Sigstore bundle.
+  binaries, read-only `nsk`, deploy tree, node bundle, client UI, first-GitLab-release bootstrap,
+  `SHA256SUMS`, and its Sigstore bundle.
 
 Pre-1.0, `feat` and breaking changes bump the minor (`0.x`), `fix` bumps the patch.
 
