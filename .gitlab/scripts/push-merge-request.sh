@@ -11,6 +11,8 @@ shift 2
 : "${CI_SERVER_HOST:?CI_SERVER_HOST is required}"
 : "${CI_PROJECT_PATH:?CI_PROJECT_PATH is required}"
 : "${CI_DEFAULT_BRANCH:?CI_DEFAULT_BRANCH is required}"
+: "${CI_API_V4_URL:?CI_API_V4_URL is required}"
+: "${CI_PROJECT_ID:?CI_PROJECT_ID is required}"
 
 git config user.name "nullsink release bot"
 git config user.email "release-bot@nullsink.is"
@@ -28,6 +30,18 @@ fi
 
 git commit -m "$title"
 push_url="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
+
+# Creating a new MR starts merge-request CI, but force-refreshing an existing job-token branch does not.
+# Remember whether this is an update so we can start exactly one current-SHA downstream pipeline afterward.
+branch_existed=false
+ls_remote_status=0
+git ls-remote --exit-code "$push_url" "refs/heads/$branch" >/dev/null 2>&1 || ls_remote_status=$?
+case "$ls_remote_status" in
+  0) branch_existed=true ;;
+  2) ;;
+  *) echo "failed to check whether remote branch $branch exists" >&2; exit "$ls_remote_status" ;;
+esac
+
 push_options=(
   -o merge_request.create
   -o "merge_request.target=${CI_DEFAULT_BRANCH}"
@@ -38,7 +52,13 @@ if [[ -n "${MR_DESCRIPTION:-}" ]]; then
   push_options+=(-o "merge_request.description=$MR_DESCRIPTION")
 fi
 
-# Creating or updating the merge request starts its ordinary merge-request pipeline. Do not also call the
-# pipeline trigger API: that produces a redundant downstream pipeline and can make this generator job fail
-# after the merge request and its real pipeline were already created successfully.
 git push --force "$push_url" "HEAD:refs/heads/$branch" "${push_options[@]}"
+
+if [[ "$branch_existed" == true ]]; then
+  # The trigger endpoint requires the job token as its `token` form field. This remains short-lived and
+  # creates a downstream `pipeline` source; no personal access token or persistent trigger token is stored.
+  curl --fail-with-body --silent --show-error --request POST \
+    --form-string "token=$CI_JOB_TOKEN" \
+    --form-string "ref=$branch" \
+    "$CI_API_V4_URL/projects/$CI_PROJECT_ID/trigger/pipeline"
+fi

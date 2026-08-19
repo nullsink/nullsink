@@ -25,6 +25,9 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # A job-token push cannot emit another push pipeline. Existing bot branches are refreshed through the
+    # trigger API instead; admit that current-SHA downstream pipeline before suppressing duplicate branches.
+    - if: '$CI_PIPELINE_SOURCE == "pipeline"'
     - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
       when: never
     - if: '$CI_COMMIT_BRANCH'
@@ -87,12 +90,13 @@ lint:
     - scripts/lint.sh
 
 # Every successful push to main refreshes one release MR from the Conventional Commits since the latest
-# stable tag. The job-token push creates or updates the MR, which starts its ordinary merge-request pipeline.
+# stable tag. A newly created MR starts ordinary MR CI; an existing job-token branch gets one downstream
+# current-SHA pipeline because GitLab does not emit an MR pipeline when that branch is force-refreshed.
 prepare-release:
   stage: automation
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends ca-certificates git
+    - apt-get install -y --no-install-recommends ca-certificates curl git
   script:
     - version="$(bun .gitlab/scripts/prepare-release.ts)"
     - if [ -z "$version" ]; then echo "no release-triggering commits since the current tag"; exit 0; fi
@@ -105,7 +109,7 @@ sync-prices:
   stage: automation
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends ca-certificates git
+    - apt-get install -y --no-install-recommends ca-certificates curl git
     - bun install --frozen-lockfile
   script:
     - cd core
