@@ -62,9 +62,10 @@ Releases are automated by the GitLab pipeline — you don't write the changelog 
 - `.gitlab/scripts/prepare-release.ts` keeps a `release/main` MR that bumps both package versions,
   `core/deploy/setup.sh`, and `CHANGELOG.md` from commits since the last release. Its description names the
   version and links directly to that generated changelog. Merge it when you want to cut.
-- GitLab does not emit a push pipeline for repository pushes made with `CI_JOB_TOKEN`, but creating or updating
-  the merge request starts its ordinary merge-request pipeline. Generated release and price-sync MRs therefore
-  receive required typecheck, test, build, and lint coverage without a PAT or duplicate API-triggered pipeline.
+- GitLab does not emit a push pipeline for repository pushes made with `CI_JOB_TOKEN`. Creating a new merge
+  request starts its ordinary MR pipeline; refreshing an existing bot branch starts one current-SHA downstream
+  pipeline with that short-lived job token. Generated release and price-sync MRs therefore receive required
+  typecheck, test, build, and lint coverage without a PAT or persistent trigger token.
 - Merging that release MR tags `vX.Y.Z` and creates the GitLab Release. The release marker is recognized either
   as the commit subject after a squash/fast-forward or as an exact line in GitLab's merge-commit message. CI
   publishes the three service binaries, read-only `nsk`, deploy tree, node bundle, client UI,

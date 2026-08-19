@@ -51,13 +51,15 @@ describe("GitLab release pipeline", () => {
     expect(workflow).toContain("apt-get install -y --no-install-recommends openssh-client python3 sqlite3");
   });
 
-  test("lets GitLab start ordinary MR CI without a duplicate same-project trigger", () => {
+  test("runs current CI for new and refreshed bot MRs without a persistent trigger token", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     const push = readFileSync(branchPush, "utf8");
     expect(push).toContain("merge_request.create");
-    expect(workflow).not.toContain('$CI_PIPELINE_SOURCE == "pipeline"');
-    expect(push).not.toContain("trigger/pipeline");
-    expect(push).not.toContain("CI_API_V4_URL");
+    expect(push).toContain('git ls-remote --exit-code "$push_url" "refs/heads/$branch"');
+    expect(push).toContain('if [[ "$branch_existed" == true ]]');
+    expect(workflow).toContain('$CI_PIPELINE_SOURCE == "pipeline"');
+    expect(push).toContain('--form-string "token=$CI_JOB_TOKEN"');
+    expect(push).toContain('"$CI_API_V4_URL/projects/$CI_PROJECT_ID/trigger/pipeline"');
     expect(push).not.toContain("PIPELINE_TRIGGER_TOKEN");
   });
 
