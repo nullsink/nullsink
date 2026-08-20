@@ -118,12 +118,13 @@ test("anthropic-beta: premium stripped, flat-rate-safe subset re-added via forwa
   expect(noForward.has("anthropic-beta")).toBe(false);
 });
 
-test("relay path scrubs our org/project + content framing off the response", () => {
+test("relay path scrubs provider cookies, our org/project, and content framing off the response", () => {
   const resp = new Response("body", {
     headers: {
       "anthropic-organization-id": "our-org",
       "openai-organization": "our-org",
       "openai-project": "our-proj",
+      "set-cookie": "__cf_bm=upstream-only; Secure; HttpOnly",
       "content-encoding": "gzip",
       "content-type": "application/json",
     },
@@ -132,6 +133,7 @@ test("relay path scrubs our org/project + content framing off the response", () 
   expect(h.has("anthropic-organization-id")).toBe(false);
   expect(h.has("openai-organization")).toBe(false);
   expect(h.has("openai-project")).toBe(false);
+  expect(h.has("set-cookie")).toBe(false);
   expect(h.has("content-encoding")).toBe(false);
   expect(h.get("content-type")).toBe("application/json"); // genuine response header preserved
 });

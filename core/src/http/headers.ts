@@ -57,12 +57,14 @@ export function buildUpstreamHeaders(provider: Provider, req: Request): Headers 
 }
 
 // Never relay back to the client: content-encoding (fetch already decoded the body), content-length
-// (length changed, or body is now a live stream — let Bun set it), and our org id (never leak our
-// identity). Shared by buffered and streaming paths.
+// (length changed, or body is now a live stream — let Bun set it), provider cookies (they belong to
+// the proxy's upstream session, not the caller), and our org id (never leak our identity). Shared by
+// buffered and streaming paths.
 export function scrubRespHeaders(upstream: Response): Headers {
   const h = new Headers(upstream.headers);
   h.delete("content-encoding");
   h.delete("content-length");
+  h.delete("set-cookie");
   h.delete("anthropic-organization-id");
   h.delete("openai-organization"); // never leak our OpenAI org id back to the client
   h.delete("openai-project");
