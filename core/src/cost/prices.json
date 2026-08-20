@@ -395,7 +395,7 @@
     "provider": "tinfoil",
     "input": 4,
     "output": 20,
-    "cache_read": 4,
+    "cache_read": 0.8,
     "cache_write": 0,
     "cache_write_1h": 0
   },
