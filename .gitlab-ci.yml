@@ -109,7 +109,7 @@ sync-prices:
   stage: automation
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends ca-certificates curl git
+    - apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 sqlite3
     - bun install --frozen-lockfile
   script:
     - cd core

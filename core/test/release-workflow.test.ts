@@ -46,9 +46,16 @@ describe("GitLab release pipeline", () => {
     expect(workflow).not.toContain("SCHEDULE_TASK");
   });
 
-  test("installs the deploy-test tools missing from the minimal Bun image", () => {
+  test("installs the deploy-test tools in every job that runs the full test suite", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     expect(workflow).toContain("apt-get install -y --no-install-recommends openssh-client python3 sqlite3");
+
+    const syncPricesStart = workflow.indexOf("\nsync-prices:\n");
+    const syncPricesEnd = workflow.indexOf("\ncheck-pins:\n", syncPricesStart);
+    expect(syncPricesStart).toBeGreaterThan(-1);
+    expect(syncPricesEnd).toBeGreaterThan(syncPricesStart);
+    const syncPricesJob = workflow.slice(syncPricesStart, syncPricesEnd);
+    expect(syncPricesJob).toContain("openssh-client python3 sqlite3");
   });
 
   test("runs current CI for new and refreshed bot MRs without a persistent trigger token", () => {
