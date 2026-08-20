@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.3](https://gitlab.com/c99e/nullsink/-/compare/v1.14.2...v1.14.3) (2026-08-20)
+
+### Bug Fixes
+
+* **ci:** install deploy test tools for price sync ([b25708c](https://gitlab.com/c99e/nullsink/-/commit/b25708cd363d21692f36b4a9fddf1ac777280bcc))
+* **pricing:** sync prices from models.dev ([5d9e288](https://gitlab.com/c99e/nullsink/-/commit/5d9e28864ed28adb0153c804998d972d85750585))
+
 ## [1.14.2](https://gitlab.com/c99e/nullsink/-/compare/v1.14.1...v1.14.2) (2026-08-19)
 
 ### Bug Fixes
