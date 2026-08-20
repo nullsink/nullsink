@@ -55,10 +55,13 @@ Releases are automated by the GitLab pipeline — you don't write the changelog 
 - Land work via **squash merge** with a Conventional Commit merge-request title (`feat(scope): …`,
   `fix: …`). The squashed subject is the release input, so the title is what matters.
 - Pinned runtime dependency updates use `deps(scope): …`, appear under **Maintenance**, and are patch-release
-  units (for example, `deps(deploy): update pinned runtime dependencies`). Other operator-visible maintenance
-  may use `chore(scope): …` and will appear in that section when a release is already being cut, but `chore`
-  alone does not trigger a release MR. Keep internal CI/test/style housekeeping under its own hidden type;
-  reserve “version bump” for nullsink's own release version.
+  units (for example, `deps(deploy): update pinned runtime dependencies`). `feat` triggers a minor release;
+  `fix`, `perf`, `refactor`, and `deps` trigger a patch. Breaking markers escalate only those artifact-bearing
+  types. `docs` and `chore` can appear in an already-triggered release, but do not trigger one alone.
+- Keep internal `ci`, `test`, `docs`, `build`, and `style` housekeeping under its matching type. Those scopes
+  are also guarded against release-looking titles such as `fix(ci): …`. If a build change alters shipped
+  artifacts, use an artifact scope such as `fix(release): …` or `fix(deploy): …` instead. Reserve “version
+  bump” for nullsink's own release version.
 - `.gitlab/scripts/prepare-release.ts` keeps a `release/main` MR that bumps both package versions,
   `core/deploy/setup.sh`, and `CHANGELOG.md` from commits since the last release. Its description names the
   version and links directly to that generated changelog. Merge it when you want to cut.
@@ -71,7 +74,7 @@ Releases are automated by the GitLab pipeline — you don't write the changelog 
   publishes the three service binaries, read-only `nsk`, deploy tree, node bundle, client UI,
   first-GitLab-release bootstrap, `SHA256SUMS`, and its Sigstore bundle.
 
-Pre-1.0, `feat` and breaking changes bump the minor (`0.x`), `fix` bumps the patch.
+Pre-1.0, breaking artifact changes bump the minor (`0.x`) instead of the major.
 
 ## Licensing of contributions
 

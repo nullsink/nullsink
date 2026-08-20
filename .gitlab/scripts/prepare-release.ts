@@ -2,16 +2,13 @@
 // Small, forge-local replacement for release-please. It derives one version/changelog update from the
 // Conventional Commit subjects since the current version tag. CI commits the result to release/main.
 import { readFileSync, writeFileSync } from "node:fs";
-
-type Bump = "patch" | "minor" | "major";
-type Commit = {
-  sha: string;
-  type: string;
-  scope: string;
-  description: string;
-  body: string;
-  breaking: boolean;
-};
+import {
+  isChangelogCommit,
+  maxBump,
+  releaseBump,
+  type Bump,
+  type ReleaseCommit as Commit,
+} from "./release-policy";
 
 const projectUrl = process.env.CI_PROJECT_URL ?? "https://gitlab.com/c99e/nullsink";
 const packagePath = "core/package.json";
@@ -28,11 +25,6 @@ function parseVersion(version: string): [number, number, number] {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
   if (!match) throw new Error(`invalid package version: ${version}`);
   return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-function maxBump(left: Bump | null, right: Bump): Bump {
-  const rank: Record<Bump, number> = { patch: 1, minor: 2, major: 3 };
-  return left === null || rank[right] > rank[left] ? right : left;
 }
 
 function nextVersion(version: string, bump: Bump): string {
@@ -77,12 +69,7 @@ for (const record of raw.split("\x1e")) {
   });
 }
 
-let bump: Bump | null = null;
-for (const commit of commits) {
-  if (commit.breaking) bump = maxBump(bump, parseVersion(currentVersion)[0] === 0 ? "minor" : "major");
-  else if (commit.type === "feat") bump = maxBump(bump, "minor");
-  else if (["fix", "perf", "refactor", "deps"].includes(commit.type)) bump = maxBump(bump, "patch");
-}
+let bump = releaseBump(commits, parseVersion(currentVersion)[0]);
 
 const forced = process.env.RELEASE_BUMP;
 if (forced) {
@@ -100,11 +87,12 @@ const sections: Array<[string[], string]> = [
   [["docs"], "Documentation"],
   [["deps", "chore"], "Maintenance"],
 ];
+const changelogCommits = commits.filter(isChangelogCommit);
 const lines = [
   `## [${version}](${projectUrl}/-/compare/${currentTag}...v${version}) (${new Date().toISOString().slice(0, 10)})`,
 ];
 for (const [types, heading] of sections) {
-  const entries = commits.filter((commit) => types.includes(commit.type));
+  const entries = changelogCommits.filter((commit) => types.includes(commit.type));
   if (entries.length === 0) continue;
   lines.push("", `### ${heading}`, "");
   for (const commit of entries) {
