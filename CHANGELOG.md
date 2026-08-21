@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.4](https://gitlab.com/c99e/nullsink/-/compare/v1.14.3...v1.14.4) (2026-08-21)
+
+### Bug Fixes
+
+* **proxy:** strip upstream response cookies ([bffb171](https://gitlab.com/c99e/nullsink/-/commit/bffb171d00b511ac423a379b53b50c1da85d90b9))
+* **pricing:** sync prices from models.dev ([164735f](https://gitlab.com/c99e/nullsink/-/commit/164735fde327648c9a1abf2fbed34b25252da3e4))
+
 ## [1.14.3](https://gitlab.com/c99e/nullsink/-/compare/v1.14.2...v1.14.3) (2026-08-20)
 
 ### Bug Fixes
