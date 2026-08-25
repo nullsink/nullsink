@@ -16,15 +16,20 @@ import prices from "./prices.json";
 // just this prices.json-backed table.
 export type Rate = { input: number; output: number; cache_read: number; cache_write: number; cache_write_1h: number };
 
-// A prices.json entry as stored on disk: the provider tag + the five USD/Mtok rates. The generator
-// (cli/sync-prices.ts) emits the COMPLETE rate card — including cache_write_1h, which models.dev doesn't
-// model, derived there per provider (Anthropic 2× input; otherwise = cache_write) — so this cost engine
-// is purely table-driven, with zero provider knowledge. Regenerate with `bun run cli/sync-prices.ts`,
-// never hand-edit.
-export type RawEntry = Rate & { provider: string };
+// A prices.json entry stores one base rate plus optional context tiers. Tier thresholds are normalized by
+// the generator to an INCLUSIVE minimum total-input count, so the runtime has no provider-specific boundary
+// knowledge. Every rate includes cache_write_1h (derived by the generator when models.dev omits it), keeping
+// this engine purely table-driven.
+export type RawContextTier = Rate & { min_total_input_tokens: number };
+export type RawEntry = Rate & { provider: string; tiers?: RawContextTier[] };
 
-// A resolved model: which provider owns it (for the cross-provider endpoint gate) + its scaled rate.
-type PricedModel = { provider: string; rate: Rate };
+// Internal rates are scaled to micro-dollars/Mtok once at startup. Context tiers stay separate from Rate:
+// costOf / holdBoundOf remain small, provider-agnostic primitives over one selected rate.
+export type ContextTier = { minTotalInputTokens: number; rate: Rate };
+export type RateCard = { base: Rate; tiers: ContextTier[] };
+
+// A resolved model: which provider owns it (for the cross-provider endpoint gate) + its scaled rate card.
+type PricedModel = { provider: string; card: RateCard };
 
 // Merge id-keyed price sources, THROWING on a duplicate id across them — the tripwire that an id is now
 // served by >1 provider (at which point pricing must key by (provider, id), and the handler's `provider/model`
@@ -63,20 +68,45 @@ export function assertRateInvariants(id: string, rate: Rate): Rate {
   return rate;
 }
 
-// id → {provider, rate}, sorted longest-id-first so the most specific match wins (see findModel for the
-// dated-suffix matching rule).
+function scaleRate(rate: Rate): Rate {
+  return {
+    input: Math.round(rate.input * 1_000_000),
+    output: Math.round(rate.output * 1_000_000),
+    cache_read: Math.round(rate.cache_read * 1_000_000),
+    cache_write: Math.round(rate.cache_write * 1_000_000),
+    cache_write_1h: Math.round(rate.cache_write_1h * 1_000_000),
+  };
+}
+
+// Validate and sort one internal rate card without mutating its caller-owned tier array. Exported as the
+// smallest pure seam for malformed generated-data tests; startup uses the exact same path. Thresholds are
+// positive safe integers because they are compared to token counts and 0 would make the base unreachable.
+export function normalizeRateCard(id: string, base: Rate, tiers: ContextTier[] = []): RateCard {
+  const seen = new Set<number>();
+  const normalized = tiers.map(({ minTotalInputTokens, rate }) => {
+    if (!(Number.isSafeInteger(minTotalInputTokens) && minTotalInputTokens > 0)) {
+      throw new Error(`prices.json: ${id} context tier threshold is not a positive safe integer: ${minTotalInputTokens}`);
+    }
+    if (seen.has(minTotalInputTokens)) throw new Error(`prices.json: ${id} has duplicate context tier ${minTotalInputTokens}`);
+    seen.add(minTotalInputTokens);
+    return { minTotalInputTokens, rate: assertRateInvariants(`${id}.tiers[${minTotalInputTokens}]`, rate) };
+  });
+  normalized.sort((a, b) => a.minTotalInputTokens - b.minTotalInputTokens);
+  return { base: assertRateInvariants(id, base), tiers: normalized };
+}
+
+// id → {provider, card}, sorted longest-id-first so the most specific match wins (see findModel for the
+// dated-suffix matching rule). Both base and tier rates take the same scale/validation path.
 const RATES: [id: string, m: PricedModel][] = RAW_PRICES
   .map(([id, c]): [string, PricedModel] => [
     id,
     {
       provider: c.provider,
-      rate: assertRateInvariants(id, {
-        input: Math.round(c.input * 1_000_000),
-        output: Math.round(c.output * 1_000_000),
-        cache_read: Math.round(c.cache_read * 1_000_000),
-        cache_write: Math.round(c.cache_write * 1_000_000),
-        cache_write_1h: Math.round(c.cache_write_1h * 1_000_000),
-      }),
+      card: normalizeRateCard(
+        id,
+        scaleRate(c),
+        (c.tiers ?? []).map(({ min_total_input_tokens, ...rate }) => ({ minTotalInputTokens: min_total_input_tokens, rate: scaleRate(rate) })),
+      ),
     },
   ])
   .sort((a, b) => b[0].length - a[0].length);
@@ -106,7 +136,7 @@ const DATED_SUFFIX = /^(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 // Exact match, or a known id extended by a DATED suffix only — `claude-opus-4-1` matches
 // `claude-opus-4-1-20250805`, `gpt-4o` matches `gpt-4o-2024-08-06`. Longest id wins. Anything else,
 // including a dash-separated NAMED variant, must NOT be absorbed: providers price variants independently
-// of their base (gpt-5.6 is $5/$30 while every recent OpenAI "-pro" is ~$30/$180), so absorbing a
+// of their base (gpt-5.6 is $4/$20 while recent OpenAI "-pro" cards are ~$30/$180), so absorbing a
 // `gpt-5.6-pro` at the base rate would serve it ~6× under cost the day it launches, until the next manual
 // price sync. An unabsorbed id is simply unpriced → the gate 400s it before any upstream spend. This also
 // covers `claude-opus-4-1` vs `claude-opus-4-12345` (no dash) and keeps off-card variants
@@ -115,8 +145,8 @@ function findModel(model: string): PricedModel | undefined {
   return RATES.find(([id]) => model === id || (model.startsWith(id + "-") && DATED_SUFFIX.test(model.slice(id.length + 1))))?.[1];
 }
 
-function findRate(model: string): Rate | undefined {
-  return findModel(model)?.rate;
+function findCard(model: string): RateCard | undefined {
+  return findModel(model)?.card;
 }
 
 // Whether we have a price for this model — the priced-or-not predicate. The live request gate is
@@ -133,10 +163,19 @@ export function providerOf(model: string): string | undefined {
   return findModel(model)?.provider;
 }
 
-// One entry in the served-model catalog: a price-book id, its provider tag, and the four USD/Mtok rates
-// exactly as they sit in prices.json (pre-scaling — these are the human-facing dollar figures the /models
-// page shows, not the internal micro-dollar rates).
-export type ModelListing = { id: string; provider: string; input: number; output: number; cache_read: number; cache_write: number };
+// One entry in the served-model catalog: a price-book id, its provider tag, and the public USD/Mtok rates
+// exactly as they sit in prices.json. cache_write_1h remains an internal Anthropic billing detail, matching
+// the existing endpoint surface; context tiers expose the same four public fields plus their threshold.
+export type PublicContextTier = Omit<RawContextTier, "cache_write_1h">;
+export type ModelListing = {
+  id: string;
+  provider: string;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  tiers?: PublicContextTier[];
+};
 
 // The whole price book, enumerated — the ONLY place RATES is listed rather than point-queried by id. Powers
 // GET /v1/models: the handler filters this to the models an ACTIVE provider owns, giving a catalog whose ids
@@ -144,12 +183,28 @@ export type ModelListing = { id: string; provider: string; input: number; output
 // (An upstream's own /v1/models can't stand in: none return prices, and each returns its FULL catalog, not
 // our curated served subset.)
 export function pricedModels(): ModelListing[] {
-  return RAW_PRICES.map(([id, c]) => ({ id, provider: c.provider, input: c.input, output: c.output, cache_read: c.cache_read, cache_write: c.cache_write })).sort((a, b) =>
-    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-  );
+  return RAW_PRICES.map(([id, c]) => ({
+    id,
+    provider: c.provider,
+    input: c.input,
+    output: c.output,
+    cache_read: c.cache_read,
+    cache_write: c.cache_write,
+    ...(c.tiers?.length
+      ? {
+          tiers: c.tiers.map(({ min_total_input_tokens, input, output, cache_read, cache_write }) => ({
+            min_total_input_tokens,
+            input,
+            output,
+            cache_read,
+            cache_write,
+          })),
+        }
+      : {}),
+  })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-// Model ids whose REAL billing falls outside the flat per-token rate card: bundled fee-bearing built-in
+// Model ids whose REAL billing falls outside token rate cards: bundled fee-bearing built-in
 // tools (web search, deep research — a PER-CALL fee no token rate covers) and non-text token rates
 // (audio/realtime — audio tokens bill ~16× the text input rate, and our usage mapping doesn't split them
 // out). cli/sync-prices.ts excludes all of these from prices.json, and findModel's dated-suffix-only
@@ -163,9 +218,9 @@ export function isOffCardModel(model: string): boolean {
   return OFF_CARD_MODEL_MARKERS.some((m) => model.includes(m));
 }
 
-// --- Pure cost math: a Rate in, micro-dollars out. No model id, no findRate, no prices.json — so the cost
+// --- Pure cost math: a Rate in, micro-dollars out. No model id, no table lookup, no prices.json — so the cost
 // engine is reusable against any rate source. The model-string wrappers below (priceUsage / priceHoldBound)
-// are the ONLY things that touch the table; they resolve a Rate and delegate here. ---
+// are the ONLY things that touch the table; they resolve a RateCard and delegate to these primitives. ---
 
 // Coerce an upstream-reported usage count to a sane, finite, non-negative number — the SINGLE sanitizer for
 // every count that reaches the cost math. A buffered Anthropic body passes usage through verbatim and the
@@ -197,13 +252,41 @@ export function costOf(rate: Rate, usage: Usage): number {
   );
 }
 
+// Context tiers key off TOTAL input, including uncached, cache-read, and cache-write tokens. The 1-hour
+// cache field is only a subset of cache_creation_input_tokens, so adding it would double-count writes.
+export function totalInputTokens(usage: Usage): number {
+  return (
+    sanitizeCount(usage.input_tokens) +
+    sanitizeCount(usage.cache_read_input_tokens) +
+    sanitizeCount(usage.cache_creation_input_tokens)
+  );
+}
+
+// Select the highest inclusive threshold reached by total input. The generator converts provider-specific
+// source boundaries (OpenAI's “over 272K”, for example) into these inclusive thresholds once.
+export function rateForInput(card: RateCard, totalInput: number): Rate {
+  const input = sanitizeCount(totalInput);
+  let selected = card.base;
+  for (const tier of card.tiers) {
+    if (tier.minTotalInputTokens > input) break;
+    selected = tier.rate;
+  }
+  return selected;
+}
+
+// Apply one selected card to the ENTIRE realized request. Providers do not split a long-context request at
+// the boundary: input, cache traffic, and output all use the selected tier's rates.
+export function costOfCard(card: RateCard, usage: Usage): number {
+  return costOf(rateForInput(card, totalInputTokens(usage)), usage);
+}
+
 // Cost of one request in micro-dollars. `model` is normally the response's model; `fallback` is the
 // gate-validated request model, used when Anthropic resolves an alias to a response id we don't price (so
 // a request can never end up free). Throws only if neither is priced, which the gate makes impossible.
 export function priceUsage(model: string, usage: Usage, fallback?: string): number {
-  const rate = findRate(model) ?? (fallback ? findRate(fallback) : undefined);
-  if (!rate) throw new Error(`no price for model: ${model}`);
-  return costOf(rate, usage);
+  const card = findCard(model) ?? (fallback ? findCard(fallback) : undefined);
+  if (!card) throw new Error(`no price for model: ${model}`);
+  return costOfCard(card, usage);
 }
 
 // Sound UPPER-BOUND cost (micro-dollars) for sizing a pre-flight hold, at `rate`. Treats the whole prompt as
@@ -230,6 +313,21 @@ export function holdBoundOf(
   return Math.floor((inputTokens * maxInputRate + maxTokens * rate.output) / 1_000_000);
 }
 
+// Sound upper bound across every card an actual request can reach when its total input is ≤ inputUpperBound.
+// Evaluate each candidate at the full upper bound, including the base even after a tier threshold: models.dev
+// does not promise successive cards are monotonically dearer, and a smaller request may still use a more
+// expensive base card. The maximum therefore remains safe without a cross-tier ordering assumption.
+export function holdBoundOfCard(
+  card: RateCard,
+  inputUpperBound: number,
+  maxTokens: number,
+  opts: { oneHourCache?: boolean } = {},
+): number {
+  const upperBound = sanitizeCount(inputUpperBound);
+  const candidates = [card.base, ...card.tiers.filter((tier) => tier.minTotalInputTokens <= upperBound).map((tier) => tier.rate)];
+  return Math.max(...candidates.map((rate) => holdBoundOf(rate, upperBound, maxTokens, opts)));
+}
+
 // Model-string wrapper over holdBoundOf. The hold is always sized from the gate-validated REQUEST model (the
 // response model isn't known yet), so — unlike priceUsage — there's no response→request fallback to resolve.
 export function priceHoldBound(
@@ -238,7 +336,7 @@ export function priceHoldBound(
   maxTokens: number,
   opts: { oneHourCache?: boolean } = {},
 ): number {
-  const rate = findRate(model);
-  if (!rate) throw new Error(`no price for model: ${model}`);
-  return holdBoundOf(rate, inputTokens, maxTokens, { oneHourCache: opts.oneHourCache });
+  const card = findCard(model);
+  if (!card) throw new Error(`no price for model: ${model}`);
+  return holdBoundOfCard(card, inputTokens, maxTokens, { oneHourCache: opts.oneHourCache });
 }

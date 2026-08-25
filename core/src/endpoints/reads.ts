@@ -28,7 +28,13 @@ export function makeModels(d: ProxyEndpointDeps) {
         object: "model",
         created: 0,
         owned_by: m.provider,
-        pricing: { input: m.input, output: m.output, cache_read: m.cache_read, cache_write: m.cache_write },
+        pricing: {
+          input: m.input,
+          output: m.output,
+          cache_read: m.cache_read,
+          cache_write: m.cache_write,
+          ...(m.tiers?.length ? { tiers: m.tiers } : {}),
+        },
       })),
     });
   };

@@ -4,17 +4,35 @@
 // way the implementation does (that would only prove the code equals itself).
 //
 // Covered:
-//   - findRate (via isPriced/priceUsage): exact-or-dated-suffix match, LONGEST id wins, and the
+//   - model lookup (via isPriced/priceUsage): exact-or-dated-suffix match, LONGEST id wins, and the
 //     critical non-match — appended digits without a "-" must NOT match a shorter id
 //     (claude-opus-4-1 must never absorb claude-opus-4-12345, a potentially pricier model).
-//   - priceUsage: exact cost vs a BigInt oracle, non-negativity, monotonicity, truncation favours the
-//     user (floor), and the response→request fallback (a request can never end up unpriced/free).
+//   - priceUsage: tier-aware exact cost vs a BigInt oracle, non-negativity, truncation in the user's
+//     favor (floor), and the response→request fallback (a request can never end up unpriced/free).
+//   - fixed-card monotonicity plus context selection, whole-request repricing, and sound tier-aware holds.
 import { test, expect } from "bun:test";
 import fc from "fast-check";
-import { assertRateInvariants, costOf, holdBoundOf, isPriced, mergeRawPrices, priceHoldBound, priceUsage, type Rate, type Usage } from "../src/cost";
+import {
+  assertRateInvariants,
+  costOf,
+  costOfCard,
+  holdBoundOf,
+  holdBoundOfCard,
+  isPriced,
+  mergeRawPrices,
+  normalizeRateCard,
+  priceHoldBound,
+  priceUsage,
+  rateForInput,
+  totalInputTokens,
+  type Rate,
+  type Usage,
+} from "../src/cost";
 import prices from "../src/cost/prices.json";
 
-type UsdRate = { provider: string; input: number; output: number; cache_read: number; cache_write: number; cache_write_1h: number };
+type UsdTokenRate = { input: number; output: number; cache_read: number; cache_write: number; cache_write_1h: number };
+type UsdContextTier = UsdTokenRate & { min_total_input_tokens: number };
+type UsdRate = UsdTokenRate & { provider: string; tiers?: UsdContextTier[] };
 // The oracle reads the same single prices.json the table does (all providers incl. Tinfoil are synced there
 // now), so it stays a faithful independent check of the real rates.
 const PRICES = prices as Record<string, UsdRate>;
@@ -23,7 +41,7 @@ const IDS = Object.keys(PRICES);
 // Independent reimplementation of the matcher: among every registered id that is an exact match, or that
 // `model` extends by a DATED suffix only (-YYYYMMDD / -YYYY-MM-DD), the LONGEST id wins. A dash-separated
 // NAMED variant must NOT match: variants are priced independently of their base, so absorbing one would
-// serve it at the wrong rate (gpt-5.6-pro at gpt-5.6's card). Mirrors findRate's contract without copying
+// serve it at the wrong rate (gpt-5.6-pro at gpt-5.6's card). Mirrors lookup's contract without copying
 // its code.
 function oracleRate(model: string): UsdRate | undefined {
   let best: { id: string; rate: UsdRate } | undefined;
@@ -39,7 +57,7 @@ function oracleRate(model: string): UsdRate | undefined {
 // Scale USD/Mtok → micro-dollars/Mtok exactly as pricing.ts does (Math.round), then sum the cost in
 // BigInt and floor by truncating the division. BigInt keeps the oracle independent of the float path
 // the implementation takes, so a precision bug there would show up as a divergence.
-function oracleCost(rate: UsdRate, u: Usage): number {
+function oracleCostAtRate(rate: UsdTokenRate, u: Usage): number {
   const m = (usd: number) => BigInt(Math.round(usd * 1_000_000));
   // Split the cache-write total into its 1-hour and standard tiers, clamping the 1h slice to the total —
   // mirroring pricing.ts so the oracle stays an INDEPENDENT check, not a copy. Both tiers now come
@@ -57,6 +75,32 @@ function oracleCost(rate: UsdRate, u: Usage): number {
     BigInt(u.cache_read_input_tokens ?? 0) * m(rate.cache_read);
   return Number(sum / 1_000_000n); // non-negative, so truncation == floor
 }
+
+// Independently choose the highest raw inclusive threshold reached by total input, then price the whole
+// request at that card. cache_creation_1h_input_tokens is deliberately absent from total: it is a subset.
+function oracleCost(card: UsdRate, u: Usage): number {
+  const totalInput =
+    (u.input_tokens ?? 0) +
+    (u.cache_read_input_tokens ?? 0) +
+    (u.cache_creation_input_tokens ?? 0);
+  let selected: UsdTokenRate = card;
+  let selectedMin = 0;
+  for (const tier of card.tiers ?? []) {
+    if (tier.min_total_input_tokens <= totalInput && tier.min_total_input_tokens >= selectedMin) {
+      selected = tier;
+      selectedMin = tier.min_total_input_tokens;
+    }
+  }
+  return oracleCostAtRate(selected, u);
+}
+
+const scaleUsdRate = (rate: UsdTokenRate): Rate => ({
+  input: Math.round(rate.input * 1_000_000),
+  output: Math.round(rate.output * 1_000_000),
+  cache_read: Math.round(rate.cache_read * 1_000_000),
+  cache_write: Math.round(rate.cache_write * 1_000_000),
+  cache_write_1h: Math.round(rate.cache_write_1h * 1_000_000),
+});
 
 const registeredArb = fc.constantFrom(...IDS);
 const fieldArb = fc.constantFrom(
@@ -140,12 +184,18 @@ test("priceUsage is non-negative and never overcharges (floor) on priced models"
   );
 });
 
-test("priceUsage is monotonic: more tokens never costs less", () => {
+test("costOf is monotonic within every fixed base/tier rate: more tokens never costs less", () => {
   fc.assert(
     fc.property(registeredArb, usageArb, fieldArb, fc.nat({ max: 1_000_000 }), (model, usage, field, delta) => {
-      const base = priceUsage(model, usage);
-      const bumped = priceUsage(model, { ...usage, [field]: (usage[field] ?? 0) + delta });
-      expect(bumped).toBeGreaterThanOrEqual(base);
+      // models.dev does not promise one context card is monotonically dearer than the previous card, so
+      // crossing a threshold is not a universal monotonicity law. The invariant belongs to costOf at each
+      // fixed card (especially cache_write_1h >= cache_write), which is what this property pins.
+      for (const raw of [PRICES[model]!, ...(PRICES[model]!.tiers ?? [])]) {
+        const rate = scaleUsdRate(raw);
+        const base = costOf(rate, usage);
+        const bumped = costOf(rate, { ...usage, [field]: (usage[field] ?? 0) + delta });
+        expect(bumped).toBeGreaterThanOrEqual(base);
+      }
     }),
   );
 });
@@ -173,11 +223,55 @@ test("gpt-5.6 cache writes bill 1.25× input, and a 1h-classified write bills th
   const rate = PRICES["gpt-5.6"]!;
   expect(rate.cache_write).toBe(rate.input * 1.25);
   expect(rate.cache_write_1h).toBe(rate.cache_write);
-  const expected = Math.round(rate.cache_write * 1_000_000);
+  const tokens = 100_000; // remain below the long-context boundary; that card is tested separately below
+  const expected = Math.floor(tokens * rate.cache_write);
   const sol = (u: Usage) => priceUsage("gpt-5.6", u);
-  expect(sol({ cache_creation_input_tokens: 1_000_000 })).toBe(expected);
-  expect(sol({ cache_creation_input_tokens: 1_000_000, cache_creation_1h_input_tokens: 1_000_000 })).toBe(expected); // same, not 0
-  expect(sol({ cache_creation_input_tokens: 1_000_000, cache_creation_1h_input_tokens: 400_000 })).toBe(expected); // any split, same
+  expect(sol({ cache_creation_input_tokens: tokens })).toBe(expected);
+  expect(sol({ cache_creation_input_tokens: tokens, cache_creation_1h_input_tokens: tokens })).toBe(expected); // same, not 0
+  expect(sol({ cache_creation_input_tokens: tokens, cache_creation_1h_input_tokens: 40_000 })).toBe(expected); // any split, same
+});
+
+test("gpt-5.6 Sol uses base rates through 272K input and reprices the whole request above it", () => {
+  const card = PRICES["gpt-5.6-sol"]!;
+  expect(card.tiers).toHaveLength(1);
+  const long = card.tiers![0]!;
+  expect(long.min_total_input_tokens).toBe(272_001); // OpenAI says strictly over 272K
+
+  const atBoundary: Usage = {
+    input_tokens: 100_000,
+    cache_read_input_tokens: 100_000,
+    cache_creation_input_tokens: 72_000,
+    cache_creation_1h_input_tokens: 72_000, // subset only; must not push total input above 272K
+    output_tokens: 10_000,
+  };
+  const aboveBoundary: Usage = { ...atBoundary, input_tokens: 100_001 };
+
+  expect(priceUsage("gpt-5.6-sol", atBoundary)).toBe(oracleCostAtRate(card, atBoundary));
+  expect(priceUsage("gpt-5.6-sol", aboveBoundary)).toBe(oracleCostAtRate(long, aboveBoundary));
+  expect(priceUsage("gpt-5.6-sol", aboveBoundary)).toBe(oracleCost(card, aboveBoundary));
+  expect(priceUsage("gpt-5.6-sol", aboveBoundary)).toBeGreaterThan(oracleCostAtRate(card, aboveBoundary)); // output changed cards too
+});
+
+test("the synced OpenAI context tiers are exactly the provider-verified model/threshold rules", () => {
+  // sync-prices regenerates prices.json before this suite runs in the scheduled pipeline. Pin only the
+  // semantic part of each rule — model id + normalized threshold(s), never the dollar rates — so ordinary
+  // price changes still flow through automatically while a new model, boundary, or additional tier stops
+  // the job for provider-doc verification before it can open a bot MR.
+  const verified = Object.entries(PRICES)
+    .filter(([, card]) => card.provider === "openai" && (card.tiers?.length ?? 0) > 0)
+    .map(([id, card]) => [id, card.tiers!.map((tier) => tier.min_total_input_tokens)] as const)
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  expect(verified).toEqual([
+    ["gpt-5.4", [272_001]],
+    ["gpt-5.4-pro", [272_001]],
+    ["gpt-5.5", [272_001]],
+    ["gpt-5.5-pro", [272_001]],
+    ["gpt-5.6", [272_001]],
+    ["gpt-5.6-luna", [272_001]],
+    ["gpt-5.6-sol", [272_001]],
+    ["gpt-5.6-terra", [272_001]],
+  ]);
 });
 
 test("a NAMED variant is never absorbed by its base id; dated releases still are", () => {
@@ -212,10 +306,77 @@ test("costOf / holdBoundOf are PURE: they price against any Rate, with no prices
   expect(holdBoundOf(rate, 0, 1_000_000)).toBe(8_000_000); // output term
 });
 
+test("rate cards switch at inclusive normalized thresholds and choose the highest matching tier", () => {
+  const rate = (input: number): Rate => ({ input, output: input * 10, cache_read: input, cache_write: input, cache_write_1h: input });
+  const card = normalizeRateCard("synthetic", rate(1_000_000), [
+    { minTotalInputTokens: 200, rate: rate(3_000_000) }, // deliberately out of order: normalization sorts
+    { minTotalInputTokens: 100, rate: rate(2_000_000) },
+  ]);
+
+  expect(card.tiers.map((tier) => tier.minTotalInputTokens)).toEqual([100, 200]);
+  expect(rateForInput(card, 99).input).toBe(1_000_000);
+  expect(rateForInput(card, 100).input).toBe(2_000_000);
+  expect(rateForInput(card, 199).input).toBe(2_000_000);
+  expect(rateForInput(card, 200).input).toBe(3_000_000);
+});
+
+test("total input includes uncached, cache-read, and cache-write tokens exactly once", () => {
+  const usage: Usage = {
+    input_tokens: 40,
+    cache_read_input_tokens: 30,
+    cache_creation_input_tokens: 30,
+    cache_creation_1h_input_tokens: 29, // a subset of cache_creation_input_tokens, never added again
+    output_tokens: 10_000,
+  };
+  expect(totalInputTokens(usage)).toBe(100);
+});
+
+test("costOfCard applies one selected card to the whole request, including output and cache tokens", () => {
+  const base: Rate = { input: 1_000_000, output: 10_000_000, cache_read: 100_000, cache_write: 2_000_000, cache_write_1h: 3_000_000 };
+  const long: Rate = { input: 2_000_000, output: 15_000_000, cache_read: 200_000, cache_write: 4_000_000, cache_write_1h: 6_000_000 };
+  const card = normalizeRateCard("synthetic", base, [{ minTotalInputTokens: 100, rate: long }]);
+  const below: Usage = { input_tokens: 99, output_tokens: 1_000_000 };
+  const at: Usage = { input_tokens: 40, cache_read_input_tokens: 30, cache_creation_input_tokens: 30, output_tokens: 1_000_000 };
+
+  expect(costOfCard(card, below)).toBe(costOf(base, below));
+  expect(costOfCard(card, at)).toBe(costOf(long, at));
+  expect(costOfCard(card, at)).not.toBe(costOf(base, at)); // unchanged output is repriced too
+});
+
+test("holdBoundOfCard maximizes every rate card reachable below the input upper bound", () => {
+  // The first tier is deliberately cheaper for output. A sound hold cannot assume later tiers are always
+  // dearer: with actual input just below the boundary, the base card can still be the worst realizable bill.
+  const base: Rate = { input: 5_000_000, output: 20_000_000, cache_read: 5_000_000, cache_write: 5_000_000, cache_write_1h: 5_000_000 };
+  const first: Rate = { input: 10_000_000, output: 1_000_000, cache_read: 10_000_000, cache_write: 10_000_000, cache_write_1h: 10_000_000 };
+  const distant: Rate = { input: 100_000_000, output: 100_000_000, cache_read: 100_000_000, cache_write: 100_000_000, cache_write_1h: 100_000_000 };
+  const card = normalizeRateCard("synthetic", base, [
+    { minTotalInputTokens: 100, rate: first },
+    { minTotalInputTokens: 200, rate: distant },
+  ]);
+
+  expect(holdBoundOfCard(card, 99, 100)).toBe(holdBoundOf(base, 99, 100));
+  expect(holdBoundOfCard(card, 100, 100)).toBe(Math.max(holdBoundOf(base, 100, 100), holdBoundOf(first, 100, 100)));
+  expect(holdBoundOfCard(card, 199, 100)).toBe(Math.max(holdBoundOf(base, 199, 100), holdBoundOf(first, 199, 100)));
+  expect(holdBoundOfCard(card, 200, 100)).toBe(
+    Math.max(holdBoundOf(base, 200, 100), holdBoundOf(first, 200, 100), holdBoundOf(distant, 200, 100)),
+  );
+});
+
+test("normalizeRateCard rejects malformed and duplicate thresholds and invalid tier rates", () => {
+  const ok: Rate = { input: 2, output: 8, cache_read: 1, cache_write: 3, cache_write_1h: 3 };
+  const tier = (minTotalInputTokens: number, rate: Rate = ok) => ({ minTotalInputTokens, rate });
+
+  expect(() => normalizeRateCard("m", ok, [tier(0)])).toThrow(/positive safe integer/);
+  expect(() => normalizeRateCard("m", ok, [tier(1.5)])).toThrow(/positive safe integer/);
+  expect(() => normalizeRateCard("m", ok, [tier(Number.NaN)])).toThrow(/positive safe integer/);
+  expect(() => normalizeRateCard("m", ok, [tier(100), tier(100)])).toThrow(/duplicate context tier/);
+  expect(() => normalizeRateCard("m", ok, [tier(100, { ...ok, output: Infinity })])).toThrow(/finite non-negative/);
+});
+
 test("priceUsage / priceHoldBound are thin wrappers: they delegate to the pure fns over the table rate", () => {
   // Reconstruct the table's Rate from prices.json exactly as pricing.ts builds it, then assert the wrappers
   // equal the pure fn applied to it — pinning the delegation + the table construction without reaching into
-  // module internals (findRate is private).
+  // module internals (the model lookup is private).
   const m = (usd: number) => Math.round(usd * 1_000_000);
   const e = PRICES["claude-opus-4-8"]!;
   const rate: Rate = { input: m(e.input), output: m(e.output), cache_read: m(e.cache_read), cache_write: m(e.cache_write), cache_write_1h: m(e.cache_write_1h) };

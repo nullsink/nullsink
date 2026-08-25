@@ -51,6 +51,23 @@ test("byteBoundHold ≥ actual cost for any usage the request could produce (nev
   );
 });
 
+test("gpt-5.6 Sol byte hold crosses the 272K tier and covers a mixed long-context bill", () => {
+  const model = "gpt-5.6-sol";
+  const maxTokens = 10_000;
+  const raw = "x".repeat(272_001); // byte fallback's total-input upper bound is one token over 272K
+  const usage = {
+    input_tokens: 100_001,
+    cache_read_input_tokens: 100_000,
+    cache_creation_input_tokens: 72_000,
+    output_tokens: maxTokens,
+  };
+  const hold = byteBoundHold({ model, raw, body: {}, maxTokens }).micros;
+
+  expect(hold).toBe(priceHoldBound(model, 272_001, maxTokens));
+  expect(hold).toBeGreaterThanOrEqual(priceUsage(model, usage));
+  expect(priceHoldBound(model, 272_001, maxTokens)).toBeGreaterThan(priceHoldBound(model, 272_000, maxTokens));
+});
+
 test("the 1-hour cache tier is GATED: oneHourCache enlarges an Anthropic hold, no-ops on OpenAI", () => {
   // Same inputs, only the flag differs. On Anthropic the input ceiling jumps 1.25×→2× input; on OpenAI the
   // flag changes nothing — cache_write_1h is 0 on the fee-free models and equals cache_write on gpt-5.6
@@ -100,6 +117,18 @@ test("count_tokens hold = min(byteBound, priceHoldBound at the PADDED count)", a
   expect(got.micros).toBe(expected);
   expect(got.micros).toBe(priceHoldBound("claude-opus-4-8", padded(1234), 500)); // cap didn't bind here
   expect(got.inputTokens).toBe(1234); // the unpadded count, surfaced for the disconnect bill
+});
+
+test("gpt-5.6 Sol counted hold uses the long card when padding crosses 272K", async () => {
+  const count = 247_216;
+  expect(padded(count)).toBe(272_002);
+  const body = { model: "gpt-5.6-sol", max_tokens: 10_000, input: "x".repeat(400_000) };
+  const input = { model: "gpt-5.6-sol", raw: JSON.stringify(body), body, maxTokens: 10_000 };
+  const got = await makeCountTokensHold({ ...deps, fetchImpl: okCount(count) })(input);
+  const realizable = { input_tokens: 272_001, output_tokens: 10_000 };
+
+  expect(got.micros).toBe(priceHoldBound("gpt-5.6-sol", padded(count), 10_000));
+  expect(got.micros).toBeGreaterThanOrEqual(priceUsage("gpt-5.6-sol", realizable));
 });
 
 test("SOUNDNESS: count_tokens hold ≥ actual cost even when the real bill drifts ABOVE the count", () => {
