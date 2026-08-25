@@ -207,7 +207,41 @@ test("openai forward: injects store:false (+ stream_options.include_usage when s
   expect(captured!.body.stream_options).toEqual({ include_usage: true });
 });
 
-// --- Gate: cross-provider, required output cap, premium rejects, auth, enablement ------------------
+test("openai forward: omitted, null, auto, and default service tiers are pinned to Standard on both endpoints", async () => {
+  let captured: { url: string; body: any } | undefined;
+  const upstream: Upstream = async (url, init) => {
+    captured = { url, body: JSON.parse(init.body) };
+    return new Response(
+      JSON.stringify({
+        model: "gpt-5",
+        usage: { prompt_tokens: 1, completion_tokens: 1, input_tokens: 1, output_tokens: 1 },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  const token = "pr_oaitier";
+  const { handler, balances } = makeHandler(upstream);
+  fund(balances, token);
+
+  for (const serviceTier of [undefined, null, "auto", "default"] as const) {
+    const tier = serviceTier === undefined ? {} : { service_tier: serviceTier };
+    const chat = await handler(
+      chatReq(token, { model: "gpt-5", max_completion_tokens: 16, messages: [{ role: "user", content: "hi" }], ...tier }),
+    );
+    expect(chat.status, `chat ${String(serviceTier)}`).toBe(200);
+    expect(captured!.url).toBe("https://openai.example/v1/chat/completions");
+    expect(captured!.body.service_tier, `chat ${String(serviceTier)}`).toBe("default");
+
+    const responses = await handler(
+      responsesReq(token, { model: "gpt-5", max_output_tokens: 16, input: "hi", ...tier }),
+    );
+    expect(responses.status, `responses ${String(serviceTier)}`).toBe(200);
+    expect(captured!.url).toBe("https://openai.example/v1/responses");
+    expect(captured!.body.service_tier, `responses ${String(serviceTier)}`).toBe("default");
+  }
+});
+
+// --- Gate: cross-provider, required output cap, non-Standard rejects, auth, enablement -------------
 
 test("openai gate fails closed: rejects never bill and never reach upstream", async () => {
   const valid = { model: "gpt-5", max_completion_tokens: 16, messages: [{ role: "user", content: "hi" }] };
@@ -216,7 +250,12 @@ test("openai gate fails closed: rejects never bill and never reach upstream", as
     { name: "unknown model", body: { ...valid, model: "gpt-nope" }, status: 400, error: "unsupported_model" },
     { name: "no output cap", body: { model: "gpt-5", messages: [] }, status: 400, error: "max_tokens_required" },
     { name: "n>1", body: { ...valid, n: 2 }, status: 400, error: "unsupported_option" },
-    { name: "service_tier flex", body: { ...valid, service_tier: "flex" }, status: 400, error: "unsupported_option" },
+    ...["fast", "priority", "flex", "ultrafast"].map((service_tier) => ({
+      name: `service_tier ${service_tier}`,
+      body: { ...valid, service_tier },
+      status: 400,
+      error: "unsupported_option",
+    })),
     { name: "web_search_options", body: { ...valid, web_search_options: {} }, status: 400, error: "unsupported_tool" },
     // Audio bills at off-card rates (~16× text input / ~8× text output) our usage mapping doesn't split
     // out — every body-level route to it is rejected: output modalities, the audio output config, and
@@ -250,6 +289,7 @@ test("openai gate fails closed: rejects never bill and never reach upstream", as
     expect(j.error.code, c.name).toBe(c.error);
     expect(j.error.type, c.name).toBe("invalid_request_error"); // all gate cases here are 4xx non-429
     expect(reached, `${c.name} must not reach upstream`).toBe(false);
+    if (tok !== null && tok !== "pr_unfunded") expect(debit(balances, tok), `${c.name} must not bill`).toBe(0);
   }
 });
 
@@ -557,7 +597,11 @@ test("responses gate: required max_output_tokens, built-in tools rejected, cross
     { name: "no max_output_tokens", body: { model: "gpt-5", input: "hi" }, error: "max_tokens_required" },
     { name: "built-in web_search tool", body: { ...valid, tools: [{ type: "web_search_preview" }] }, error: "unsupported_tool" },
     { name: "code_interpreter tool", body: { ...valid, tools: [{ type: "code_interpreter" }] }, error: "unsupported_tool" },
-    { name: "service_tier flex", body: { ...valid, service_tier: "flex" }, error: "unsupported_option" },
+    ...["fast", "priority", "flex", "ultrafast"].map((service_tier) => ({
+      name: `service_tier ${service_tier}`,
+      body: { ...valid, service_tier },
+      error: "unsupported_option",
+    })),
     { name: "claude model", body: { ...valid, model: "claude-opus-4-8" }, error: "unsupported_model" },
     {
       name: "input_audio content part",
@@ -579,6 +623,7 @@ test("responses gate: required max_output_tokens, built-in tools rejected, cross
     expect(j.error.code, c.name).toBe(c.error); // OpenAI-native object envelope
     expect(j.error.type, c.name).toBe("invalid_request_error");
     expect(reached, `${c.name} must not reach upstream`).toBe(false);
+    expect(debit(balances, "pr_g"), `${c.name} must not bill`).toBe(0);
   }
 });
 

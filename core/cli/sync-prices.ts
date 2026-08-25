@@ -70,11 +70,9 @@ function billableTextModel(m: any): boolean {
 // prefix matcher would otherwise re-admit an excluded id as its priced base model.
 
 // Providers to sync, each with its retired-id denylist (ids that 404 upstream despite models.dev listing).
-// cacheReadDefaultsToInput is the safe fallback when the source omits cache_read: Tinfoil's vLLM backend
-// CAN report cached prompt tokens (prompt_tokens_details.cached_tokens → cache_read_input_tokens via the
-// OpenAI usage extractor), so a missing rate must default to `input`, never 0, or a cache hit would bill
-// free. An explicit models.dev cache_read price always wins. (nomic-embed-text is dropped by
-// billableTextModel: output 0.)
+// A reported cache read is a partition of input usage, not a free category. If models.dev omits its
+// specialized rate, bill it at the selected card's input rate. Providers without caching report no
+// cache-read tokens, while an explicit source price — including zero — always wins.
 // contextTierBoundary is intentionally absent until that provider's semantics have been checked against its
 // own rate card. If Anthropic or Tinfoil later adds models.dev tiers, sync fails instead of guessing whether
 // `size` itself is base or elevated. OpenAI's published rule is strictly OVER 272K prompt tokens, hence the
@@ -82,7 +80,6 @@ function billableTextModel(m: any): boolean {
 type ProviderConfig = {
   name: string;
   retired: Set<string>;
-  cacheReadDefaultsToInput?: boolean;
   cacheWrite1hInputMultiplier?: number;
   contextTierBoundary?: "inclusive" | "exclusive";
 };
@@ -90,18 +87,18 @@ type ProviderConfig = {
 const PROVIDERS: ProviderConfig[] = [
   { name: "anthropic", retired: ANTHROPIC_RETIRED, cacheWrite1hInputMultiplier: 2 },
   { name: "openai", retired: OPENAI_RETIRED, contextTierBoundary: "exclusive" },
-  { name: "tinfoil", retired: new Set(), cacheReadDefaultsToInput: true },
+  { name: "tinfoil", retired: new Set() },
 ];
 
-// One construction path for base and tier rates. Provider-derived cache fallbacks must not drift between
-// cards: Tinfoil cache reads default to input, Anthropic 1h writes to 2× input, and everyone else keeps a
-// missing 1h classification billing-neutral at the standard cache-write rate.
+// One construction path keeps base and tier invariants aligned: cache reads default to their own card's
+// input, Anthropic 1h writes to 2× input, and a missing 1h classification stays billing-neutral at the
+// standard cache-write rate.
 function buildRate(provider: ProviderConfig, cost: any, label: string): Rate {
   const cache_write = cost?.cache_write ?? 0;
   const rate: Rate = {
     input: cost?.input,
     output: cost?.output,
-    cache_read: cost?.cache_read ?? (provider.cacheReadDefaultsToInput ? cost?.input : 0),
+    cache_read: cost?.cache_read ?? cost?.input,
     cache_write,
     cache_write_1h: cost?.cache_write_1h ??
       (provider.cacheWrite1hInputMultiplier == null ? cache_write : provider.cacheWrite1hInputMultiplier * cost?.input),

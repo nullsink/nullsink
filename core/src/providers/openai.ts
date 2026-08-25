@@ -15,10 +15,15 @@ import type { Provider } from "./types";
 // (Off-card MODELS — search-preview / deep-research / audio / realtime — are rejected separately, by
 // ownsModel via isOffCardModel, since they're a model-id concern not a body feature. The audio rules below
 // are the body-level backstop for that id gate.)
+function hasUnsupportedServiceTier(body: any): boolean {
+  const tier = body?.service_tier;
+  return tier != null && tier !== "auto" && tier !== "default";
+}
+
 const OPENAI_CHAT_REJECTS: Array<{ reason: string; when: (body: any) => boolean; error: string }> = [
   {
-    reason: "service_tier flex/priority bill at non-standard rates; only default/auto match the card",
-    when: (b) => b?.service_tier != null && b.service_tier !== "auto" && b.service_tier !== "default",
+    reason: "non-Standard service tiers bill at rates outside the Standard card",
+    when: hasUnsupportedServiceTier,
     error: "unsupported_option",
   },
   {
@@ -72,15 +77,17 @@ function openaiChatOutputCap(body: any): number | null {
   return typeof m === "number" && m > 0 ? m : null;
 }
 
-// The only non-passthrough mutation, both privacy- and billing-driven:
+// Outbound mutations, both privacy- and billing-driven:
 //   • store:false — disable optional OpenAI application-state storage/server-side chaining (clients resend
 //     context instead). This does not control OpenAI's separate abuse-monitoring logs; upstream retention
 //     remains governed by the operator account's approved data controls and OpenAI policy.
+//   • service_tier:default — omitted/auto follows the operator Project setting and could silently select a
+//     premium tier, while nullsink currently exposes and bills only the Standard card.
 //   • stream_options.include_usage (streaming only) — OpenAI omits usage from streams unless asked, and
 //     without it a streamed response carries NO usage → we'd refund in full (free usage). This makes the
 //     final chunk carry exact usage; the scanner's content fallback covers a mid-stream disconnect.
 function openaiChatPrepareBody(_raw: string, body: any, streaming: boolean, injectCap?: number): string {
-  const out: Record<string, unknown> = { ...(body ?? {}), store: false };
+  const out: Record<string, unknown> = { ...(body ?? {}), store: false, service_tier: "default" };
   if (injectCap != null) out.max_completion_tokens = injectCap; // client omitted a cap → bound the output to what we held
   if (streaming) out.stream_options = { ...(body?.stream_options ?? {}), include_usage: true };
   return JSON.stringify(out);
@@ -105,8 +112,7 @@ function hasResponsesBuiltinTool(tools: unknown): boolean {
 }
 
 function openaiResponsesPremiumReject(body: any): { status: number; error: string } | null {
-  if (body?.service_tier != null && body.service_tier !== "auto" && body.service_tier !== "default")
-    return { status: 400, error: "unsupported_option" };
+  if (hasUnsupportedServiceTier(body)) return { status: 400, error: "unsupported_option" };
   if (hasResponsesBuiltinTool(body?.tools)) return { status: 400, error: "unsupported_tool" };
   // Audio INPUT parts bill at off-card rates — same body-level backstop as the chat audio rules (id gate
   // is primary).
@@ -126,10 +132,10 @@ function openaiResponsesOutputCap(body: any): number | null {
   return typeof m === "number" && m > 0 ? m : null;
 }
 
-// store:false for privacy (as with chat). NO include_usage needed — Responses streams usage by default in
-// its terminal event.
+// store:false for privacy and service_tier:default for Standard-card billing (as with chat). NO
+// include_usage needed — Responses streams usage by default in its terminal event.
 function openaiResponsesPrepareBody(_raw: string, body: any, _streaming: boolean, injectCap?: number): string {
-  const out: Record<string, unknown> = { ...(body ?? {}), store: false };
+  const out: Record<string, unknown> = { ...(body ?? {}), store: false, service_tier: "default" };
   if (injectCap != null) out.max_output_tokens = injectCap; // client omitted a cap → bound the output to what we held
   return JSON.stringify(out);
 }

@@ -231,6 +231,39 @@ test("gpt-5.6 cache writes bill 1.25× input, and a 1h-classified write bills th
   expect(sol({ cache_creation_input_tokens: tokens, cache_creation_1h_input_tokens: 40_000 })).toBe(expected); // any split, same
 });
 
+test("missing cache-read prices fall back to the selected input rate, while explicit zero survives", () => {
+  // Missing specialized cache-read pricing is handled as a provider-neutral billing invariant. OpenAI
+  // Pro cards exercise it because models.dev omits cache_read when cached input has no discount. Since
+  // the usage adapter removes cached tokens from ordinary input, translating an omission to zero would
+  // make fully cached prompts free. The scheduled price sync runs before this suite, so these assertions
+  // guard the generated artifact rather than only the runtime math.
+  for (const id of ["gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"] as const) {
+    const card = PRICES[id]!;
+    expect(card.cache_read, `${id} base`).toBe(card.input);
+    for (const tier of card.tiers ?? []) {
+      expect(tier.cache_read, `${id} tier ${tier.min_total_input_tokens}`).toBe(tier.input);
+    }
+  }
+
+  // An explicit source value still wins. models.dev explicitly publishes zero for this legacy card;
+  // nullish fallback must not rewrite it to the ordinary input rate.
+  expect(PRICES["gpt-3.5-turbo"]!.cache_read).toBe(0);
+
+  const million = 1_000_000;
+  expect(priceUsage("gpt-5-pro", { cache_read_input_tokens: million })).toBe(
+    priceUsage("gpt-5-pro", { input_tokens: million }),
+  );
+
+  // The fallback is local to the selected card: above 272K, cached GPT-5.5 Pro input must use the
+  // long card's input price, not the base card's input price.
+  const card = PRICES["gpt-5.5-pro"]!;
+  const long = card.tiers![0]!;
+  const below: Usage = { cache_read_input_tokens: 272_000 };
+  const above: Usage = { cache_read_input_tokens: 272_001 };
+  expect(priceUsage("gpt-5.5-pro", below)).toBe(oracleCostAtRate(card, below));
+  expect(priceUsage("gpt-5.5-pro", above)).toBe(oracleCostAtRate(long, above));
+});
+
 test("gpt-5.6 Sol uses base rates through 272K input and reprices the whole request above it", () => {
   const card = PRICES["gpt-5.6-sol"]!;
   expect(card.tiers).toHaveLength(1);

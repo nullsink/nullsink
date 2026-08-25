@@ -139,7 +139,7 @@
     "provider": "openai",
     "input": 30,
     "output": 60,
-    "cache_read": 0,
+    "cache_read": 30,
     "cache_write": 0,
     "cache_write_1h": 0
   },
@@ -147,7 +147,7 @@
     "provider": "openai",
     "input": 10,
     "output": 30,
-    "cache_read": 0,
+    "cache_read": 10,
     "cache_write": 0,
     "cache_write_1h": 0
   },
@@ -187,7 +187,7 @@
     "provider": "openai",
     "input": 5,
     "output": 15,
-    "cache_read": 0,
+    "cache_read": 5,
     "cache_write": 0,
     "cache_write_1h": 0
   },
@@ -243,7 +243,7 @@
     "provider": "openai",
     "input": 15,
     "output": 120,
-    "cache_read": 0,
+    "cache_read": 15,
     "cache_write": 0,
     "cache_write_1h": 0
   },
@@ -275,7 +275,7 @@
     "provider": "openai",
     "input": 21,
     "output": 168,
-    "cache_read": 0,
+    "cache_read": 21,
     "cache_write": 0,
     "cache_write_1h": 0
   },
@@ -333,7 +333,7 @@
     "provider": "openai",
     "input": 30,
     "output": 180,
-    "cache_read": 0,
+    "cache_read": 30,
     "cache_write": 0,
     "cache_write_1h": 0,
     "tiers": [
@@ -341,7 +341,7 @@
         "min_total_input_tokens": 272001,
         "input": 60,
         "output": 270,
-        "cache_read": 0,
+        "cache_read": 60,
         "cache_write": 0,
         "cache_write_1h": 0
       }
@@ -369,7 +369,7 @@
     "provider": "openai",
     "input": 30,
     "output": 180,
-    "cache_read": 0,
+    "cache_read": 30,
     "cache_write": 0,
     "cache_write_1h": 0,
     "tiers": [
@@ -377,7 +377,7 @@
         "min_total_input_tokens": 272001,
         "input": 60,
         "output": 270,
-        "cache_read": 0,
+        "cache_read": 60,
         "cache_write": 0,
         "cache_write_1h": 0
       }
@@ -499,7 +499,7 @@
     "provider": "openai",
     "input": 150,
     "output": 600,
-    "cache_read": 0,
+    "cache_read": 150,
     "cache_write": 0,
     "cache_write_1h": 0
   },

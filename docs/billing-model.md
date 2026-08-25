@@ -25,7 +25,7 @@ live price fetch mid-request. Each model lists input, output, cache-read, and ca
 Don't hand-edit `prices.json` — regenerate it with the dev-only `bun run cli/sync-prices.ts`,
 then review the diff and commit it. All providers (Anthropic, OpenAI, and Tinfoil) are synced from
 models.dev into the one `prices.json`; source-declared cache discounts pass through per model. If
-models.dev omits a Tinfoil cache-read rate, the generator safely falls back to the input rate rather
+models.dev omits a cache-read rate, the generator safely falls back to that card's input rate rather
 than treating a reported cache hit as free. A duplicate model id across providers is a hard error at
 sync time — the tripwire for when an id is served by more than one provider.
 
@@ -56,8 +56,9 @@ rate:
   older cards may charge nothing, while GPT-5.6 charges 1.25× input. Tinfoil currently declares no
   cache-write fee.
 
-Tinfoil cache reads use the per-model rate from models.dev when present. If the source omits one,
-nullsink bills cached reads at that model's normal input rate instead of under-charging them as free.
+Cache reads use the per-model rate from models.dev when present. If the source omits one, nullsink
+bills cached reads at the selected card's normal input rate instead of under-charging them as free.
+Explicit source values, including zero, still win.
 
 You decide what gets cached from your own request (the provider's `cache_control` breakpoints) —
 nullsink only meters the result. The provider shapes report cache usage differently: Anthropic's
@@ -74,7 +75,9 @@ reaches the provider (`providers/`):
 
 - **Server-side tools** — web search, code execution / interpreter, file search — carry per-call
   fees beyond per-token rates. Client-side (function) tools are just tokens, so they pass.
-- **Premium service tiers** — OpenAI `service_tier` flex/priority; only the standard tier maps to the card.
+- **Non-Standard service tiers** — OpenAI Fast/priority, flex, and ultrafast do not map to the Standard card,
+  so they are rejected. Omitted/`auto` requests are pinned to `default` before forwarding so an operator
+  Project setting cannot silently select premium processing.
 - **Audio and other non-text modalities** — audio input or output bills far above text rates.
 - **Multi-completion** — OpenAI `n` > 1, or Tinfoil/vLLM `best_of` > 1, multiplies output cost past a single-completion hold.
 - **Regional routing** — Anthropic `inference_geo`.
