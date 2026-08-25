@@ -345,11 +345,11 @@
   },
   "gpt-5.6": {
     "provider": "openai",
-    "input": 5,
-    "output": 30,
-    "cache_read": 0.5,
-    "cache_write": 6.25,
-    "cache_write_1h": 6.25
+    "input": 4,
+    "output": 20,
+    "cache_read": 0.4,
+    "cache_write": 5,
+    "cache_write_1h": 5
   },
   "gpt-5.6-luna": {
     "provider": "openai",
@@ -361,11 +361,11 @@
   },
   "gpt-5.6-sol": {
     "provider": "openai",
-    "input": 5,
-    "output": 30,
-    "cache_read": 0.5,
-    "cache_write": 6.25,
-    "cache_write_1h": 6.25
+    "input": 4,
+    "output": 20,
+    "cache_read": 0.4,
+    "cache_write": 5,
+    "cache_write_1h": 5
   },
   "gpt-5.6-terra": {
     "provider": "openai",
