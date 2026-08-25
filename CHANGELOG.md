@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.14.7](https://gitlab.com/c99e/nullsink/-/compare/v1.14.6...v1.14.7) (2026-08-25)
+
+### Bug Fixes
+
+* **pricing:** harden OpenAI standard billing ([1c05907](https://gitlab.com/c99e/nullsink/-/commit/1c059070f5cc199773f9fbd40cce63371f7939cb))
+
 ## [1.14.6](https://gitlab.com/c99e/nullsink/-/compare/v1.14.5...v1.14.6) (2026-08-25)
 
 ### Bug Fixes
