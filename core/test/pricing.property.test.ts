@@ -166,13 +166,18 @@ test("1-hour cache writes bill 2× input, 5-minute writes 1.25×, and a lying 1h
 });
 
 test("gpt-5.6 cache writes bill 1.25× input, and a 1h-classified write bills the SAME — never free", () => {
-  // The incident pin: gpt-5.6 is the first OpenAI family with a cache-write fee ($5 input → $6.25 write).
+  // The incident pin: gpt-5.6 is the first OpenAI family with a cache-write fee (1.25× input). Read the
+  // dollar amount from the synced card so a legitimate source price change does not block price-sync CI.
   // OpenAI has no 1-hour tier, so its cache_write_1h = cache_write on the rate card: a usage report that
   // classifies write tokens as 1-hour is billing-neutral, not a discount to zero (the old synthesis).
+  const rate = PRICES["gpt-5.6"]!;
+  expect(rate.cache_write).toBe(rate.input * 1.25);
+  expect(rate.cache_write_1h).toBe(rate.cache_write);
+  const expected = Math.round(rate.cache_write * 1_000_000);
   const sol = (u: Usage) => priceUsage("gpt-5.6", u);
-  expect(sol({ cache_creation_input_tokens: 1_000_000 })).toBe(6_250_000); // 1.25× the $5 input rate
-  expect(sol({ cache_creation_input_tokens: 1_000_000, cache_creation_1h_input_tokens: 1_000_000 })).toBe(6_250_000); // same, not 0
-  expect(sol({ cache_creation_input_tokens: 1_000_000, cache_creation_1h_input_tokens: 400_000 })).toBe(6_250_000); // any split, same
+  expect(sol({ cache_creation_input_tokens: 1_000_000 })).toBe(expected);
+  expect(sol({ cache_creation_input_tokens: 1_000_000, cache_creation_1h_input_tokens: 1_000_000 })).toBe(expected); // same, not 0
+  expect(sol({ cache_creation_input_tokens: 1_000_000, cache_creation_1h_input_tokens: 400_000 })).toBe(expected); // any split, same
 });
 
 test("a NAMED variant is never absorbed by its base id; dated releases still are", () => {
