@@ -18,7 +18,7 @@ for the credit you receive (`endpoints/buy.ts`).
 A token's balance is permanent: credit never expires, and a refund — the unused part of a hold,
 or a request that ends up billing nothing — always returns to the same token.
 
-## The rate card
+## Rate cards
 
 `cost/pricing.ts` imports `prices.json` once at startup, so billing is deterministic — never a
 live price fetch mid-request. Each model lists input, output, cache-read, and cache-write rates.
@@ -32,6 +32,15 @@ sync time — the tripwire for when an id is served by more than one provider.
 A request's model is matched by exact id or dated suffix, longest match first — `claude-opus-4-1`
 matches `claude-opus-4-1-20250805` but not `claude-opus-4-12345`. Each provider reports usage in
 its own shape, so nullsink normalizes them into one canonical form (`cost/usage/`) before pricing.
+
+Some models have context-dependent cards. `prices.json` stores each source tier with an inclusive
+`min_total_input_tokens`; the generator converts provider wording into that unambiguous boundary.
+For example, OpenAI's “over 272K” rule becomes `272001`. Total input sums uncached input, cache reads,
+and cache writes (the 1-hour cache-write field is a subset, not another token count). The highest matching
+tier prices the **whole request** — input, cache traffic, and output — rather than only tokens beyond the
+threshold. Exact provider usage therefore selects the exact card. Anthropic and Tinfoil currently publish
+no context-priced tiers in models.dev; if either starts doing so, sync refuses to guess its boundary until
+that provider's rate-card semantics are configured.
 
 ## Caching
 
@@ -57,7 +66,7 @@ includes them; Anthropic also reports the 1-hour write slice in a nested field. 
 all of them before pricing, so the cache total is never double-counted and the 1-hour slice is billed
 at its own 2× tier (`cost/pricing.ts`).
 
-## Outside the flat card
+## Outside token rate cards
 
 The card prices standard input, output, and cache tokens. Anything that bills on a different
 axis is rejected at the gate, before any spend — a request nullsink can't price correctly never
@@ -71,7 +80,7 @@ reaches the provider (`providers/`):
 - **Regional routing** — Anthropic `inference_geo`.
 - **Off-card models** — `search-preview`, `deep-research`, audio, and realtime model ids.
 
-Request *betas* are stripped before forward; only the flat-rate-safe ones (e.g. Anthropic
+Request *betas* are stripped before forward; only the token-rate-safe ones (e.g. Anthropic
 context editing) are re-added.
 
 ## Order lifecycle
@@ -111,13 +120,16 @@ hold must be a *sound* upper bound, or a balance could be driven negative. There
 estimators (`hold.ts`, selected by `HOLD_ESTIMATOR`):
 
 - **Byte bound** (`byteBoundHold`) — prices the request's UTF-8 byte length as if every byte were
-  a token, plus `max_tokens × output_rate`. It needs no upstream call and is *provably* sound:
-  token counts can't exceed byte counts, and the output is capped by `max_tokens`. It's loose —
-  at worst it over-reserves and triggers a spurious "insufficient balance."
-- **count_tokens** (default) — asks the provider's *free* token counter for the exact input size
+  a token, plus the capped output, across every context card reachable below that byte count. It
+  takes the maximum candidate bound rather than assuming later tiers are always dearer. It needs no
+  upstream call and is *provably* sound: token counts can't exceed byte counts, and the output is
+  capped by `max_tokens`. It's loose — at worst it over-reserves and triggers a spurious
+  "insufficient balance."
+- **count_tokens** (default) — asks the provider's *free* token counter for an input-size estimate
   (Anthropic `POST /v1/messages/count_tokens`; OpenAI `POST /v1/responses/input_tokens`; Tinfoil
   `POST /v1/chat/completions/input_tokens`). The counter measures the input only — it says nothing
-  about output — so nullsink sizes the hold as that count plus `max_tokens × output_rate` on top.
+  about output — so nullsink pads that count, then prices input plus the `max_tokens` output cap
+  across every context card the padded count can reach.
   The count is a documented estimate, so it's padded (~10% + 64 tokens) and **capped at the byte
   bound**; on any failure — bad response, timeout, a count below 1, or an OpenAI chat-completions
   body the endpoint won't count — it falls back to the byte bound. The byte cap and settle-time
@@ -195,6 +207,10 @@ remains an admission-control reservation and can never become a charge. This int
 under-recovery on a rare early cancellation in exchange for never turning a tiny or metadata-only partial
 into the maximum user bill. Graceful shutdown uses reported usage or visible-output evidence; before either,
 it refunds in full. The settle deadline uses the same evidence when present and otherwise charges input only.
+Exact terminal usage selects a context card from the exact normalized input total. A disconnect without that
+usage selects from the counted input or bytes/4 fallback estimate instead; if that estimate remains below a
+real threshold, nullsink may under-recover, but the hold/refund clamp still prevents an overdraft or a charge
+above the reservation.
 
 Failure telemetry is aggregate and stateless: provider-reported stream charges, estimated stream charges,
 stream refunds, and buffered input-floor charges are counted separately. Every charged category also sums

@@ -6,11 +6,11 @@
 // already covered in billing.property.test.ts, so these focus on OpenAI-specific behavior.
 import { test, expect, spyOn } from "bun:test";
 import { createHandler, type HandlerDeps, type RailView } from "./support/handler-combined";
-import { byteBoundHold } from "../src/hold";
+import { byteBoundHold, type HoldEstimator } from "../src/hold";
 import { openDb, hashToken } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
-import { extractOpenAIChatUsage, extractOpenAIResponsesUsage, priceUsage, type Usage } from "../src/cost";
+import { extractOpenAIChatUsage, extractOpenAIResponsesUsage, pricedModels, priceHoldBound, priceUsage, type Usage } from "../src/cost";
 import * as metrics from "../src/metrics";
 
 type Upstream = (url: string, init: any) => Promise<Response>;
@@ -407,6 +407,47 @@ test("gpt-5.6 chat buffered: cache_write_tokens bills at the cache-write rate, n
   const expected: Usage = { input_tokens: 500, cache_read_input_tokens: 200, cache_creation_input_tokens: 300, output_tokens: 100 };
   expect(debit(balances, token)).toBe(priceUsage("gpt-5.6", expected));
   expect(priceUsage("gpt-5.6", expected)).toBeGreaterThan(priceUsage("gpt-5.6", { input_tokens: 800, cache_read_input_tokens: 200, output_tokens: 100 })); // the surcharge is real money
+});
+
+test("gpt-5.6 Sol buffered: a mixed 272001-token prompt uses the long card and its counted hold covers settlement", async () => {
+  // OpenAI prompt_tokens INCLUDES cached + written slices. 100001 uncached + 100000 read + 72000 write
+  // crosses the strictly-over-272K boundary by one token; the entire request, including output, is repriced.
+  const usage = {
+    prompt_tokens: 272_001,
+    completion_tokens: 10_000,
+    prompt_tokens_details: { cached_tokens: 100_000, cache_write_tokens: 72_000 },
+  };
+  const expectedUsage: Usage = {
+    input_tokens: 100_001,
+    cache_read_input_tokens: 100_000,
+    cache_creation_input_tokens: 72_000,
+    output_tokens: 10_000,
+  };
+  const long = pricedModels().find((m) => m.id === "gpt-5.6-sol")!.tiers![0]!;
+  const expectedLongCardCost = Math.floor(
+    100_001 * long.input + 100_000 * long.cache_read + 72_000 * long.cache_write + 10_000 * long.output,
+  );
+  let reserved = 0;
+  const countedInput = 272_001;
+  const estimateHold: HoldEstimator = ({ model, maxTokens }) => {
+    reserved = priceHoldBound(model, countedInput, maxTokens);
+    return { micros: reserved, inputTokens: countedInput, inputTokensSource: "counted" };
+  };
+  const token = "pr_56sol_long";
+  const { handler, balances } = makeHandler(okChat("gpt-5.6-sol", usage), {
+    openai: { apiKey: "real-openai-key", baseUrl: "https://openai.example", estimateHold },
+  });
+  fund(balances, token);
+  const res = await handler(chatReq(token, {
+    model: "gpt-5.6-sol",
+    max_completion_tokens: 10_000,
+    messages: [{ role: "user", content: "count supplied by the injected estimator" }],
+  }));
+
+  expect(res.status).toBe(200);
+  expect(priceUsage("gpt-5.6-sol", expectedUsage)).toBe(expectedLongCardCost);
+  expect(reserved).toBeGreaterThanOrEqual(expectedLongCardCost);
+  expect(debit(balances, token)).toBe(expectedLongCardCost);
 });
 
 test("gpt-5.6 responses buffered: cache_write_tokens sliced out of input_tokens identically", async () => {

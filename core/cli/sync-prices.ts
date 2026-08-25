@@ -5,7 +5,7 @@
 // carries a `provider` tag (carried straight from models.dev, never inferred) so the runtime can reject a
 // model sent to the wrong provider's endpoint locally instead of forwarding it for an upstream 404. This
 // runs at dev time only; the proxy itself never calls the network for prices.
-import { OFF_CARD_MODEL_MARKERS } from "../src/cost";
+import { OFF_CARD_MODEL_MARKERS, type Rate } from "../src/cost";
 
 const SRC = "https://models.dev/api.json";
 
@@ -50,7 +50,7 @@ const OPENAI_RETIRED = new Set([
   "o3-pro",
 ]);
 
-// A model is billable at our flat per-token rates iff it has input+output token pricing (output > 0) AND
+// A model is billable at our per-token rate cards iff it has input+output token pricing (output > 0) AND
 // its ONLY output modality is text. This curates the catalogue down to text-chat models, dropping what we
 // can't meter at token rates: embeddings (output cost 0), image generation (output: ["image"]), and
 // audio/realtime/tts (non-text output, or absent from models.dev entirely). An excluded id is then
@@ -75,15 +75,83 @@ function billableTextModel(m: any): boolean {
 // OpenAI usage extractor), so a missing rate must default to `input`, never 0, or a cache hit would bill
 // free. An explicit models.dev cache_read price always wins. (nomic-embed-text is dropped by
 // billableTextModel: output 0.)
-const PROVIDERS: Array<{ name: string; retired: Set<string>; cacheReadDefaultsToInput?: boolean }> = [
-  { name: "anthropic", retired: ANTHROPIC_RETIRED },
-  { name: "openai", retired: OPENAI_RETIRED },
+// contextTierBoundary is intentionally absent until that provider's semantics have been checked against its
+// own rate card. If Anthropic or Tinfoil later adds models.dev tiers, sync fails instead of guessing whether
+// `size` itself is base or elevated. OpenAI's published rule is strictly OVER 272K prompt tokens, hence the
+// exclusive source boundary becomes an inclusive min_total_input_tokens of 272001 in prices.json.
+type ProviderConfig = {
+  name: string;
+  retired: Set<string>;
+  cacheReadDefaultsToInput?: boolean;
+  cacheWrite1hInputMultiplier?: number;
+  contextTierBoundary?: "inclusive" | "exclusive";
+};
+
+const PROVIDERS: ProviderConfig[] = [
+  { name: "anthropic", retired: ANTHROPIC_RETIRED, cacheWrite1hInputMultiplier: 2 },
+  { name: "openai", retired: OPENAI_RETIRED, contextTierBoundary: "exclusive" },
   { name: "tinfoil", retired: new Set(), cacheReadDefaultsToInput: true },
 ];
 
+// One construction path for base and tier rates. Provider-derived cache fallbacks must not drift between
+// cards: Tinfoil cache reads default to input, Anthropic 1h writes to 2× input, and everyone else keeps a
+// missing 1h classification billing-neutral at the standard cache-write rate.
+function buildRate(provider: ProviderConfig, cost: any, label: string): Rate {
+  const cache_write = cost?.cache_write ?? 0;
+  const rate: Rate = {
+    input: cost?.input,
+    output: cost?.output,
+    cache_read: cost?.cache_read ?? (provider.cacheReadDefaultsToInput ? cost?.input : 0),
+    cache_write,
+    cache_write_1h: cost?.cache_write_1h ??
+      (provider.cacheWrite1hInputMultiplier == null ? cache_write : provider.cacheWrite1hInputMultiplier * cost?.input),
+  };
+  for (const [key, value] of Object.entries(rate)) {
+    if (!(typeof value === "number" && Number.isFinite(value) && value >= 0)) {
+      throw new Error(`${label}: rate ${key} is not a finite non-negative number: ${value}`);
+    }
+  }
+  if (rate.cache_write_1h < rate.cache_write) {
+    throw new Error(`${label}: cache_write_1h (${rate.cache_write_1h}) < cache_write (${rate.cache_write}) would let a 1h-classified write bill less`);
+  }
+  return rate;
+}
+
+function buildContextTiers(provider: ProviderConfig, cost: any, id: string): Array<Rate & { min_total_input_tokens: number }> | undefined {
+  const rawTiers = cost?.tiers;
+  // context_over_200k is a lossy compatibility projection: it omits the exact threshold. Never silently
+  // consume it; require models.dev's authoritative tier array for every curated model that advertises it.
+  if (cost?.context_over_200k != null && !(Array.isArray(rawTiers) && rawTiers.length > 0)) {
+    throw new Error(`${id}: context_over_200k is present without cost.tiers; exact context threshold is unavailable`);
+  }
+  if (rawTiers == null) return undefined;
+  if (!Array.isArray(rawTiers)) throw new Error(`${id}: cost.tiers is not an array`);
+  if (rawTiers.length === 0) return undefined;
+  if (!provider.contextTierBoundary) {
+    throw new Error(`${id}: ${provider.name} context-tier boundary semantics are not configured; verify the provider rate card before syncing`);
+  }
+
+  const seen = new Set<number>();
+  const tiers = rawTiers.map((tier: any, index: number) => {
+    if (tier?.tier?.type !== "context") {
+      throw new Error(`${id}: unsupported cost.tiers[${index}] type ${JSON.stringify(tier?.tier?.type)}; only context tiers can be billed`);
+    }
+    const size = tier?.tier?.size;
+    if (!(Number.isSafeInteger(size) && size > 0)) throw new Error(`${id}: cost.tiers[${index}].tier.size is not a positive safe integer: ${size}`);
+    const min_total_input_tokens = provider.contextTierBoundary === "exclusive" ? size + 1 : size;
+    if (!Number.isSafeInteger(min_total_input_tokens)) throw new Error(`${id}: normalized context tier threshold is not a safe integer: ${min_total_input_tokens}`);
+    if (seen.has(min_total_input_tokens)) throw new Error(`${id}: duplicate context tier threshold ${min_total_input_tokens}`);
+    seen.add(min_total_input_tokens);
+    return { min_total_input_tokens, ...buildRate(provider, tier, `${id}.tiers[${index}]`) };
+  });
+  tiers.sort((a, b) => a.min_total_input_tokens - b.min_total_input_tokens);
+  return tiers;
+}
+
 const out: Record<string, unknown> = {};
 const counts: Record<string, number> = {};
-for (const { name, retired, cacheReadDefaultsToInput } of PROVIDERS) {
+for (const provider of PROVIDERS) {
+  const { name, retired } = provider;
   const models = data[name]?.models ?? {};
   for (const [id, m] of Object.entries<any>(models)) {
     if (retired.has(id)) continue; // retired upstream — see note above
@@ -94,34 +162,13 @@ for (const { name, retired, cacheReadDefaultsToInput } of PROVIDERS) {
     // replaces the old cross-source dup-throw in pricing.mergeRawPrices, now that Tinfoil is synced here too.)
     if (id in out) throw new Error(`duplicate priced model id "${id}" across providers (${(out[id] as { provider: string }).provider} vs ${name}) — pricing must key by (provider, id)`);
     const c = m.cost;
-    // cache_read: a real discount from models.dev when present. Absent → 0 for providers that never report
-    // cached tokens, but → INPUT where cacheReadDefaultsToInput is set: Tinfoil's vLLM can report a cache
-    // hit, so 0 would under-charge. cache_write is absent for providers with no cache-WRITE token fee
-    // (OpenAI before gpt-5.6, Tinfoil) → 0; the hold's
-    // max(input, cache_read, cache_write) still resolves to input.
-    const cache_write = c.cache_write ?? 0;
+    const rate = buildRate(provider, c, id);
+    const tiers = buildContextTiers(provider, c, id);
     const entry = {
       provider: name,
-      input: c.input,
-      output: c.output,
-      cache_read: c.cache_read ?? (cacheReadDefaultsToInput ? c.input : 0),
-      cache_write,
-      // cache_write_1h: the 1-hour-TTL cache-write tier, emitted explicitly so the runtime cost engine is
-      // purely table-driven (no provider conditionals). models.dev doesn't model the tier, so: Anthropic →
-      // 2× base input (https://platform.claude.com/docs/en/build-with-claude/prompt-caching: "1-hour cache
-      // write tokens are 2× the base input tokens price"); every other provider → its cache_write rate, so
-      // a usage report that classifies write tokens as 1-hour bills the same as the standard tier instead
-      // of free (providers without the tier never emit the field; this keeps cost monotonic if one lies).
-      // A real models.dev cache_write_1h, if it ever appears, wins over both rules.
-      cache_write_1h: c.cache_write_1h ?? (name === "anthropic" ? 2 * c.input : cache_write),
+      ...rate,
+      ...(tiers?.length ? { tiers } : {}),
     };
-    // Generation-time billing invariants: every rate a sane non-negative number, and the 1-hour write tier
-    // at least the standard one — the precondition for "more reported tokens never bills less" (the
-    // monotonicity property pricing.ts re-asserts at load and the property tests check in CI).
-    for (const [k, v] of Object.entries(entry)) {
-      if (k !== "provider" && !(typeof v === "number" && Number.isFinite(v) && v >= 0)) throw new Error(`${id}: rate ${k} is not a finite non-negative number: ${v}`);
-    }
-    if (entry.cache_write_1h < entry.cache_write) throw new Error(`${id}: cache_write_1h (${entry.cache_write_1h}) < cache_write (${entry.cache_write}) would let a 1h-classified write bill less`);
     out[id] = entry;
     counts[name] = (counts[name] ?? 0) + 1;
   }

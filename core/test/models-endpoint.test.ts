@@ -50,6 +50,18 @@ test("GET /v1/models: OpenAI list shape with per-model USD/Mtok pricing", async 
   }
 });
 
+test("GET /v1/models: exposes normalized context tiers only for models that have them", async () => {
+  const body = await json(await getModels(makeHandler({ anthropic: ANTHROPIC, openai: OPENAI })));
+  const sol = body.data.find((m: any) => m.id === "gpt-5.6-sol");
+  const source = pricedModels().find((m) => m.id === "gpt-5.6-sol")!;
+  expect(sol.pricing.tiers).toEqual(source.tiers);
+  expect(sol.pricing.tiers[0].min_total_input_tokens).toBe(272_001);
+  expect(sol.pricing.tiers[0].cache_write_1h).toBeUndefined(); // internal TTL detail is not part of this API
+
+  const anthropic = body.data.find((m: any) => m.owned_by === "anthropic");
+  expect(anthropic.pricing.tiers).toBeUndefined();
+});
+
 test("GET /v1/models: lists exactly the active providers' models — a disabled provider's are absent", async () => {
   const anthropicOnly = await json(await getModels(makeHandler({ anthropic: ANTHROPIC })));
   const ids = anthropicOnly.data.map((m: any) => m.id).sort();
