@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.14.6](https://gitlab.com/c99e/nullsink/-/compare/v1.14.5...v1.14.6) (2026-08-25)
+
+### Bug Fixes
+
+* **pricing:** support context-tiered rate cards ([c5d809f](https://gitlab.com/c99e/nullsink/-/commit/c5d809f4680c8ec7a4cc3a63a65ca876ea272fd3))
+
 ## [1.14.5](https://gitlab.com/c99e/nullsink/-/compare/v1.14.4...v1.14.5) (2026-08-25)
 
 ### Bug Fixes
