@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.14.5](https://gitlab.com/c99e/nullsink/-/compare/v1.14.4...v1.14.5) (2026-08-25)
+
+### Bug Fixes
+
+* **pricing:** sync GPT-5.6 Sol prices ([c912389](https://gitlab.com/c99e/nullsink/-/commit/c9123893aa77d20bf1af2e0be1e2e12c9b59d607))
+
 ## [1.14.4](https://gitlab.com/c99e/nullsink/-/compare/v1.14.3...v1.14.4) (2026-08-21)
 
 ### Bug Fixes
