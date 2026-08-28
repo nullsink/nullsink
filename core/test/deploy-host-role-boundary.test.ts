@@ -29,23 +29,39 @@ test("app deployment has no local Bitcoin Core runtime surface", () => {
   expect(appDeploy).toContain("Bitcoin Core lives on the node box");
 });
 
+test("app deployment holds one fail-fast lock across the complete release transaction", () => {
+  const appDeploy = read("deploy.sh");
+  const lock = appDeploy.indexOf('exec 9>"$DEPLOY_LOCK_FILE"');
+  const acquire = appDeploy.indexOf("flock -n 9", lock);
+  const deploy = appDeploy.lastIndexOf("deploy_binary   # exits within");
+
+  expect(appDeploy).toContain('DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/nullsink-deploy.lock}"');
+  expect(appDeploy).toContain("another nullsink deployment is already running");
+  expect(lock).toBeGreaterThan(-1);
+  expect(acquire).toBeGreaterThan(lock);
+  expect(deploy).toBeGreaterThan(acquire);
+});
+
 test("app unit installation is an allowlist without bitcoind", () => {
   const appLib = read("lib.sh");
+  const allowlistBlock = appLib.slice(
+    appLib.indexOf("APP_UNIT_FILES=("),
+    appLib.indexOf("DEPLOY_RUNTIME_UNITS=("),
+  );
   const installUnits = appLib.slice(
     appLib.indexOf("install_units()"),
     appLib.indexOf("enable_app_units()"),
   );
-  expect(installUnits).toContain("nullsink-proxy.service");
-  expect(installUnits).toContain("nullsink-payments.service");
-  expect(installUnits).toContain("backup.timer");
-  expect(installUnits).not.toContain("bitcoind");
+  expect(allowlistBlock).toContain("nullsink-proxy.service");
+  expect(allowlistBlock).toContain("nullsink-payments.service");
+  expect(allowlistBlock).toContain("backup.timer");
+  expect(allowlistBlock + installUnits).not.toContain("bitcoind");
   expect(installUnits).not.toContain("deploy/*.service");
   const committed = readdirSync(DEPLOY_DIR)
     .filter((name) => /\.(?:service|timer)$/.test(name))
     .sort();
-  const unitLoop = installUnits.match(/for unit in \\\n([\s\S]*?); do/)?.[1];
-  expect(unitLoop).toBeDefined();
-  const allowlisted = [...(unitLoop ?? "").matchAll(/\b[\w@-]+\.(?:service|timer)\b/g)]
+  expect(installUnits).toContain('for unit in "${APP_UNIT_FILES[@]}"');
+  const allowlisted = [...allowlistBlock.matchAll(/\b[\w@-]+\.(?:service|timer)\b/g)]
     .map((match) => match[0])
     .sort();
   expect(allowlisted).toEqual(committed);

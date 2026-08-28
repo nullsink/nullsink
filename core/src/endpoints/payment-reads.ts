@@ -77,17 +77,29 @@ export function makeOrderStatus(d: PaymentsEndpointDeps) {
   };
 }
 
-// GET /rails: the active pay rails (name + display unit + confirmations) and which one /buy defaults to.
-// Lets the client render a coin picker without hardcoding the set; privacy-neutral (reveals only which coins
-// we accept, already public). A cheap read — the shared read limit applies.
+// GET /rails: the active pay rails (name + display unit + confirmations), which one /buy defaults to, and
+// the live purchase terms enforced by /buy. Limits and markup belong here rather than in a static browser
+// bundle: deployments can configure them independently, and a stale UI must neither invite an amount the
+// payment service will reject nor advertise a different markup from the one it quotes. Privacy-neutral (all
+// fields describe public service capability). No-store keeps this configured-at-boot answer from surviving a
+// deployment. A cheap read — the shared read limit applies.
 export function makeRails(d: PaymentsEndpointDeps) {
-  const { rails: RAILS, defaultRail: DEFAULT_RAIL, readRateLimit } = d;
+  const { rails: RAILS, defaultRail: DEFAULT_RAIL, margin: MARGIN, buyMinUsd: BUY_MIN_USD, buyMaxUsd: BUY_MAX_USD, readRateLimit } = d;
   return async (_req: Request): Promise<Response> => {
     const throttled = readThrottled(readRateLimit);
-    if (throttled) return throttled;
-    return Response.json({
-      default: DEFAULT_RAIL,
-      rails: [...RAILS.values()].map((rv) => ({ name: rv.name, unit: rv.unit, confirmations: rv.confirmations })),
-    });
+    if (throttled) {
+      throttled.headers.set("cache-control", "no-store");
+      return throttled;
+    }
+    return Response.json(
+      {
+        default: DEFAULT_RAIL,
+        // Publicly expose the exact multiplier /buy uses, not a rounded display percentage. 1.10 means the
+        // buyer pays 1.10 USD of coin for each 1.00 USD of credit (a 10% funding markup).
+        purchase: { min_usd: BUY_MIN_USD, max_usd: BUY_MAX_USD, markup_multiplier: MARGIN },
+        rails: [...RAILS.values()].map((rv) => ({ name: rv.name, unit: rv.unit, confirmations: rv.confirmations })),
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
   };
 }

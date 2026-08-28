@@ -1,0 +1,135 @@
+---
+import TerminalLayout from "../layouts/TerminalLayout.astro";
+import { createApiReference } from "../lib/contracts/api";
+import { modelCount, modelProviderList } from "../lib/models/catalog";
+import "../styles/pages/home.css";
+
+const api = createApiReference(Astro.site?.origin ?? "https://nullsink.is");
+const wireOrder = ["openAIChat", "openAIResponses", "anthropicMessages"] as const;
+
+const wires = wireOrder.map((id, index) => {
+  const endpoint = api.endpoints.find((candidate) => candidate.id === id);
+  if (!endpoint) throw new Error(`home: missing public API endpoint ${id}`);
+
+  const key = id === "openAIChat" ? "chat" : id === "openAIResponses" ? "responses" : "messages";
+  return { ...endpoint, key, ordinal:String(index + 1).padStart(2, "0") };
+});
+
+const entryPoints = [
+  {
+    ordinal: "01",
+    label: "Models",
+    title: "Choose a model",
+    detail: `Compare ${modelCount} model IDs by price, open or proprietary weights, and TEE-hosted or first-party execution.`,
+    action: "Browse models",
+    href: "/models/",
+  },
+  {
+    ordinal: "02",
+    label: "Fund",
+    title: "Fund a key",
+    detail: "Create a bearer key, add credit to one you hold, or check its balance and open payment.",
+    action: "Open fund",
+    href: "/fund/",
+  },
+  {
+    ordinal: "03",
+    label: "Docs",
+    title: "Send a request",
+    detail: "Start with curl, then review authentication, output caps, billing holds, errors, and retries.",
+    action: "Read API docs",
+    href: "/api/",
+  },
+] as const;
+
+const providers = modelProviderList;
+---
+
+<TerminalLayout
+  title="nullsink: prepaid model API"
+  description="Prepaid bearer-key access to selected Anthropic, OpenAI, and Tinfoil models without an account."
+  productLabel="PREPAID MODEL API"
+  headingId="home-title"
+  currentPrimary="home"
+>
+  <Fragment slot="hero">
+    <h1 id="home-title">AI API Access.<br />No account</h1>
+    <p class="deck">
+      One prepaid bearer key across selected {providers} models. Use the request format your client
+      already speaks.
+    </p>
+  </Fragment>
+
+  <nav slot="mastheadAfter" class="wire-strip" aria-label="API request formats">
+    {wires.map((wire) => (
+      <a href={`/api/?wire=${wire.key}#first-request`}>
+        <span>{wire.ordinal}</span>
+        <strong>{wire.label}</strong>
+        <code>{wire.path}</code>
+      </a>
+    ))}
+  </nav>
+
+  <section id="start" class="home-section" aria-labelledby="start-title">
+    <header class="section-head">
+      <h2 id="start-title">Start here</h2>
+      <p>Choose a model ID, fund the bearer key, then send a request through its listed nullsink route.</p>
+    </header>
+    <div class="start-grid">
+      {entryPoints.map((entry) => (
+        <a class="start-card" href={entry.href}>
+          <span>{entry.ordinal} / {entry.label}</span>
+          <h3>{entry.title}</h3>
+          <p>{entry.detail}</p>
+          <strong class="start-card__action">
+            {entry.action} <span aria-hidden="true">→</span>
+          </strong>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <div class="contract-grid">
+    <section class="contract-panel" aria-labelledby="data-title">
+      <header class="contract-panel__head">
+        <span>Service boundary</span>
+        <h2 id="data-title">Data handling</h2>
+      </header>
+      <dl class="data-list">
+        <div>
+          <dt>Stored</dt>
+          <dd>A SHA-256 hash of the bearer key, its prepaid balance, and temporary payment state while credit is being delivered.</dd>
+        </div>
+        <div>
+          <dt>Not stored</dt>
+          <dd>Accounts or customer identity; access or request logs; retained copies of prompts or responses; tracking cookies or analytics.</dd>
+        </div>
+        <div>
+          <dt>Request path</dt>
+          <dd>nullsink reads request content in process to validate and meter it, then sends it to the selected model provider.</dd>
+        </div>
+      </dl>
+      <p class="contract-note">
+        Network infrastructure can still observe connection metadata. Provider terms and data handling still
+        apply. <a href="/privacy/">Read Privacy <span aria-hidden="true">→</span></a>
+      </p>
+    </section>
+
+    <section class="contract-panel funding-panel" aria-labelledby="funding-title">
+      <header class="contract-panel__head">
+        <span>Bearer credit</span>
+        <h2 id="funding-title">Before funding</h2>
+      </header>
+      <ul class="funding-rules">
+        <li><strong>Anyone holding the key can spend.</strong>The bearer key authorizes the full available balance.</li>
+        <li><strong>There is no key recovery.</strong>nullsink cannot reset, recover, transfer, or reissue a lost key.</li>
+        <li><strong>Credit is API-only.</strong>Unused credit is non-transferable, non-cash, and non-refundable. Crypto payments are final.</li>
+        <li><strong>The service is experimental.</strong>Start with only the amount you are prepared to lose.</li>
+      </ul>
+      <div class="panel-actions">
+        <a href="/fund/">Open Fund</a>
+        <a href="/terms/">Read Terms</a>
+      </div>
+    </section>
+  </div>
+</TerminalLayout>

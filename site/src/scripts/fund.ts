@@ -1,0 +1,931 @@
+import {
+  getBalance,
+  getOrderStatus,
+  getRails,
+  requestQuote,
+  type OrderStatus,
+  type Quote,
+  type RailsResponse,
+} from "../lib/fund/contracts";
+import {
+  ambiguousQuoteMessage,
+  asFailure,
+  balanceFailureMessage,
+  formatTimeLeft,
+  quoteFailureMessage,
+  quoteOutcomeIsAmbiguous,
+  recoveryStatusDetail,
+  recoveryStatusFailureMessage,
+  serviceFailureMessage,
+  statusDetail,
+  statusFailureMessage,
+} from "../lib/fund/presentation";
+import { generateToken, hashToken, isValidTokenFormat, maskToken } from "../lib/fund/token";
+import {
+  canRequestReplacement,
+  formatFundingFeePercent,
+  fundingAmountPresets,
+  fundingPricePreview,
+  parseCreditAmount,
+  paymentAmountRelation,
+  paymentBalanceOutcome,
+} from "../lib/fund/state";
+import { createFundClipboard } from "./fund-copy";
+
+const POLL_MS = 45_000;
+const EXPIRY_TICK_MS = 30_000;
+const RAIL_DISCLOSURES: Record<string, string> = {
+  monero: "Private by default",
+  bitcoin: "Public ledger",
+};
+const USD_BALANCE = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 6,
+  maximumFractionDigits: 6,
+});
+const USD_CREDIT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const USD_PRESET = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+
+type Stage = "setup" | "save" | "pay" | "recover" | "complete";
+type ActiveOrder = {
+  token: string;
+  hash: string;
+  creditUsd: number;
+  rail: string;
+  quote?: Quote;
+  paymentSeen: boolean;
+  confirmed: boolean;
+  statusReadFailed: boolean;
+};
+
+function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
+  const required = <T extends Element>(selector: string): T => {
+    const found = root.querySelector<T>(selector);
+    if (!found) throw new Error(`Missing funding element: ${selector}`);
+    return found;
+  };
+
+  const stages = [...root.querySelectorAll<HTMLElement>("[data-stage]")];
+  const setupForm = required<HTMLFormElement>("[data-setup-form]");
+  const keyInput = required<HTMLInputElement>("[data-key-input]");
+  const existingKeyToggle = required<HTMLButtonElement>("[data-existing-key-toggle]");
+  const keyHint = required<HTMLElement>("[data-key-hint]");
+  const amountInput = required<HTMLInputElement>("[data-amount-input]");
+  const amountPresets = required<HTMLElement>("[data-amount-presets]");
+  const amountPresetList = required<HTMLElement>("[data-amount-preset-list]");
+  const amountHint = required<HTMLOutputElement>("[data-amount-hint]");
+  const priceFeeGroup = required<HTMLElement>("[data-price-fee-group]");
+  const priceFee = required<HTMLElement>("[data-price-fee]");
+  const priceTotalGroup = required<HTMLElement>("[data-price-total-group]");
+  const priceTotal = required<HTMLElement>("[data-price-total]");
+  const priceMessage = required<HTMLElement>("[data-price-message]");
+  const railField = required<HTMLFieldSetElement>("[data-rail-field]");
+  const railOptions = required<HTMLElement>("[data-rail-options]");
+  const railHint = required<HTMLElement>("[data-rail-hint]");
+  const termsInput = required<HTMLInputElement>("[data-terms-input]");
+  const fundButton = required<HTMLButtonElement>("[data-fund-button]");
+  const recoverButton = required<HTMLButtonElement>("[data-recover-button]");
+  const setupError = required<HTMLElement>("[data-setup-error]");
+  const generatedKey = required<HTMLElement>("[data-generated-key]");
+  const toggleKeyButton = required<HTMLButtonElement>("[data-toggle-key]");
+  const copyKeyButton = required<HTMLButtonElement>("[data-copy-key]");
+  const copyStatus = required<HTMLElement>("[data-copy-status]");
+  const savedInput = required<HTMLInputElement>("[data-saved-input]");
+  const continueButton = required<HTMLButtonElement>("[data-continue-button]");
+  const clearFromSaveButton = required<HTMLButtonElement>("[data-clear-from-save]");
+  const saveError = required<HTMLElement>("[data-save-error]");
+  const payable = required<HTMLElement>("[data-payable]");
+  const payTitle = required<HTMLElement>("[data-pay-title]");
+  const payIntro = required<HTMLElement>("[data-pay-intro]");
+  const expiredNotice = required<HTMLElement>("[data-expired-notice]");
+  const quoteAmountValue = required<HTMLElement>("[data-quote-amount-value]");
+  const quoteUnit = required<HTMLElement>("[data-quote-unit]");
+  const quoteAddress = required<HTMLElement>("[data-quote-address]");
+  const quoteExpiry = required<HTMLElement>("[data-quote-expiry]");
+  const quoteConfirmations = required<HTMLElement>("[data-quote-confirmations]");
+  const copyAmountButton = required<HTMLButtonElement>("[data-copy-amount]");
+  const copyAddressButton = required<HTMLButtonElement>("[data-copy-address]");
+  const walletLink = required<HTMLAnchorElement>("[data-wallet-link]");
+  const paymentQrPanel = required<HTMLElement>("[data-payment-qr-panel]");
+  const paymentQrCode = required<HTMLElement>("[data-payment-qr-code]");
+  const detectedSummary = required<HTMLElement>("[data-detected-summary]");
+  const detectedRelation = required<HTMLElement>("[data-detected-relation]");
+  const detectedAmount = required<HTMLElement>("[data-detected-amount]");
+  const detectedExpected = required<HTMLElement>("[data-detected-expected]");
+  const detectedConfirmations = required<HTMLElement>("[data-detected-confirmations]");
+  const paymentStatus = required<HTMLElement>("[data-payment-status]");
+  const paymentDetail = required<HTMLElement>("[data-payment-detail]");
+  const checkButton = required<HTMLButtonElement>("[data-check-button]");
+  const newQuoteButton = required<HTMLButtonElement>("[data-new-quote-button]");
+  const payError = required<HTMLElement>("[data-pay-error]");
+  const recoveryStatus = required<HTMLElement>("[data-recovery-status]");
+  const recoveryDetail = required<HTMLElement>("[data-recovery-detail]");
+  const recoveryContext = required<HTMLElement>("[data-recovery-context]");
+  const recoveryBalance = required<HTMLElement>("[data-recovery-balance]");
+  const recoveryExpiryRow = required<HTMLElement>("[data-recovery-expiry-row]");
+  const recoveryExpiry = required<HTMLElement>("[data-recovery-expiry]");
+  const recoveryError = required<HTMLElement>("[data-recovery-error]");
+  const recoveryCheck = required<HTMLButtonElement>("[data-recovery-check]");
+  const recoveryNewQuote = required<HTMLButtonElement>("[data-recovery-new-quote]");
+  const returnFromRecoveryButton = required<HTMLButtonElement>("[data-return-from-recovery]");
+  const finalTitle = required<HTMLElement>("[data-final-title]");
+  const finalIntro = required<HTMLElement>("[data-final-intro]");
+  const finalOrderRow = required<HTMLElement>("[data-final-order-row]");
+  const finalOrder = required<HTMLElement>("[data-final-order]");
+  const finalBalance = required<HTMLElement>("[data-final-balance]");
+  const finalNote = required<HTMLElement>("[data-final-note]");
+  const clearCompleteButton = required<HTMLButtonElement>("[data-clear-complete]");
+
+  let rails: RailsResponse | null = null;
+  let order: ActiveOrder | null = null;
+  let stage: Stage = "setup";
+  let statusBusy = false;
+  let quoteBusy = false;
+  let setupBusy = false;
+  let recoveredStatus: OrderStatus | null = null;
+  let navigationGuarded = false;
+  let paymentQrUri: string | null = null;
+  let paymentQrGeneration = 0;
+  let expiryTimer: number | undefined;
+  let pollTimer: number | undefined;
+  const retargetedLinks = new Map<HTMLAnchorElement, { target: string | null; rel: string | null }>();
+  const copyValue = createFundClipboard(copyStatus);
+
+  function setExistingKeyVisible(visible: boolean): void {
+    keyInput.type = visible ? "text" : "password";
+    existingKeyToggle.textContent = visible ? "Hide key" : "Show key";
+    existingKeyToggle.setAttribute("aria-pressed", visible ? "true" : "false");
+  }
+
+  function syncExistingKeyDisclosure(): void {
+    const empty = keyInput.value.trim() === "";
+    existingKeyToggle.disabled = empty;
+    if (empty) setExistingKeyVisible(false);
+  }
+
+  function showStage(next: Stage): void {
+    stage = next;
+    for (const item of stages) item.hidden = item.dataset.stage !== next;
+    const heading = root.querySelector<HTMLElement>(`[data-stage="${next}"] h2`);
+    if (next !== "setup") heading?.focus({ preventScroll: true });
+    root.scrollIntoView({ block: "start" });
+  }
+
+  function clearTimers(): void {
+    if (expiryTimer !== undefined) window.clearInterval(expiryTimer);
+    if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    expiryTimer = undefined;
+    pollTimer = undefined;
+  }
+
+  function setGeneratedKeyVisible(visible: boolean): void {
+    const token = order?.token ?? "";
+    generatedKey.textContent = visible ? token : maskToken(token);
+    if (visible) generatedKey.removeAttribute("aria-label");
+    else generatedKey.setAttribute("aria-label", "Your key, hidden except for its prefix and final four characters");
+    toggleKeyButton.textContent = visible ? "Hide key" : "Show key";
+    toggleKeyButton.setAttribute("aria-pressed", visible ? "true" : "false");
+  }
+
+  function onBeforeUnload(event: BeforeUnloadEvent): void {
+    if (!order) return;
+    event.preventDefault();
+    event.returnValue = "A bearer key and payment state are held in this tab.";
+  }
+
+  function guardNavigation(enabled: boolean): void {
+    if (enabled === navigationGuarded) return;
+    navigationGuarded = enabled;
+    window.removeEventListener("beforeunload", onBeforeUnload);
+    if (!enabled) {
+      for (const [link, original] of retargetedLinks) {
+        if (original.target === null) link.removeAttribute("target"); else link.setAttribute("target", original.target);
+        if (original.rel === null) link.removeAttribute("rel"); else link.setAttribute("rel", original.rel);
+      }
+      retargetedLinks.clear();
+      return;
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    for (const link of document.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+      const href = link.getAttribute("href");
+      if (!href || href.startsWith("#") || link === walletLink || link.target === "_blank") continue;
+      retargetedLinks.set(link, { target: link.getAttribute("target"), rel: link.getAttribute("rel") });
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+  }
+
+  function reset(preserveToken = ""): void {
+    clearTimers();
+    guardNavigation(false);
+    order = null;
+    statusBusy = false;
+    quoteBusy = false;
+    setupBusy = false;
+    recoveredStatus = null;
+    keyInput.value = preserveToken;
+    generatedKey.textContent = "";
+    setGeneratedKeyVisible(false);
+    savedInput.checked = false;
+    clearFromSaveButton.disabled = false;
+    termsInput.checked = false;
+    quoteAmountValue.textContent = "—";
+    quoteUnit.textContent = "";
+    quoteAddress.textContent = "—";
+    copyAmountButton.disabled = true;
+    copyAddressButton.disabled = true;
+    detectedSummary.hidden = true;
+    walletLink.removeAttribute("href");
+    clearPaymentQr();
+    setupError.textContent = "";
+    saveError.textContent = "";
+    payError.textContent = "";
+    recoveryContext.textContent = "Status and balance can be recovered from the key. The previous payment address and amount cannot be restored here.";
+    recoveryExpiryRow.hidden = true;
+    recoveryExpiry.textContent = "—";
+    recoveryNewQuote.hidden = true;
+    recoveryCheck.disabled = false;
+    recoveryError.textContent = "";
+    showStage("setup");
+    keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    keyInput.focus({ preventScroll: true });
+  }
+
+  function updateKeyState(): void {
+    syncExistingKeyDisclosure();
+    const value = keyInput.value.trim();
+    const valid = isValidTokenFormat(value);
+    const malformed = value.length > 0 && !valid;
+    root.dataset.target = valid ? "existing" : "new";
+    keyInput.setAttribute("aria-invalid", malformed ? "true" : "false");
+    keyHint.textContent = malformed
+      ? "This does not match the canonical nullsink key format. Fix it before funding."
+      : valid
+        ? "Valid key format. Actions now target this key."
+        : "Leave blank to create a new key.";
+    fundButton.textContent = malformed ? "Fix key format" : valid ? "Add credit" : "Create key";
+    fundButton.disabled = rails === null || malformed || quoteBusy || setupBusy;
+    recoverButton.disabled = !valid || statusBusy || setupBusy;
+  }
+
+  function renderAmountPresets(min: number, max: number): void {
+    const values = fundingAmountPresets(min, max);
+    amountPresetList.replaceChildren(...values.map((value) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.amountPreset = String(value);
+      button.setAttribute("aria-pressed", "false");
+      button.textContent = USD_PRESET.format(value);
+      return button;
+    }));
+    amountPresets.hidden = values.length === 0;
+  }
+
+  function syncAmountPresetSelection(amount: number | null): void {
+    for (const button of amountPresetList.querySelectorAll<HTMLButtonElement>("[data-amount-preset]")) {
+      const selected = amount !== null && Number(button.dataset.amountPreset) === amount;
+      button.setAttribute("aria-pressed", selected ? "true" : "false");
+    }
+  }
+
+  function showAmountMessage(message: string, danger = false): void {
+    priceFeeGroup.hidden = true;
+    priceTotalGroup.hidden = true;
+    priceMessage.hidden = false;
+    priceMessage.textContent = message;
+    amountHint.classList.toggle("fund-price-preview--danger", danger);
+  }
+
+  function showAmountPreview(feePercent: string, total: number): void {
+    priceMessage.hidden = true;
+    priceMessage.textContent = "";
+    priceFee.textContent = feePercent;
+    priceTotal.textContent = USD_CREDIT.format(total);
+    priceFeeGroup.hidden = false;
+    priceTotalGroup.hidden = false;
+    amountHint.classList.remove("fund-price-preview--danger");
+  }
+
+  function validateAmount(): number | null {
+    if (!rails) {
+      syncAmountPresetSelection(null);
+      return null;
+    }
+    const { min_usd: min, max_usd: max } = rails.purchase;
+    const amount = parseCreditAmount(amountInput.value, min, max);
+    syncAmountPresetSelection(amount);
+    const valid = amount !== null;
+    amountInput.setAttribute("aria-invalid", valid ? "false" : "true");
+    if (amount === null) {
+      showAmountMessage(`Enter an amount from $${min.toLocaleString("en-US")} to $${max.toLocaleString("en-US")}.`, true);
+      return null;
+    }
+    const [, , total] = fundingPricePreview(amount, rails.purchase.markup_multiplier);
+    showAmountPreview(formatFundingFeePercent(rails.purchase.markup_multiplier), total);
+    return amount;
+  }
+
+  function selectedRail(): string | null {
+    return root.querySelector<HTMLInputElement>("[data-rail-option]:checked")?.value ?? null;
+  }
+
+  async function loadRails(): Promise<void> {
+    rails = null;
+    railField.disabled = true;
+    railOptions.setAttribute("aria-busy", "true");
+    railHint.textContent = "Loading payment methods and limits…";
+    railHint.classList.remove("fund-field__hint--danger");
+    amountInput.disabled = true;
+    updateKeyState();
+    try {
+      rails = await getRails();
+      const { min_usd: min, max_usd: max } = rails.purchase;
+      amountInput.min = String(min);
+      amountInput.max = String(max);
+      amountInput.value = String(Math.min(max, Math.max(min, 10)));
+      amountInput.disabled = false;
+      renderAmountPresets(min, max);
+      railOptions.replaceChildren(...rails.rails.map((rail) => {
+        const label = document.createElement("label");
+        label.className = "fund-rail-option";
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "fund-rail";
+        input.value = rail.name;
+        input.dataset.railOption = "";
+        input.checked = rail.name === rails?.default;
+        const name = document.createElement("strong");
+        name.textContent = rail.name;
+        const detail = document.createElement("span");
+        const confirmationUnit = rail.confirmations === 1 ? "confirmation" : "confirmations";
+        const disclosure = RAIL_DISCLOSURES[rail.name] ?? "On-chain payment";
+        detail.textContent = `${disclosure} · ${rail.unit} · ${rail.confirmations} ${confirmationUnit}`;
+        label.append(input, name, detail);
+        return label;
+      }));
+      railField.disabled = false;
+      railOptions.setAttribute("aria-busy", "false");
+      railHint.textContent = "Choose one payment method.";
+      validateAmount();
+    } catch {
+      amountPresets.hidden = true;
+      amountPresetList.replaceChildren();
+      railOptions.replaceChildren();
+      railOptions.setAttribute("aria-busy", "false");
+      showAmountMessage("Service fee unavailable.", true);
+      railHint.classList.add("fund-field__hint--danger");
+      railHint.textContent = "Payment methods and limits are unavailable. Funding is disabled. Reload this page to try again.";
+    }
+    updateKeyState();
+  }
+
+  function clearPaymentQr(): void {
+    paymentQrGeneration += 1;
+    paymentQrUri = null;
+    paymentQrCode.replaceChildren();
+    paymentQrPanel.hidden = true;
+    paymentQrPanel.removeAttribute("aria-busy");
+  }
+
+  function preparePaymentQr(uri: string): void {
+    clearPaymentQr();
+    paymentQrUri = uri;
+    paymentQrPanel.hidden = false;
+    paymentQrPanel.setAttribute("aria-busy", "true");
+    void showPaymentQr(uri);
+  }
+
+  async function showPaymentQr(uri: string): Promise<void> {
+    const generation = ++paymentQrGeneration;
+    payError.textContent = "";
+    try {
+      const { createPaymentQr } = await import("../lib/fund/payment-qr");
+      if (paymentQrUri !== uri || paymentQrGeneration !== generation) return;
+      const svg = createPaymentQr(uri);
+      paymentQrCode.replaceChildren(svg);
+    } catch {
+      if (paymentQrUri === uri && paymentQrGeneration === generation) {
+        paymentQrPanel.hidden = true;
+        payError.textContent = "The payment QR could not be generated. Use the exact amount and address above or open your wallet instead.";
+      }
+    } finally {
+      if (paymentQrUri === uri && paymentQrGeneration === generation) paymentQrPanel.removeAttribute("aria-busy");
+    }
+  }
+
+  async function requestAndShowQuote(errorTarget: HTMLElement): Promise<void> {
+    if (!order || quoteBusy || statusBusy) return;
+    const activeOrder = order;
+    let shouldTrack = false;
+    let recoveryContext: string | null = null;
+    quoteBusy = true;
+    errorTarget.textContent = "";
+    continueButton.disabled = true;
+    clearFromSaveButton.disabled = true;
+    fundButton.disabled = true;
+    checkButton.disabled = true;
+    updateNewQuoteControl();
+    try {
+      const quote = await requestQuote(activeOrder.hash, activeOrder.creditUsd, activeOrder.rail);
+      if (order !== activeOrder) return;
+      activeOrder.quote = quote;
+      activeOrder.paymentSeen = false;
+      activeOrder.confirmed = false;
+      activeOrder.statusReadFailed = false;
+      renderQuote(quote);
+      guardNavigation(true);
+      showStage("pay");
+      shouldTrack = true;
+    } catch (caught) {
+      if (order !== activeOrder) return;
+      const quoteFailure = asFailure(caught);
+      if (quoteOutcomeIsAmbiguous(quoteFailure)) {
+        recoveryContext = ambiguousQuoteMessage(quoteFailure);
+      } else {
+        errorTarget.textContent = quoteFailureMessage(quoteFailure);
+      }
+    } finally {
+      if (order !== activeOrder) return;
+      quoteBusy = false;
+      continueButton.disabled = false;
+      clearFromSaveButton.disabled = false;
+      checkButton.disabled = false;
+      updateKeyState();
+      updateNewQuoteControl();
+    }
+    if (recoveryContext !== null) enterRecovery(recoveryContext);
+    else if (shouldTrack) startTracking();
+  }
+
+  function renderQuote(quote: Quote): void {
+    quoteAmountValue.textContent = quote.amount;
+    quoteUnit.textContent = quote.unit;
+    quoteAddress.textContent = quote.pay_to;
+    quoteConfirmations.textContent = `${quote.confirmations_required} confirmation${quote.confirmations_required === 1 ? "" : "s"}`;
+    walletLink.href = quote.pay_uri;
+    preparePaymentQr(quote.pay_uri);
+    copyAmountButton.disabled = false;
+    copyAddressButton.disabled = false;
+    paymentStatus.textContent = "Watching this order…";
+    delete paymentStatus.dataset.state;
+    paymentDetail.textContent = "Status checks send the derived key hash and this quote’s address; the raw key is withheld.";
+    payError.textContent = "";
+    payTitle.textContent = "Pay the exact quote";
+    payIntro.textContent = "This address is single-use.";
+    paymentDetail.hidden = false;
+    detectedSummary.hidden = true;
+    payable.hidden = false;
+    expiredNotice.hidden = true;
+    newQuoteButton.hidden = true;
+    updateExpiry();
+  }
+
+  function quoteExpired(): boolean {
+    return Boolean(order?.quote && Date.now() >= order.quote.expires_at);
+  }
+
+  function updateExpiry(): void {
+    if (!order?.quote) return;
+    const remaining = order.quote.expires_at - Date.now();
+    if (remaining > 0) {
+      quoteExpiry.textContent = `in ${formatTimeLeft(remaining)}`;
+      quoteExpiry.setAttribute("title", new Date(order.quote.expires_at).toISOString());
+      return;
+    }
+    quoteExpiry.textContent = "expired";
+    const returnFocus = payable.contains(document.activeElement);
+    clearPaymentQr();
+    payable.hidden = true;
+    expiredNotice.hidden = false;
+    if (returnFocus) expiredNotice.focus({ preventScroll: true });
+    updateNewQuoteControl();
+  }
+
+  function updateNewQuoteControl(): void {
+    const canReplace = Boolean(
+      stage === "pay" && order && canRequestReplacement({
+        expired: quoteExpired(),
+        paymentSeen: order.paymentSeen,
+        statusReadFailed: order.statusReadFailed,
+        status: paymentStatus.dataset.state as OrderStatus["state"] | undefined,
+      })
+    );
+    newQuoteButton.hidden = !canReplace;
+    newQuoteButton.disabled = statusBusy || quoteBusy;
+  }
+
+  function renderRecoveryExpiry(status: OrderStatus): boolean | null {
+    if (status.expires_at === undefined) {
+      recoveryExpiryRow.hidden = true;
+      recoveryExpiry.textContent = "—";
+      recoveryExpiry.removeAttribute("title");
+      return null;
+    }
+    const remaining = status.expires_at - Date.now();
+    const expired = remaining <= 0;
+    recoveryExpiry.textContent = expired ? "Expired" : `in ${formatTimeLeft(remaining)}`;
+    recoveryExpiry.setAttribute("title", new Date(status.expires_at).toISOString());
+    recoveryExpiryRow.hidden = false;
+    return expired;
+  }
+
+  function updateRecoveryNewQuoteControl(status: OrderStatus, expired: boolean | null): void {
+    recoveryNewQuote.hidden = !(
+      order &&
+      status.state === "waiting" &&
+      expired === true &&
+      canRequestReplacement({
+        expired: true,
+        paymentSeen: order.paymentSeen,
+        statusReadFailed: order.statusReadFailed,
+        status: status.state,
+      })
+    );
+  }
+
+  function renderDetected(status: OrderStatus): void {
+    const returnFocus = payable.contains(document.activeElement);
+    payable.hidden = true;
+    expiredNotice.hidden = true;
+    quoteAmountValue.textContent = "—";
+    quoteUnit.textContent = "";
+    quoteAddress.textContent = "—";
+    walletLink.removeAttribute("href");
+    clearPaymentQr();
+    copyAmountButton.disabled = true;
+    copyAddressButton.disabled = true;
+    detectedSummary.hidden = false;
+    paymentDetail.hidden = true;
+    payTitle.textContent = "Payment detected";
+    payIntro.textContent = "Payment instructions are now locked.";
+    const relation = status.received && status.expected ? paymentAmountRelation(status.received, status.expected) : null;
+    detectedRelation.textContent = relation === "partial"
+      ? "Partial payment detected"
+      : relation === "over"
+        ? "Payment above the quote detected"
+        : relation === "exact"
+          ? "Exact payment detected"
+          : "Payment was detected earlier";
+    detectedAmount.textContent = relation && relation !== "none" && status.received && status.unit ? `${status.received} ${status.unit}` : "Seen";
+    detectedExpected.textContent = status.expected && status.unit ? `${status.expected} ${status.unit}` : "—";
+    detectedConfirmations.textContent = status.state === "finalizing"
+      ? "Complete"
+      : status.state === "detected"
+        ? "Restoring"
+        : `${status.confirmations ?? 0} / ${status.required ?? "?"}`;
+    if (returnFocus) detectedSummary.focus({ preventScroll: true });
+  }
+
+  function renderStatus(status: OrderStatus, recovered: boolean): void {
+    const title = recovered ? recoveryStatus : paymentStatus;
+    const detail = recovered ? recoveryDetail : paymentDetail;
+    const expired = !recovered && quoteExpired();
+    title.dataset.state = status.state;
+    if (!recovered && (status.state === "detected" || status.state === "confirming" || status.state === "finalizing")) renderDetected(status);
+    if (!recovered && status.state === "closed") {
+      const returnFocus = payable.contains(document.activeElement);
+      payable.hidden = true;
+      expiredNotice.hidden = true;
+      payTitle.textContent = "Checking this order";
+      payIntro.textContent = "Payment instructions are no longer available.";
+      clearPaymentQr();
+      if (returnFocus) payTitle.focus({ preventScroll: true });
+    }
+    switch (status.state) {
+      case "waiting":
+        title.textContent = recovered ? "Open payment — nothing detected yet" : expired ? "Quote expired; no payment is currently detected." : "No payment detected yet.";
+        break;
+      case "detected":
+        title.textContent = "Payment detected. Confirmation detail is being restored.";
+        break;
+      case "confirming":
+        title.textContent = `Payment seen, confirming ${status.confirmations ?? 0}/${status.required ?? "?"}.`;
+        break;
+      case "finalizing":
+        title.textContent = "Payment confirmed. Reading the current balance…";
+        break;
+      case "closed":
+        title.textContent = "Order closed. Reading the current balance…";
+        break;
+    }
+    detail.textContent = statusDetail(status);
+    if (recovered) {
+      recoveredStatus = status;
+      const recoveredExpired = renderRecoveryExpiry(status);
+      detail.textContent = recoveryStatusDetail(status, recoveredExpired);
+      updateRecoveryNewQuoteControl(status, recoveredExpired);
+    }
+  }
+
+  async function readBalanceAfterPayment(activeOrder: ActiveOrder, state: OrderStatus["state"]): Promise<void> {
+    if (order !== activeOrder) return;
+    let balance: number | null;
+    try {
+      balance = await getBalance(activeOrder.token);
+      if (order !== activeOrder) return;
+    } catch (caught) {
+      if (order !== activeOrder) return;
+      payError.textContent = balanceFailureMessage(asFailure(caught), state);
+      return;
+    }
+    const outcome = paymentBalanceOutcome({
+      confirmationObserved: activeOrder.confirmed,
+      state,
+      balance,
+    });
+    if (outcome === "confirmed") {
+      clearTimers();
+      clearPaymentQr();
+      finalTitle.textContent = "Payment confirmed";
+      finalIntro.textContent = "The required network confirmations were observed.";
+      finalOrderRow.hidden = false;
+      finalOrder.textContent = USD_CREDIT.format(activeOrder.creditUsd);
+      finalBalance.textContent = USD_BALANCE.format(balance!);
+      finalNote.textContent = "The balance may change while this key is in use, so it is shown separately from the requested credit. The key remains only in this tab's memory until you clear this page or leave.";
+      showStage("complete");
+      return;
+    }
+    if (outcome === "closed-with-balance") {
+      clearTimers();
+      clearPaymentQr();
+      finalTitle.textContent = "Balance checked";
+      finalIntro.textContent = "This order is closed and no longer exposes payment details.";
+      finalOrderRow.hidden = true;
+      finalBalance.textContent = USD_BALANCE.format(balance!);
+      finalNote.textContent = "A closed order can also be expired or unknown, so this result cannot confirm that this particular payment went through. Keep the key and do not resend based only on this screen.";
+      showStage("complete");
+      return;
+    }
+    paymentDetail.hidden = false;
+    if (state === "closed") {
+      paymentStatus.textContent = "Order closed. Waiting for a visible balance…";
+      paymentDetail.textContent = "The order link closed before this tab observed confirmation. Credit may still be crossing to the balance ledger, or the order may have expired. Automatic checks continue; keep the key and do not resend.";
+    } else {
+      paymentStatus.textContent = "Payment confirmed. Credit is being applied.";
+      paymentDetail.textContent = balance === null
+        ? "No balance is visible yet. Keep the key; automatic checks continue. Do not resend."
+        : `Current balance: ${USD_BALANCE.format(balance)}. It cannot verify this top-up while the key is in use. Do not resend.`;
+    }
+  }
+
+  async function refreshRecoveryBalance(activeOrder: ActiveOrder): Promise<boolean> {
+    if (order !== activeOrder) return false;
+    try {
+      const balance = await getBalance(activeOrder.token);
+      if (order !== activeOrder) return false;
+      recoveryBalance.textContent = balance === null ? "No balance found" : USD_BALANCE.format(balance);
+    } catch (caught) {
+      if (order !== activeOrder) return false;
+      recoveryBalance.textContent = "Unavailable";
+      recoveryError.textContent = `${serviceFailureMessage(asFailure(caught))} The balance could not be refreshed.`;
+    }
+    return true;
+  }
+
+  async function checkStatus(recovered = stage === "recover"): Promise<void> {
+    if (!order || statusBusy || quoteBusy) return;
+    const activeOrder = order;
+    statusBusy = true;
+    const button = recovered ? recoveryCheck : checkButton;
+    const errorTarget = recovered ? recoveryError : payError;
+    button.disabled = true;
+    updateNewQuoteControl();
+    errorTarget.textContent = "";
+    if (recovered) {
+      recoveredStatus = null;
+      recoveryNewQuote.hidden = true;
+      if (!await refreshRecoveryBalance(activeOrder)) return;
+    }
+    try {
+      const status = await getOrderStatus(activeOrder.hash, recovered ? undefined : activeOrder.quote?.pay_to);
+      if (order !== activeOrder) return;
+      activeOrder.statusReadFailed = false;
+      if (status.state !== "waiting" && status.state !== "closed") activeOrder.paymentSeen = true;
+      if (status.state === "finalizing") activeOrder.confirmed = true;
+      renderStatus(status, recovered);
+      if (recovered) {
+        if (status.state === "closed") {
+          recoveryStatus.textContent = "No open payment";
+          recoveryDetail.textContent = "No open payment details remain. The balance above is current, but it is not a receipt for a specific top-up.";
+        }
+      } else if (status.state === "finalizing" || status.state === "closed") {
+        await readBalanceAfterPayment(activeOrder, status.state);
+      }
+    } catch (caught) {
+      if (order !== activeOrder) return;
+      activeOrder.statusReadFailed = true;
+      const failure = recovered ? recoveryStatusFailureMessage(asFailure(caught)) : statusFailureMessage(asFailure(caught));
+      if (recovered) recoveryStatus.textContent = "Payment status unavailable";
+      errorTarget.textContent = `${errorTarget.textContent} ${failure}`.trim();
+    } finally {
+      if (order !== activeOrder) return;
+      statusBusy = false;
+      button.disabled = false;
+      updateNewQuoteControl();
+    }
+  }
+
+  function startTracking(recovered = false): void {
+    clearTimers();
+    if (!recovered) {
+      expiryTimer = window.setInterval(updateExpiry, EXPIRY_TICK_MS);
+      updateExpiry();
+    }
+    void checkStatus(recovered);
+    pollTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void checkStatus(recovered);
+    }, POLL_MS);
+  }
+
+  function releaseSetupLock(): void {
+    setupBusy = false;
+    setupForm.removeAttribute("aria-busy");
+    updateKeyState();
+  }
+
+  function enterRecovery(context = "Status and balance can be recovered from the key. The previous payment address and amount cannot be restored here."): void {
+    if (!order) return;
+    clearPaymentQr();
+    guardNavigation(true);
+    recoveryContext.textContent = context;
+    recoveryBalance.textContent = "Checking…";
+    recoveryStatus.textContent = "Checking payment status…";
+    recoveryDetail.textContent = "";
+    recoveryExpiryRow.hidden = true;
+    recoveryNewQuote.hidden = true;
+    recoveryError.textContent = "";
+    recoveredStatus = null;
+    showStage("recover");
+    statusBusy = false;
+    recoveryCheck.disabled = false;
+    startTracking(true);
+  }
+
+  async function beginExistingOrder(token: string, creditUsd: number, rail: string): Promise<void> {
+    fundButton.disabled = true;
+    fundButton.textContent = "Preparing quote…";
+    keyHint.textContent = "Checking the balance service before requesting a quote…";
+    setupError.textContent = "";
+    try {
+      await getBalance(token);
+      order = { token, hash: await hashToken(token), creditUsd, rail, paymentSeen: false, confirmed: false, statusReadFailed: false };
+      await requestAndShowQuote(setupError);
+    } catch (caught) {
+      setupError.textContent = `${serviceFailureMessage(asFailure(caught))} No quote was requested.`;
+      order = null;
+      guardNavigation(false);
+    } finally {
+      releaseSetupLock();
+    }
+  }
+
+  async function beginNewOrder(creditUsd: number, rail: string): Promise<void> {
+    fundButton.textContent = "Creating key…";
+    try {
+      const token = generateToken();
+      const hash = await hashToken(token);
+      order = { token, hash, creditUsd, rail, paymentSeen: false, confirmed: false, statusReadFailed: false };
+      setGeneratedKeyVisible(false);
+      guardNavigation(true);
+      showStage("save");
+    } catch {
+      setupError.textContent = "This browser could not create the local key hash. No quote was requested.";
+      order = null;
+      guardNavigation(false);
+    } finally {
+      releaseSetupLock();
+    }
+  }
+
+  setupForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (setupBusy) return;
+    setExistingKeyVisible(false);
+    setupError.textContent = "";
+    const supplied = keyInput.value.trim();
+    const amount = validateAmount();
+    const rail = selectedRail();
+    if (!rails || amount === null || !rail) {
+      setupError.textContent = "Load the live payment configuration and enter an amount within its range.";
+      return;
+    }
+    if (!termsInput.checked) {
+      setupError.textContent = "Confirm the key-custody warning and terms before requesting a quote.";
+      termsInput.focus();
+      return;
+    }
+    if (supplied && !isValidTokenFormat(supplied)) {
+      setupError.textContent = "Fix the key format before continuing.";
+      keyInput.focus();
+      return;
+    }
+    setupBusy = true;
+    setupForm.setAttribute("aria-busy", "true");
+    updateKeyState();
+    if (supplied) {
+      void beginExistingOrder(supplied, amount, rail);
+      return;
+    }
+    void beginNewOrder(amount, rail);
+  });
+
+  recoverButton.addEventListener("click", () => {
+    const token = keyInput.value.trim();
+    if (!isValidTokenFormat(token) || statusBusy || setupBusy) return;
+    setExistingKeyVisible(false);
+    statusBusy = true;
+    recoverButton.disabled = true;
+    void hashToken(token).then((hash) => {
+      order = { token, hash, creditUsd: 0, rail: "", paymentSeen: false, confirmed: false, statusReadFailed: false };
+      setupError.textContent = "";
+      enterRecovery();
+    }).catch((caught) => {
+      setupError.textContent = `${serviceFailureMessage(asFailure(caught))} Recovery did not start.`;
+      statusBusy = false;
+      recoverButton.disabled = false;
+    });
+  });
+
+  continueButton.addEventListener("click", () => {
+    if (!savedInput.checked) {
+      saveError.textContent = "Confirm that you saved the key before a payment address is created.";
+      savedInput.focus();
+      return;
+    }
+    void requestAndShowQuote(saveError);
+  });
+
+  newQuoteButton.addEventListener("click", () => {
+    if (!order || statusBusy || quoteBusy || !canRequestReplacement({
+      expired: quoteExpired(),
+      paymentSeen: order.paymentSeen,
+      statusReadFailed: order.statusReadFailed,
+      status: paymentStatus.dataset.state as OrderStatus["state"] | undefined,
+    })) return;
+    clearTimers();
+    void requestAndShowQuote(payError);
+  });
+
+  keyInput.addEventListener("input", updateKeyState);
+  existingKeyToggle.addEventListener("click", () => {
+    setExistingKeyVisible(existingKeyToggle.getAttribute("aria-pressed") !== "true");
+  });
+  amountInput.addEventListener("input", validateAmount);
+  amountPresetList.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>("[data-amount-preset]");
+    if (!button || !amountPresetList.contains(button)) return;
+    amountInput.value = button.dataset.amountPreset ?? "";
+    amountInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  toggleKeyButton.addEventListener("click", () => setGeneratedKeyVisible(toggleKeyButton.getAttribute("aria-pressed") !== "true"));
+  copyKeyButton.addEventListener("click", () => {
+    if (order) void copyValue(order.token, copyKeyButton, generatedKey, () => setGeneratedKeyVisible(true));
+  });
+  copyAmountButton.addEventListener("click", (event) => {
+    if (order?.quote) void copyValue(order.quote.amount, event.currentTarget as HTMLButtonElement, quoteAmountValue);
+  });
+  copyAddressButton.addEventListener("click", (event) => {
+    if (order?.quote) void copyValue(order.quote.pay_to, event.currentTarget as HTMLButtonElement, quoteAddress);
+  });
+  checkButton.addEventListener("click", () => void checkStatus(false));
+  recoveryCheck.addEventListener("click", () => void checkStatus(true));
+  clearFromSaveButton.addEventListener("click", () => reset());
+  recoveryNewQuote.addEventListener("click", () => {
+    if (
+      !order ||
+      !recoveredStatus ||
+      recoveredStatus.state !== "waiting" ||
+      recoveredStatus.expires_at === undefined ||
+      Date.now() < recoveredStatus.expires_at ||
+      !canRequestReplacement({
+        expired: true,
+        paymentSeen: order.paymentSeen,
+        statusReadFailed: order.statusReadFailed,
+        status: recoveredStatus.state,
+      })
+    ) return;
+    reset(order.token);
+  });
+  returnFromRecoveryButton.addEventListener("click", () => reset(order?.token ?? ""));
+  clearCompleteButton.addEventListener("click", () => reset());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !order) return;
+    if (stage === "pay") updateExpiry();
+    if (stage === "pay" || stage === "recover") void checkStatus(stage === "recover");
+  });
+
+  initNotice?.setAttribute("hidden", "");
+  root.hidden = false;
+  void loadRails();
+}
+
+const fundingRoot = document.querySelector<HTMLElement>("[data-fund-app]");
+const fundingInit = document.querySelector<HTMLElement>("[data-fund-init]");
+if (fundingRoot) initFunding(fundingRoot, fundingInit);

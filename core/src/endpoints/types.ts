@@ -12,7 +12,7 @@ import type { ModelListing } from "../cost";
 // Deps for the PROXY TRUST DOMAIN endpoints (GET /balance, GET /v1/models) — built by the proxy composition root.
 // Reads only the balance store + the served-model catalog; never the rails or order store.
 export type ProxyEndpointDeps = {
-  servedModels: ModelListing[]; // GET /v1/models: the priced models an active provider owns (computed once at boot)
+  servedModels: ModelListing[]; // GET /v1/models: explicit pricebook IDs an active provider owns (computed once at boot)
   getBalance: MeteringLedgerPort["getBalance"]; // /balance
   readRateLimit?: TokenBucket; // global read throttle for /balance; omitted = no limit (tests). One bucket per trust domain.
 };

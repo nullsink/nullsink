@@ -1,0 +1,50 @@
+---
+export type FundingVariant = "new" | "existing";
+export type FundingStep = "setup" | "save" | "pay" | "complete";
+
+interface Props {
+  current: FundingStep;
+  variant: FundingVariant;
+}
+
+const { current, variant } = Astro.props;
+const stepSets = {
+  new: [
+    ["setup", "Configure"],
+    ["save", "Save key"],
+    ["pay", "Pay"],
+    ["complete", "Ready"],
+  ],
+  existing: [
+    ["setup", "Configure"],
+    ["pay", "Pay"],
+    ["complete", "Ready"],
+  ],
+} as const satisfies Record<FundingVariant, readonly (readonly [FundingStep, string])[]>;
+
+const steps = stepSets[variant];
+const currentIndex = steps.findIndex(([id]) => id === current);
+const progress = steps.map(([, label], index) => ({
+  label,
+  ordinal: index + 1,
+  number: String(index + 1).padStart(2, "0"),
+  className: index === currentIndex ? "step current" : index < currentIndex ? "step done" : "step",
+  current: index === currentIndex,
+  state: index === currentIndex ? "current" : index < currentIndex ? "completed" : "upcoming",
+}));
+---
+
+<ol
+  class={`steps steps--${steps.length} progress-${variant}`}
+  aria-label={`${variant === "new" ? "New key" : "Existing key"} funding progress`}
+>
+  {
+    progress.map((step) => (
+      <li class={step.className} aria-current={step.current ? "step" : undefined}>
+        <span class="step-number" aria-hidden="true">{step.number}</span>
+        <span class="sr-only">Step {step.ordinal}, {step.state}: </span>
+        {step.label}
+      </li>
+    ))
+  }
+</ol>

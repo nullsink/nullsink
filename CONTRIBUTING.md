@@ -18,21 +18,23 @@ Requires [Bun](https://bun.sh) 1.3.14 (pinned — it matches the box runtime and
 
 ```sh
 bun install        # one hoisted node_modules + one root bun.lock for both packages
-bun run dev        # run the client (vite); core watchers are per-process: cd core && bun run dev:proxy / dev:payments
+bun run dev        # run workspace dev tasks; core services can also run individually from core/
 bun run typecheck  # tsc across both packages
 bun run test       # bun test across both packages
-bun run build      # core service binaries (proxy + payments) + client static bundle
+bun run test:e2e   # built-site Chromium + axe gate (after `bunx playwright install chromium` once)
+bun run build      # core service binaries + canonical Astro static site
 ```
 
-Target one package with `bun --filter`, e.g. `bun --filter './core' test` or `bun --filter './client' dev`.
+Target one package with `bun --filter`, e.g. `bun --filter './core' test` or `bun --filter './site' dev`.
 
-Install the pre-push hook so the same checks CI runs happen locally before a push:
+Install the pre-push hook for CI's fast typecheck and package-test subset:
 
 ```sh
 git config core.hooksPath .githooks
 ```
 
-A merge request must pass typecheck + tests for both packages (CI enforces it).
+A merge request must also pass CI's build, lint, and built-site browser jobs; the browser gate remains an
+explicit local command so the hook does not install or launch Chromium on every push.
 
 ### One-time GitLab project settings
 
@@ -62,16 +64,17 @@ Releases are automated by the GitLab pipeline — you don't write the changelog 
   are also guarded against release-looking titles such as `fix(ci): …`. If a build change alters shipped
   artifacts, use an artifact scope such as `fix(release): …` or `fix(deploy): …` instead. Reserve “version
   bump” for nullsink's own release version.
-- `.gitlab/scripts/prepare-release.ts` keeps a `release/main` MR that bumps both package versions,
-  `core/deploy/setup.sh`, and `CHANGELOG.md` from commits since the last release. Its description names the
-  version and links directly to that generated changelog. Merge it when you want to cut.
+- `.gitlab/scripts/prepare-release.ts` keeps a `release/main` MR that bumps the runtime version,
+  `core/deploy/setup.sh`, and `CHANGELOG.md` from commits since the last release. The site displays that same
+  runtime version from the shared release source. Its description names the version and links directly to that
+  generated changelog. Merge it when you want to cut.
 - GitLab does not emit a push pipeline for repository pushes made with `CI_JOB_TOKEN`. Creating a new merge
   request starts its ordinary MR pipeline; refreshing an existing bot branch starts one current-SHA downstream
   pipeline with that short-lived job token. Generated release and price-sync MRs therefore receive required
   typecheck, test, build, and lint coverage without a PAT or persistent trigger token.
 - Merging that release MR tags `vX.Y.Z` and creates the GitLab Release. The release marker is recognized either
   as the commit subject after a squash/fast-forward or as an exact line in GitLab's merge-commit message. CI
-  publishes the three service binaries, read-only `nsk`, deploy tree, node bundle, client UI,
+  publishes the three service binaries, read-only `nsk`, deploy tree, node bundle, canonical static site,
   first-GitLab-release bootstrap, `SHA256SUMS`, and its Sigstore bundle.
 
 Pre-1.0, breaking artifact changes bump the minor (`0.x`) instead of the major.

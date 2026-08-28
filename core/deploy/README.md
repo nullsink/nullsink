@@ -23,7 +23,7 @@ redeploys, pinned dependency upgrades, backups, alerts, troubleshooting). This f
 | File | Role |
 |------|------|
 | `setup.sh` | First-boot bootstrap for a fresh Ubuntu box (idempotent). Installs the toolchain, units, Caddy edge, and firewall, fetches + verifies the pinned release, and prints a next-steps checklist. |
-| `deploy.sh` | Health-gated redeploy of an *existing* box to a release tag. Drains control one-shots, swaps all three binaries in lockstep, restarts them as one ordered systemd transaction, resumes timers only after ledger readiness and both HTTP health probes, and rolls back all three on failure. |
+| `deploy.sh` | Transactional redeploy of an *existing* box to a release tag. Snapshots binaries/UI/deploy tree/units/Caddy/runtime state, drains control one-shots, proves candidate service versions and public `/rails` availability before activating the UI, requires edge-served Fund health, and restores the complete previous release on any ordinary failure. |
 | `upgrade-component.sh` | Narrow day-two app-box upgrade for `monero-wallet` or `tinfoil`. Downloads and verifies before downtime, restarts only the target, health-gates activation, and automatically restores retained previous binaries on failure. |
 | `lib.sh` | Shared library `source`d by bootstrap, app deploy, and component upgrade paths, so pins and asset verification cannot drift. |
 | `migrate-service-isolation.sh` | One-time, quiet-window migration from the legacy shared uid/env/state. `--prepare` is reversible; `--finalize` root-locks the retained rollback copy after recovery proof. |
@@ -115,14 +115,35 @@ cannot install or manage bitcoind. (The lint runner lives in
 
 ## One-time boundary migrations
 
-### First GitLab-only release
+### First canonical-site release (GitLab bridge required)
 
-The deploy tree installed by the last GitHub release (`v1.14.1`) only knows the old GitHub asset URL. For the
-first release published exclusively on GitLab, download the release's standalone bridge and checksum manifest,
-verify the bridge before running it, then let it fetch and verify the GitLab-aware deploy bundle:
+Pre-v1.15 deploy trees do not carry the canonical-site validator or the complete release transaction; the last
+GitHub release (`v1.14.1`) additionally knows only the old GitHub asset URL. For the first release whose
+`nullsink-ui-<tag>.tar.gz` contains the canonical `site/dist` build, **do not run the old
+installed `/opt/nullsink/deploy/deploy.sh`**. Download that target release's standalone bridge and checksum manifest,
+verify the bridge before running it, then let it fetch, verify, and execute the target release's GitLab-aware
+deploy bundle:
+
+The deploy-side contract is versioned without a missing-file fallback: published v1.14.0 through v1.14.7
+archives use the bounded historical root/reference check, while v1.15.0 and newer archives must carry
+`.nullsink-site-contract-v1` and the complete canonical launch surface. Unpublished v1.14.8-to-v1.14.x tags
+are refused, so a malformed new archive cannot silently pass as a legacy UI.
+
+Before downloading the bridge, complete the existing tree's service-isolation preparation during a financial
+quiet window:
 
 ```sh
-tag=vX.Y.Z
+sudo /opt/nullsink/deploy/migrate-service-isolation.sh --prepare
+test -f /etc/nullsink-service-isolation.prepared
+```
+
+Preparation stops the old app and timers, checks that there are no holds, open orders, or
+undelivered/partial credits, copies and verifies both databases, splits the root-owned environment files, and
+leaves the legacy layout and sidecar permissions available for rollback. If the marker is absent, both the
+bridge and the target `deploy.sh` refuse without installing the target deploy tree or another release asset.
+
+```sh
+tag=v1.15.0
 base="https://gitlab.com/c99e/nullsink/-/releases/$tag/downloads"
 bootstrap_dir="$(mktemp -d)"
 curl -fsSL "$base/SHA256SUMS" -o "$bootstrap_dir/SHA256SUMS"
@@ -134,30 +155,27 @@ rm -r -- "$bootstrap_dir"
 ```
 
 The bridge does not install unchecked code: it downloads `deploy-<tag>.tar.gz`, verifies it against the release
-manifest, and runs `deploy.sh` from that temporary verified bundle. The normal health gate and rollback remain
-in force. The verified deploy replaces `/opt/nullsink/deploy` with its GitLab-aware version before continuing;
-all later releases use the usual command:
+manifest, and runs `deploy.sh` from that temporary verified target bundle. Because preparation is already
+complete, that target script can run the normal transactional release: it fetches from GitLab, installs the
+canonical site and verified target deploy tree, then applies the normal health gate and rollback. Only after the
+whole release succeeds has `/opt/nullsink/deploy` been replaced with the canonical-site-aware tree. All later
+releases use the ordinary installed command:
 
 ```sh
 sudo /opt/nullsink/deploy/deploy.sh vX.Y.Z
 ```
 
-Old tags continue to fall back to their historical GitHub Release assets.
+An explicit redeploy to a v1.14.x rollback target also restores that release's pre-canonical deploy tree. To
+move forward to v1.15.0 or newer again, repeat the verified target-bundle bridge above; do not ask the restored
+legacy `deploy.sh` to perform a canonical-site cutover.
 
-The installed pre-Step-4 `deploy.sh` cannot contain the new refusal gate retroactively. For this one boundary-
-crossing release, verify the new `deploy-<tag>.tar.gz` off-box, copy it to the app box, extract it into a temporary
-directory, and run `deploy.sh <tag>` from there — **not** the old `/opt/nullsink/deploy/deploy.sh`. It installs the
-verified deploy tree, then exits before changing units because the prepared marker is absent. Subsequent commands
-use the newly installed `/opt/nullsink/deploy/` tree normally.
+Only releases through v1.14.1 may fall back to their historical GitHub assets. Releases v1.14.2 and newer are
+GitLab-only even when they use the legacy UI layout; a GitLab miss fails closed and never consults GitHub.
+Routine redeploys stop and drain
+`status-check` and `backup` before the live deploy tree changes, so an old unit cannot execute a new script
+during the transition. One fail-fast app-deploy lock covers the full staging, activation, health, and rollback
+transaction; a concurrent deploy exits without changing release state.
 
-After that boundary-crossing release, the installed deploy script checks the service-isolation marker before downloading
-or activating any release artifact. Routine redeploys also stop and drain `status-check` and `backup` before the
-live deploy tree changes, so an old unit can never execute a new script during the transition.
-
-Review and run `migrate-service-isolation.sh --prepare` during a financial quiet window, then immediately
-rerun `/opt/nullsink/deploy/deploy.sh <tag>`. Preparation stops the old app and timers, checks that there are
-no holds, open orders, or undelivered/partial credits, copies and verifies both databases, splits the root-
-owned env files, and leaves the legacy layout and sidecar permissions untouched for rollback.
 After the isolated services pass health and access checks, create a new encrypted artifact and prove its
 offline dry-run restore. Only then run `migrate-service-isolation.sh --finalize`; this retains the legacy
 copy but makes it root-only. Finalization is never automatic.
@@ -222,8 +240,9 @@ has group-read access to both stores but no write bit; the wrapper pins both iso
 `balances` and `financials`; `/buy` remains the only supported way to create or add token credit.
 
 **Release fetch is plain `curl`.** The release helpers in `lib.sh` pull public GitLab Release assets over
-HTTPS and verify them against `SHA256SUMS` — no forge CLI or auth on the box. GitHub-era tags fall back to
-their original public assets. New checksum manifests are signed in CI with GitLab OIDC; verify off-box with:
+HTTPS and verify them against `SHA256SUMS` — no forge CLI or auth on the box. Only releases through v1.14.1
+may fall back to their original GitHub assets; v1.14.2 and newer are GitLab-only regardless of UI layout.
+New checksum manifests are signed in CI with GitLab OIDC; verify off-box with:
 
 ```sh
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \

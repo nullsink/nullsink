@@ -1,5 +1,5 @@
 # GitLab CI replacement for the former GitHub Actions workflows. Merge requests and main are gated on
-# both workspaces plus the deploy lint contract. Scheduled automation is selected with a typed pipeline input;
+# both canonical workspaces plus the deploy lint contract. Scheduled automation is selected with a typed pipeline input;
 # release preparation and price sync use CI_JOB_TOKEN repository pushes, so no personal access token is
 # stored in CI. See CONTRIBUTING.md for the one project setting that enables those narrowly scoped pushes.
 
@@ -72,10 +72,34 @@ test:
   extends: .code-job
   stage: test
   script:
-    - bun --filter '*' typecheck
-    - bun --filter '*' test
-    - bun --filter '*' build
-    - bun --filter './core' build:nsk
+    - bun run typecheck
+    - bun run test
+    - bun run build
+    - bun run build:nsk
+
+e2e:
+  extends: .code-job
+  stage: test
+  variables:
+    PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"
+  cache:
+    key:
+      files:
+        - bun.lock
+    paths:
+      - .bun/install/cache
+      - .cache/ms-playwright
+  before_script:
+    - !reference [.code-job, before_script]
+    - bunx playwright install --with-deps chromium
+  script:
+    - bun --filter './site' test:e2e
+  artifacts:
+    when: on_failure
+    expire_in: 7 days
+    paths:
+      - site/playwright-report/
+      - site/test-results/
 
 lint:
   extends: .code-job
@@ -114,13 +138,13 @@ sync-prices:
   script:
     - cd core
     - bun run cli/sync-prices.ts
-    - cd ../client
+    - cd ../site
     - bun run sync:models
     - cd ..
-    - if git diff --quiet -- core/src/cost/prices.json client/src/models.json; then echo "prices already current"; exit 0; fi
-    - bun --filter '*' typecheck
-    - bun --filter '*' test
-    - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "fix(pricing): sync prices from models.dev" core/src/cost/prices.json client/src/models.json'
+    - if git diff --quiet -- core/src/cost/prices.json site/src/data/models.json; then echo "prices already current"; exit 0; fi
+    - bun run typecheck
+    - bun run test
+    - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "fix(pricing): sync prices from models.dev" core/src/cost/prices.json site/src/data/models.json'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
     - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
@@ -155,14 +179,13 @@ publish-release:
     - TAG="v$(bun -e 'console.log((await Bun.file("core/package.json").json()).version)')"
     - 'printf "%s\n" "$CI_COMMIT_MESSAGE" | grep -qx "chore(main): release"'
     - printf 'export const BUILD_VERSION = "%s";\n' "$TAG" > core/src/version.ts
-    - printf 'export const BUILD_VERSION = "%s";\n' "$TAG" > client/src/version.ts
     - bun --filter './core' build
     - bun --filter './core' build:nsk
     - mv core/nullsink-proxy-linux-x64 core/nullsink-ledger-linux-x64 core/nullsink-payments-linux-x64 core/nsk-linux-x64 .
-    - bun --filter './client' build
+    - bun --filter './site' build
     - tar --owner=0 --group=0 --numeric-owner --exclude='deploy/node-box' -czf "deploy-${TAG}.tar.gz" -C core deploy
     - tar --owner=0 --group=0 --numeric-owner -czf "nullsink-node-box-${TAG}.tar.gz" -C core/deploy node-box
-    - tar --owner=0 --group=0 --numeric-owner -czf "nullsink-ui-${TAG}.tar.gz" -C client dist
+    - tar --owner=0 --group=0 --numeric-owner -czf "nullsink-ui-${TAG}.tar.gz" -C site dist
     - cp core/deploy/bootstrap-gitlab-release.sh .
     - sha256sum nullsink-proxy-linux-x64 nullsink-ledger-linux-x64 nullsink-payments-linux-x64 nsk-linux-x64 "deploy-${TAG}.tar.gz" "nullsink-node-box-${TAG}.tar.gz" "nullsink-ui-${TAG}.tar.gz" bootstrap-gitlab-release.sh > SHA256SUMS
     - COSIGN_YES=true cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json

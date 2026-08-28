@@ -292,10 +292,10 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
   // Every registered provider id (anthropic / openai / …) — used to tell a `provider/model` namespace prefix
   // from a bare model id (which may itself contain a slash, e.g. an org/model open-weight id).
   const KNOWN_PROVIDER_IDS = new Set<string>(ACTIVE_PROVIDERS.map((p) => p.id));
-  // The GET /v1/models catalog: every priced model an ACTIVE provider owns — the SAME ownsModel gate the
-  // metered path applies, so a listed id is exactly one that won't 400 unsupported_model (a claude-* on an
-  // Anthropic-less instance, or an off-card variant, is absent). Computed once: price book + provider set are
-  // both fixed from boot.
+  // The GET /v1/models catalog: every EXPLICIT pricebook id an ACTIVE provider owns. A claude-* id on an
+  // Anthropic-less instance, or an off-card variant, is absent. Request matching also accepts syntactically
+  // dated aliases by resolving them to one of these bases; that open-ended space is deliberately not invented
+  // in the catalog. Computed once because the pricebook and provider set are both fixed from boot.
   const SERVED_MODELS = pricedModels().filter((m) => ACTIVE_PROVIDERS.some((p) => p.ownsModel(m.id)));
   // Exact-path lookup (Map.get is exact — no prefix readmit of subpaths like /v1/messages/batches); an
   // unknown path or a disabled provider misses → the fail-closed 404 in handle(). A path may carry more than

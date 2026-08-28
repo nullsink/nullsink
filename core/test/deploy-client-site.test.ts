@@ -1,0 +1,359 @@
+// The release-site installer runs on a source-free box, so exercise the real dependency-free shell gate with
+// local release fixtures. A malformed but correctly checksummed archive must never move current-web.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const LIB = fileURLToPath(new URL("../deploy/lib.sh", import.meta.url));
+const DEPLOY = fileURLToPath(new URL("../deploy/deploy.sh", import.meta.url));
+
+const INSTALL_HARNESS = String.raw`
+set -euo pipefail
+LIB="$1"; MODE="$2"
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+fixture="$work/fixture"; build="$work/build"; web="$work/web"
+tag=v1.15.0
+mkdir -p "$fixture" "$build/dist" "$web/web-vold"
+printf 'old site\n' > "$web/web-vold/index.html"
+mkdir -p "$web/web-vold/assets" "$web/web-vold/_assets"
+printf 'legacy public asset\n' > "$web/web-vold/assets/legacy.hash.js"
+printf 'legacy astro asset\n' > "$web/web-vold/_assets/legacy.hash.css"
+ln -s web-vold "$web/current-web"
+
+# shellcheck source=/dev/null
+source "$LIB"
+chown() { :; }
+fetch_asset() { cp "$fixture/$2" "$3/$2"; }
+
+for page in '' fund models api privacy terms; do
+  if [ -n "$page" ]; then page_dir="$build/dist/$page"; else page_dir="$build/dist"; fi
+  mkdir -p "$page_dir"
+  printf '<!doctype html><a href="/terms/">Terms</a>\n' > "$page_dir/index.html"
+done
+printf '<!doctype html><a href="/">Home</a><link rel="icon" href="/favicon.svg"><script type="module" src="/_assets/fund.hash.js"></script>\n' > "$build/dist/fund/index.html"
+printf '<!doctype html><a href="/fund/">Fund</a>\n' > "$build/dist/404.html"
+mkdir -p "$build/dist/.well-known" "$build/dist/_assets"
+printf 'Contact: mailto:security@example.invalid\n' > "$build/dist/.well-known/security.txt"
+printf 'public key\n' > "$build/dist/.well-known/security-pgp.asc"
+printf 'module\n' > "$build/dist/_assets/fund.hash.js"
+for asset in favicon.ico favicon.svg apple-touch-icon.png og.png; do printf '%s\n' "$asset" > "$build/dist/$asset"; done
+printf 'User-agent: *\nAllow: /\n' > "$build/dist/robots.txt"
+printf '<sitemapindex/>\n' > "$build/dist/sitemap-index.xml"
+printf '<urlset/>\n' > "$build/dist/sitemap-0.xml"
+printf 'canonical-static-site-v1\n' > "$build/dist/.nullsink-site-contract-v1"
+
+case "$MODE" in
+  missing_marker) rm "$build/dist/.nullsink-site-contract-v1" ;;
+  malformed_marker) printf 'not-the-declared-contract\n' > "$build/dist/.nullsink-site-contract-v1" ;;
+  missing_fund) rm "$build/dist/fund/index.html" ;;
+  missing_document) rm "$build/dist/privacy/index.html" ;;
+  missing_security) rm "$build/dist/.well-known/security-pgp.asc" ;;
+  missing_brand) rm "$build/dist/og.png" ;;
+  missing_reference) rm "$build/dist/_assets/fund.hash.js" ;;
+  retained_missing_reference)
+    cp "$build/dist/_assets/fund.hash.js" "$web/web-vold/_assets/fund.hash.js"
+    rm "$build/dist/_assets/fund.hash.js"
+    ;;
+  asset_collision) printf 'different bytes\n' > "$web/web-vold/_assets/fund.hash.js" ;;
+esac
+
+tar -czf "$fixture/nullsink-ui-$tag.tar.gz" -C "$build" dist
+( cd "$fixture" && sha256sum "nullsink-ui-$tag.tar.gz" > SHA256SUMS )
+
+if install_client_ui "$tag" "$web"; then result=installed; else result=refused; fi
+printf 'result=%s\n' "$result"
+printf 'current=%s\n' "$(readlink "$web/current-web")"
+printf 'old_present=%s\n' "$([ -f "$web/web-vold/index.html" ] && echo yes || echo no)"
+printf 'new_present=%s\n' "$([ -f "$web/web-$tag/index.html" ] && echo yes || echo no)"
+printf 'legacy_assets=%s\n' "$([ -f "$web/web-$tag/assets/legacy.hash.js" ] && [ -f "$web/web-$tag/_assets/legacy.hash.css" ] && echo yes || echo no)"
+printf 'stage_present=%s\n' "$([ -e "$web/web-$tag.new" ] && echo yes || echo no)"
+`;
+
+function runInstall(mode: string) {
+  return Bun.spawnSync({
+    cmd: ["bash", "-c", INSTALL_HARNESS, "client-site-harness", LIB, mode],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+function output(result: ReturnType<typeof runInstall>) {
+  return result.stdout.toString() + result.stderr.toString();
+}
+
+test("a complete canonical site activates only after all local references resolve", () => {
+  const result = runInstall("good");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("result=installed");
+  expect(out).toContain("current=web-v1.15.0");
+  expect(out).toContain("new_present=yes");
+  expect(out).toContain("legacy_assets=yes");
+  expect(out).toContain("stage_present=no");
+});
+
+for (const [mode, diagnostic] of [
+  ["missing_marker", ".nullsink-site-contract-v1"],
+  ["malformed_marker", "malformed .nullsink-site-contract-v1"],
+  ["missing_fund", "fund/index.html"],
+  ["missing_document", "privacy/index.html"],
+  ["missing_security", ".well-known/security-pgp.asc"],
+  ["missing_brand", "og.png"],
+  ["missing_reference", "/_assets/fund.hash.js"],
+  ["retained_missing_reference", "/_assets/fund.hash.js"],
+  ["asset_collision", "immutable UI asset collision at /_assets/fund.hash.js"],
+] as const) {
+  test(`a checksummed site with ${mode.replaceAll("_", " ")} leaves current-web untouched`, () => {
+    const result = runInstall(mode);
+    const out = output(result);
+    expect(result.exitCode, out).toBe(0);
+    expect(out).toContain(diagnostic);
+    expect(out).toContain("result=refused");
+    expect(out).toContain("current=web-vold");
+    expect(out).toContain("old_present=yes");
+    expect(out).toContain("new_present=no");
+    expect(out).toContain("stage_present=no");
+  });
+}
+
+const LEGACY_INSTALL_HARNESS = String.raw`
+set -euo pipefail
+LIB="$1"; MODE="$2"; TAG="$3"
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+fixture="$work/fixture"; build="$work/build"; web="$work/web"
+tag="$TAG"
+mkdir -p "$fixture" "$build/dist/assets" "$build/dist/_assets" "$web"
+printf '<!doctype html><link rel="stylesheet" href="/assets/legacy.hash.css"><script src="/_assets/legacy.hash.js"></script>\n' > "$build/dist/index.html"
+printf 'legacy css\n' > "$build/dist/assets/legacy.hash.css"
+printf 'legacy js\n' > "$build/dist/_assets/legacy.hash.js"
+[ "$MODE" != missing_reference ] || rm "$build/dist/_assets/legacy.hash.js"
+
+# shellcheck source=/dev/null
+source "$LIB"
+chown() { :; }
+fetch_asset() { cp "$fixture/$2" "$3/$2"; }
+
+tar -czf "$fixture/nullsink-ui-$tag.tar.gz" -C "$build" dist
+( cd "$fixture" && sha256sum "nullsink-ui-$tag.tar.gz" > SHA256SUMS )
+if install_client_ui "$tag" "$web"; then result=installed; else result=refused; fi
+printf 'result=%s\n' "$result"
+printf 'current=%s\n' "$(readlink "$web/current-web" 2>/dev/null || true)"
+printf 'root=%s\n' "$([ -f "$web/web-$tag/index.html" ] && echo yes || echo no)"
+printf 'stage_present=%s\n' "$([ -e "$web/web-$tag.new" ] && echo yes || echo no)"
+`;
+
+function runLegacyInstall(mode: string, tag = "v1.14.7") {
+  return Bun.spawnSync({
+    cmd: ["bash", "-c", LEGACY_INSTALL_HARNESS, "legacy-client-site-harness", LIB, mode, tag],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+for (const tag of ["v1.14.4", "v1.14.5", "v1.14.6", "v1.14.7"]) {
+  test(`${tag} installs with the bounded legacy root and reference-closure contract`, () => {
+    const result = runLegacyInstall("good", tag);
+    const out = output(result);
+    expect(result.exitCode, out).toBe(0);
+    expect(out).toContain("result=installed");
+    expect(out).toContain(`current=web-${tag}`);
+    expect(out).toContain("root=yes");
+    expect(out).toContain("stage_present=no");
+  });
+}
+
+test("a bounded historical release with an incomplete reference closure is refused", () => {
+  const result = runLegacyInstall("missing_reference");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("references missing local asset /_assets/legacy.hash.js");
+  expect(out).toContain("result=refused");
+  expect(out).toContain("current=");
+  expect(out).toContain("root=no");
+  expect(out).toContain("stage_present=no");
+});
+
+test("an unpublished legacy tag cannot bypass the canonical site contract", () => {
+  const result = runLegacyInstall("good", "v1.14.8");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("has no supported UI contract");
+  expect(out).toContain("result=refused");
+  expect(out).toContain("current=");
+  expect(out).toContain("root=no");
+  expect(out).toContain("stage_present=no");
+});
+
+const ROLLBACK_HARNESS = String.raw`
+set -euo pipefail
+LIB="$1"
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+web="$work/web"; mkdir -p "$web/web-vtest" "$web/web-vtest.new"
+printf 'old\n' > "$web/web-vtest/version"
+printf 'new\n' > "$web/web-vtest.new/version"
+ln -s web-vtest "$web/current-web"
+# shellcheck source=/dev/null
+source "$LIB"
+validate_client_ui_root() { :; }
+activate_client_ui vtest "$web" 1
+printf 'active=%s' "$(cat "$web/web-vtest/version")"
+rollback_client_ui_activation vtest "$web" web-vtest
+printf 'rolled_back=%s' "$(cat "$web/web-vtest/version")"
+printf 'current=%s\n' "$(readlink "$web/current-web")"
+`;
+
+test("a retained same-tag site can be restored after a failed health gate", () => {
+  const result = Bun.spawnSync({
+    cmd: ["bash", "-c", ROLLBACK_HARNESS, "client-site-rollback", LIB],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("active=new");
+  expect(out).toContain("rolled_back=old");
+  expect(out).toContain("current=web-vtest");
+});
+
+const HEALTH_HARNESS = String.raw`
+set -euo pipefail
+LIB="$1"; MODE="$2"
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+MONITOR_ENV_FILE="$work/monitor.env"
+printf 'NULLSINK_DOMAIN=nullsink.example\n' > "$MONITOR_ENV_FILE"
+[ "$MODE" = local ] || EDGE_HEALTH_BASE_URL=http://edge.invalid
+# shellcheck source=/dev/null
+source "$LIB"
+curl() {
+  local output='' url='' arg
+  printf 'ARGS:' >> "$work/requests"
+  printf '%s|' "$@" >> "$work/requests"
+  printf '\n' >> "$work/requests"
+  while [ "$#" -gt 0 ]; do
+    arg="$1"; shift
+    if [ "$arg" = -o ]; then output="$1"; shift; else url="$arg"; fi
+  done
+  case "$url" in
+    */fund/)
+      if [ "$MODE" = no_script ]; then
+        printf '<!doctype html><h1>Fund</h1>\n' > "$output"
+      else
+        printf '<!doctype html><script type="module" src="/_assets/fund.hash.js"></script>\n' > "$output"
+      fi
+      ;;
+    */)
+      printf '<!doctype html><link rel="stylesheet" href="/assets/legacy.hash.css"><script src="/_assets/legacy.hash.js"></script>\n' > "$output"
+      ;;
+    */_assets/fund.hash.js)
+      [ "$MODE" != missing_js ] || return 22
+      printf 'export {};\n' > "$output"
+      ;;
+    */assets/legacy.hash.css|*/_assets/legacy.hash.js)
+      printf 'legacy asset\n' > "$output"
+      ;;
+    *) return 22 ;;
+  esac
+}
+if [ "$MODE" = legacy ]; then
+  if health_ok_web_document_once / 0; then result=healthy; else result=unhealthy; fi
+elif health_ok_web_once; then result=healthy; else result=unhealthy; fi
+printf 'result=%s\n' "$result"
+cat "$work/requests"
+`;
+
+function runHealth(mode: string) {
+  return Bun.spawnSync({
+    cmd: ["bash", "-c", HEALTH_HARNESS, "client-site-health", LIB, mode],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+test("the site health gate fetches Fund and its referenced module through the configured edge", () => {
+  const result = runHealth("good");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("result=healthy");
+  expect(out).toContain("http://edge.invalid/fund/");
+  expect(out).toContain("http://edge.invalid/_assets/fund.hash.js");
+});
+
+test("the default edge probe preserves TLS hostname while resolving Caddy to loopback", () => {
+  const result = runHealth("local");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("result=healthy");
+  expect(out).toContain("--noproxy|nullsink.example|");
+  expect(out).toContain("--resolve|nullsink.example:443:127.0.0.1|");
+  expect(out).toContain("https://nullsink.example/fund/");
+});
+
+test("historical rollback health uses the generic root and fetches both legacy asset namespaces", () => {
+  const result = runHealth("legacy");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("result=healthy");
+  expect(out).toContain("http://edge.invalid/");
+  expect(out).toContain("http://edge.invalid/assets/legacy.hash.css");
+  expect(out).toContain("http://edge.invalid/_assets/legacy.hash.js");
+  expect(out).not.toContain("http://edge.invalid/fund/");
+});
+
+for (const mode of ["missing_js", "no_script"] as const) {
+  test(`the site health gate rejects ${mode.replaceAll("_", " ")}`, () => {
+    const result = runHealth(mode);
+    const out = output(result);
+    expect(result.exitCode, out).toBe(0);
+    expect(out).toContain("result=unhealthy");
+  });
+}
+
+const VERSION_HEALTH_HARNESS = String.raw`
+set -euo pipefail
+LIB="$1"; MODE="$2"; HEALTH_TIMEOUT=1
+# shellcheck source=/dev/null
+source "$LIB"
+sleep() { :; }
+curl() {
+  if [ "$MODE" = matching ]; then printf 'ok v1.15.0'; else printf 'ok v1.14.4'; fi
+}
+if health_ok 8080 v1.15.0; then printf 'healthy\n'; else printf 'unhealthy\n'; fi
+`;
+
+for (const [mode, expected] of [["matching", "healthy"], ["stale", "unhealthy"]] as const) {
+  test(`version-aware health reports a ${mode} service as ${expected}`, () => {
+    const result = Bun.spawnSync({
+      cmd: ["bash", "-c", VERSION_HEALTH_HARNESS, "version-health", LIB, mode],
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = output(result);
+    expect(result.exitCode, out).toBe(0);
+    expect(out.trim()).toBe(expected);
+  });
+}
+
+test("redeploy arms one full transaction before mutation and uses version-aware health gates", () => {
+  const deploy = readFileSync(DEPLOY, "utf8");
+  const begin = deploy.indexOf("  begin_deploy_transaction               #");
+  const stage = deploy.indexOf('stage_client_ui "$REF" "$WEB_BASE"');
+  const binaries = deploy.indexOf('install_binary "$REF"');
+  const restart = deploy.indexOf("  restart_app");
+  const appHealth = deploy.indexOf('  if ! health_ok_app "$REF";');
+  const railsHealth = deploy.indexOf("  if ! health_ok_rails;");
+  const activate = deploy.indexOf('  activate_client_ui "$REF" "$WEB_BASE" 1');
+  const webHealth = deploy.indexOf("  if ! health_ok_web;");
+  expect(begin).toBeGreaterThan(-1);
+  expect(stage).toBeGreaterThan(begin);
+  expect(binaries).toBeGreaterThan(stage);
+  expect(restart).toBeGreaterThan(binaries);
+  expect(appHealth).toBeGreaterThan(restart);
+  expect(railsHealth).toBeGreaterThan(appHealth);
+  expect(activate).toBeGreaterThan(railsHealth);
+  expect(webHealth).toBeGreaterThan(activate);
+  expect(deploy).toContain("trap deploy_exit_trap EXIT");
+  expect(deploy).toContain("restore_complete_deploy_snapshot");
+  expect(deploy.indexOf('rm -rf "$DEPLOY_TRANSACTION_DIR"')).toBeGreaterThan(
+    deploy.indexOf("DEPLOY_TRANSACTION_COMMITTED=1"),
+  );
+});

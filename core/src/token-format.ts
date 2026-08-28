@@ -1,15 +1,15 @@
 // Token FORMAT + the non-cryptographic typo checksum: the single source of truth shared by the local
-// workstation minter (cli/mint.ts) and the in-browser client minter (client/src/lib/token.ts), so a locally minted token
-// and a UI-minted one are byte-identical to the backend and the client can reject a mistyped paste before
+// workstation minter (cli/mint.ts) and the in-browser site minter (site/src/lib/fund/token.ts), so a locally minted token
+// and a UI-minted one are byte-identical to the backend and the site can reject a mistyped paste before
 // it is funded.
 //
-// PURE LEAF: ZERO imports. No Buffer, no bun:sqlite, no crypto, no env. Keep it that way. The client bundles
-// this file into the browser, so any non-browser-safe dependency added here would break the client build.
+// PURE LEAF: ZERO imports. No Buffer, no bun:sqlite, no crypto, no env. Keep it that way. The site bundles
+// this file into the browser, so any non-browser-safe dependency added here would break the site build.
 //
 // Format: "0sink_" + base64url(32 random bytes) + a 4-char checksum.
 //   - The 43 base64url random chars carry the entire 256 bits of entropy (the security).
 //   - The checksum is a SYNC, NON-cryptographic typo guard (FNV-1a over the 43 random chars -> low 24 bits
-//     -> 4 base64url chars). It adds NO entropy and is NOT a security feature; it only lets the client reject
+//     -> 4 base64url chars). It adds NO entropy and is NOT a security feature; it only lets the site reject
 //     a mistyped/garbled paste before the token is hashed + funded (a wrong token funds an unspendable hash,
 //     unrecoverable by design). The server hashes the whole string and never inspects it.
 

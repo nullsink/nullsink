@@ -1,0 +1,310 @@
+.wire-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  border-top: 1px solid var(--line);
+  background: var(--line);
+}
+
+.wire-strip a {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 92px;
+  align-content: start;
+  gap: 6px;
+  padding: 13px 14px;
+  background: var(--indigo);
+  text-decoration: none;
+}
+
+.wire-strip a:hover {
+  background: #202365;
+}
+
+.wire-strip a:focus-visible {
+  z-index: 1;
+  outline-offset: -4px;
+}
+
+.wire-strip span {
+  color: var(--signal);
+  font-size: 9px;
+  font-weight: 900;
+}
+
+.wire-strip strong {
+  font: 900 14px/1.15 var(--font-display);
+}
+
+.wire-strip code {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.home-section {
+  margin-top: var(--space-xl);
+}
+
+.section-head {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--space-lg);
+  margin-bottom: var(--space-md);
+}
+
+.section-head h2,
+.contract-panel h2 {
+  margin: 0;
+  font: 900 clamp(28px, 4vw, 42px)/0.95 var(--font-display);
+  letter-spacing: -0.045em;
+}
+
+.section-head p {
+  max-width: 480px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+  text-align: right;
+}
+
+.start-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  padding: 1px;
+  background: var(--line);
+}
+
+.start-card {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 236px;
+  flex-direction: column;
+  padding: 17px;
+  background: var(--surface);
+  text-decoration: none;
+}
+
+.start-card:hover {
+  background: var(--indigo);
+}
+
+.start-card:focus-visible {
+  z-index: 1;
+  outline-offset: -4px;
+}
+
+.start-card > span {
+  color: var(--signal);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.start-card h3 {
+  margin: 24px 0 0;
+  font: 900 25px/1 var(--font-display);
+  letter-spacing: -0.035em;
+}
+
+.start-card p {
+  margin: 12px 0 24px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.start-card__action {
+  margin-top: auto;
+  color: var(--signal);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.contract-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.8fr);
+  gap: var(--space-lg);
+  align-items: start;
+  margin-top: var(--space-xl);
+}
+
+.contract-panel {
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.contract-panel__head {
+  padding: 17px;
+  border-bottom: 1px solid var(--line);
+}
+
+.contract-panel__head span {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--signal);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.data-list {
+  margin: 0;
+}
+
+.data-list div {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: var(--space-md);
+  padding: 15px 17px;
+  border-bottom: 1px solid var(--line);
+}
+
+.data-list dt {
+  color: var(--paper);
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.data-list dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.contract-note {
+  margin: 0;
+  padding: 14px 17px;
+  background: var(--ink);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.contract-note a {
+  color: var(--signal);
+  font-weight: 900;
+}
+
+.funding-panel {
+  border-left: 4px solid var(--signal);
+}
+
+.funding-rules {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.funding-rules li {
+  padding: 14px 17px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.funding-rules strong {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--paper);
+  font: 900 13px/1.2 var(--font-display);
+}
+
+.panel-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  background: var(--line);
+}
+
+.panel-actions a {
+  display: flex;
+  min-height: 50px;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  background: var(--indigo);
+  color: var(--signal);
+  font-size: 10px;
+  font-weight: 900;
+  text-align: center;
+  text-decoration: none;
+  text-transform: uppercase;
+}
+
+.panel-actions a:first-child {
+  background: var(--signal);
+  color: var(--ink);
+}
+
+.panel-actions a:hover {
+  text-decoration: underline;
+}
+
+.panel-actions a:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline-offset: -4px;
+}
+
+@media (max-width: 760px) {
+  .wire-strip,
+  .start-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .wire-strip a {
+    min-height: 76px;
+  }
+
+  .start-card {
+    min-height: 190px;
+  }
+
+  .contract-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .section-head {
+    display: block;
+  }
+
+  .section-head p {
+    margin-top: 10px;
+    text-align: left;
+  }
+}
+
+@media (max-width: 500px) {
+  .home-section,
+  .contract-grid {
+    margin-top: var(--space-lg);
+  }
+
+  .data-list div {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .panel-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (forced-colors: active) {
+  .wire-strip a,
+  .panel-actions a {
+    forced-color-adjust: auto;
+  }
+}

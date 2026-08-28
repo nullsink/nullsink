@@ -1,0 +1,191 @@
+---
+import TerminalModelRow from "../components/models/TerminalModelRow.astro";
+import TerminalLayout from "../layouts/TerminalLayout.astro";
+import { formatContextBoundary, modelCount, modelProviders } from "../lib/models/catalog";
+import "../styles/pages/models.css";
+
+const providers = modelProviders.map((provider, index) => ({
+  ...provider,
+  ordinal: String(index + 1).padStart(2, "0"),
+  execution: provider.trust === "sealed" ? "tee" : "provider",
+  executionLabel: provider.trust === "sealed" ? "TEE-hosted" : "First-party API",
+  weights: provider.source === "open-weight" ? "open" : "closed",
+  weightsLabel: provider.source === "open-weight" ? "Open-weight models" : "Proprietary models",
+  contextBoundary: (() => {
+    const thresholds = new Set(
+      provider.models.flatMap((model) => model.tiers.map((tier) => tier.minTotalInputTokens)),
+    );
+    const threshold = thresholds.size === 1 ? thresholds.values().next().value : undefined;
+    return threshold == null ? null : formatContextBoundary(threshold);
+  })(),
+}));
+---
+
+<TerminalLayout
+  title="nullsink: model catalogue"
+  description="Hand-selected nullsink routes, priced model IDs, and committed input, output, and prompt-cache token rates."
+  productLabel="CURATED RATE CARD"
+  headingId="catalogue-title"
+  currentPrimary="models"
+>
+  <Fragment slot="hero">
+    <h1 id="catalogue-title">Model<br />Catalogue</h1>
+    <p class="deck">
+      Hand-selected routes, priced model IDs, and committed token rates. Compare the upstream boundary
+      before choosing a model.
+    </p>
+  </Fragment>
+
+  <form
+    class="filters"
+    role="search"
+    method="get"
+    action="/models/"
+    aria-label="Filter model catalogue"
+    data-catalogue-form
+    hidden
+  >
+    <div class="field">
+      <label for="catalogue-query">Model ID or nullsink route</label>
+      <input
+        id="catalogue-query"
+        name="q"
+        type="search"
+        maxlength="120"
+        placeholder="gpt-5.6, claude, /responses"
+        autocomplete="off"
+        spellcheck="false"
+        data-catalogue-query
+      />
+    </div>
+    <div class="field">
+      <label for="catalogue-provider">Provider</label>
+      <select id="catalogue-provider" name="provider" data-catalogue-provider>
+        <option value="">All providers</option>
+        {providers.map((provider) => <option value={provider.id}>{provider.label}</option>)}
+      </select>
+    </div>
+    <button class="submit" type="submit">Apply</button>
+    <a class="clear" href="/models/" data-catalogue-clear>Clear</a>
+  </form>
+
+  <section id="catalogue-results" aria-labelledby="results-title">
+    <div class="result-head">
+      <h2 id="results-title">Selected routes</h2>
+      <output
+        for="catalogue-query catalogue-provider"
+        aria-live="polite"
+        aria-atomic="true"
+        data-result-count
+      >{modelCount} of {modelCount} priced IDs</output>
+    </div>
+
+    <dl class="catalogue-contract">
+      <div>
+        <dt>Display</dt>
+        <dd>Dated aliases listed in the pricebook are folded only when their rates match the canonical ID.</dd>
+      </div>
+      <div>
+        <dt>Running pricebook</dt>
+        <dd><code>GET /v1/models</code> returns configured explicit IDs and rates. Upstream availability may still change.</dd>
+      </div>
+    </dl>
+
+    <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-copy-status></p>
+
+    <div class="route-racks" data-route-racks>
+      {providers.map((provider) => {
+        const includesOneHour = provider.id === "anthropic";
+        return (
+          <section
+            id={`provider-${provider.id}`}
+            class:list={["route-rack", provider.execution === "tee" && "route-rack--tee"]}
+            data-provider-rack={provider.id}
+            data-execution={provider.execution}
+            data-weights={provider.weights}
+            aria-labelledby={`provider-${provider.id}-title`}
+          >
+            <header class="rack-head">
+              <div class="rack-title">
+                <span>{provider.ordinal} / SELECTED RATE ROUTE</span>
+                <h3 id={`provider-${provider.id}-title`}>{provider.label}</h3>
+                <ul class="route-tags" role="list" aria-label={`${provider.label} route traits`}>
+                  <li class:list={["route-tag", `route-tag--${provider.execution}`]}>{provider.executionLabel}</li>
+                  <li class:list={["route-tag", `route-tag--${provider.weights}`]}>{provider.weightsLabel}</li>
+                </ul>
+              </div>
+
+              <div class="route-wire">
+                <span>nullsink {provider.routes.length === 1 ? "route" : "routes"}</span>
+                <div>{provider.routes.map((route) => <code>{route}</code>)}</div>
+              </div>
+
+              <div class="rack-meta">
+                <strong>
+                  <span data-provider-result-count>{provider.models.length}</span>
+                  <small data-provider-result-label>IDs</small>
+                </strong>
+                <a href={provider.website} rel="noreferrer noopener" aria-label={`${provider.label} provider website`}>Provider ↗</a>
+              </div>
+            </header>
+
+            {provider.id === "openai" && provider.contextBoundary && (
+              <p class="rate-note">
+                For supported models, prompts over {provider.contextBoundary} input use long-context rates for the full request.
+                {" "}<a
+                  href="https://developers.openai.com/api/docs/pricing"
+                  rel="noreferrer noopener"
+                  aria-label="OpenAI API pricing documentation"
+                >Official pricing ↗</a>
+              </p>
+            )}
+
+            <div
+              class="rate-matrix-scroll"
+              role="region"
+              aria-label={`${provider.label} rate matrix; scroll horizontally`}
+              data-scroll-region
+            >
+              <table class:list={["rate-matrix", includesOneHour && "rate-matrix--extended"]}>
+                <caption>
+                  <span>Committed rates / USD per 1M tokens</span>
+                  <small><b aria-hidden="true">—</b> $0 · context thresholds are inclusive</small>
+                </caption>
+                <colgroup>
+                  <col class="model-column" />
+                  <col span={includesOneHour ? 5 : 4} class="rate-column" />
+                </colgroup>
+                <thead>
+                  <tr class="rate-groups">
+                    <th rowspan="2" scope="col">Model / rate card</th>
+                    <th colspan="2" scope="colgroup">Tokens</th>
+                    <th colspan={includesOneHour ? 3 : 2} scope="colgroup">Prompt cache</th>
+                  </tr>
+                  <tr class="rate-columns">
+                    <th scope="col">Input</th>
+                    <th scope="col">Output</th>
+                    <th scope="col">Read</th>
+                    <th scope="col">Write</th>
+                    {includesOneHour && <th scope="col">1h write</th>}
+                  </tr>
+                </thead>
+                {provider.models.map((model) => (
+                  <TerminalModelRow model={model} provider={provider} includesOneHour={includesOneHour} />
+                ))}
+              </table>
+            </div>
+          </section>
+        );
+      })}
+
+      <div class="empty" role="status" data-catalogue-empty hidden>
+        <strong>No matching model.</strong>
+        <span>Clear a filter or search an exact model ID, route, or provider.</span>
+      </div>
+    </div>
+  </section>
+
+  <Fragment slot="scripts">
+    <script src="../scripts/models.ts"></script>
+  </Fragment>
+</TerminalLayout>

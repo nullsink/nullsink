@@ -20,7 +20,7 @@ git switch -C "$branch"
 if (( $# )); then
   git add -- "$@"
 else
-  git add CHANGELOG.md core/package.json client/package.json core/deploy/setup.sh
+  git add CHANGELOG.md core/package.json core/deploy/setup.sh
 fi
 
 if git diff --cached --quiet; then

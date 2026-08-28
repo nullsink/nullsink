@@ -4,7 +4,7 @@ nullsink is a prepaid, account-less proxy in front of third-party LLM APIs, fund
 handles **real money** (prepaid balances, on-chain deposits) and makes **privacy guarantees** (no accounts,
 no IP, no request logs). We take security and privacy reports seriously and appreciate responsible disclosure.
 
-This policy covers the whole repository — both the `core/` service and the `client/` UI.
+This policy covers the whole repository — both the `core/` services and the `site/` UI.
 
 ## Reporting a vulnerability
 
@@ -36,7 +36,7 @@ This project's threat model is money + privacy, so these rank highest:
 ## Scope
 
 **In scope:** the code in this repository — the services and operator/local tools (`core/src`, `core/cli`), the dev
-scripts (`core/scripts`), the deploy configuration (`core/deploy`), and the purchase UI (`client/`).
+scripts (`core/scripts`), the deploy configuration (`core/deploy`), and the static site and funding UI (`site/`).
 
 **Out of scope:**
 

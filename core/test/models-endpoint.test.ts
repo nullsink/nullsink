@@ -1,7 +1,8 @@
-// GET /v1/models — the OpenAI-compatible served-model catalog. The invariant under test: the list is
-// exactly the priced models an ACTIVE provider owns, so a listed id is one that won't 400 unsupported_model
-// (and a disabled provider's models, or an off-card variant, never appear). Plus the OpenAI list shape,
-// the per-model USD/Mtok pricing, no-auth access, and that a POST to the path is not admitted.
+// GET /v1/models — the OpenAI-compatible explicit pricebook. The invariant under test: the list is exactly
+// the committed ids an ACTIVE provider owns (disabled providers and off-card variants never appear), with
+// all five USD/Mtok rates. The request matcher may additionally resolve a syntactically dated alias to one
+// of these bases; that open-ended space is intentionally not enumerated here. Also pins no-store, no-auth
+// access, the OpenAI list shape, and that a POST to the path is not admitted.
 import { test, expect } from "bun:test";
 import { createHandler, type HandlerDeps, type RailView } from "./support/handler-combined";
 import { pricedModels, isOffCardModel } from "../src/cost";
@@ -9,10 +10,15 @@ import { openDb } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import { byteBoundHold } from "../src/hold";
+import { makeTokenBucket } from "../src/ratelimit";
 
 // A handler with an arbitrary subset of providers configured. /v1/models never forwards, so the
 // upstreamFetch throws — reaching it would be the bug.
-function makeHandler(cfg: Pick<HandlerDeps, "anthropic" | "openai" | "tinfoil">) {
+function makeHandler(
+  cfg: Pick<HandlerDeps, "anthropic" | "openai" | "tinfoil"> & {
+    readRateLimit?: HandlerDeps["readRateLimit"];
+  },
+) {
   const deps: HandlerDeps = {
     ...cfg,
     upstreamTimeoutMs: 1000,
@@ -32,10 +38,25 @@ const TINFOIL = { apiKey: "k", baseUrl: "https://up.example", estimateHold: byte
 const getModels = (h: (req: Request) => Promise<Response>) => h(new Request("https://proxy.local/v1/models"));
 const idsFor = (provider: string) => pricedModels().filter((m) => m.provider === provider).map((m) => m.id).sort();
 const json = async (res: Response): Promise<any> => JSON.parse(await res.text());
+const wireModel = (m: ReturnType<typeof pricedModels>[number]) => ({
+  id: m.id,
+  object: "model",
+  created: 0,
+  owned_by: m.provider,
+  pricing: {
+    input: m.input,
+    output: m.output,
+    cache_read: m.cache_read,
+    cache_write: m.cache_write,
+    cache_write_1h: m.cache_write_1h,
+    ...(m.tiers?.length ? { tiers: m.tiers } : {}),
+  },
+});
 
 test("GET /v1/models: OpenAI list shape with per-model USD/Mtok pricing", async () => {
   const res = await getModels(makeHandler({ anthropic: ANTHROPIC }));
   expect(res.status).toBe(200);
+  expect(res.headers.get("cache-control")).toBe("no-store");
   const body = await json(res);
   expect(body.object).toBe("list");
   expect(body.pricing_unit).toBe("usd_per_mtok");
@@ -46,8 +67,30 @@ test("GET /v1/models: OpenAI list shape with per-model USD/Mtok pricing", async 
     expect(typeof m.id).toBe("string");
     expect(m.created).toBe(0); // we don't track model dates — a constant to satisfy the schema
     expect(typeof m.owned_by).toBe("string");
-    for (const k of ["input", "output", "cache_read", "cache_write"]) expect(typeof m.pricing[k]).toBe("number");
+    for (const k of ["input", "output", "cache_read", "cache_write", "cache_write_1h"])
+      expect(typeof m.pricing[k]).toBe("number");
   }
+});
+
+test("GET /v1/models: projects every active pricebook entry with all five rates exactly", async () => {
+  const body = await json(await getModels(makeHandler({ anthropic: ANTHROPIC, openai: OPENAI, tinfoil: TINFOIL })));
+  expect(body.data).toEqual(pricedModels().map(wireModel));
+});
+
+test("GET /v1/models: exposes Anthropic's distinct standard and 1-hour cache-write tiers", async () => {
+  const body = await json(await getModels(makeHandler({ anthropic: ANTHROPIC })));
+  const anthropic = body.data.filter((m: any) => m.owned_by === "anthropic");
+  expect(anthropic.length).toBeGreaterThan(0);
+  for (const model of anthropic) expect(model.pricing.cache_write_1h).toBeGreaterThan(model.pricing.cache_write);
+});
+
+test("GET /v1/models: no-store also applies to a throttled response", async () => {
+  const readRateLimit = makeTokenBucket({ capacity: 1, refillPerSec: 0, now: () => 0 });
+  const handler = makeHandler({ anthropic: ANTHROPIC, readRateLimit });
+  expect((await getModels(handler)).status).toBe(200);
+  const throttled = await getModels(handler);
+  expect(throttled.status).toBe(429);
+  expect(throttled.headers.get("cache-control")).toBe("no-store");
 });
 
 test("GET /v1/models: exposes normalized context tiers only for models that have them", async () => {
@@ -56,7 +99,7 @@ test("GET /v1/models: exposes normalized context tiers only for models that have
   const source = pricedModels().find((m) => m.id === "gpt-5.6-sol")!;
   expect(sol.pricing.tiers).toEqual(source.tiers);
   expect(sol.pricing.tiers[0].min_total_input_tokens).toBe(272_001);
-  expect(sol.pricing.tiers[0].cache_write_1h).toBeUndefined(); // internal TTL detail is not part of this API
+  expect(typeof sol.pricing.tiers[0].cache_write_1h).toBe("number");
 
   const anthropic = body.data.find((m: any) => m.owned_by === "anthropic");
   expect(anthropic.pricing.tiers).toBeUndefined();

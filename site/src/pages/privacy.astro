@@ -1,0 +1,189 @@
+---
+import TerminalLayout from "../layouts/TerminalLayout.astro";
+import { modelProviderList } from "../lib/models/catalog";
+import "../styles/pages/legal.css";
+
+const effectiveDate = "2026-08-28";
+const sections = [
+  ["who-we-are", "01", "Who we are"],
+  ["information", "02", "Information handled"],
+  ["use", "03", "How it is used"],
+  ["destinations", "04", "Where data goes"],
+  ["retention", "05", "Retention"],
+  ["rights", "06", "Your rights"],
+  ["international", "07", "International processing"],
+  ["children", "08", "Children"],
+  ["changes", "09", "Changes"],
+  ["contact", "10", "Contact"],
+] as const;
+
+const providers = modelProviderList;
+---
+
+<TerminalLayout
+  title="nullsink: privacy policy"
+  description="What nullsink stores, what it does not retain from model requests, and where data goes when you use the service."
+  productLabel="PRIVACY POLICY"
+  headingId="privacy-title"
+  currentFooter="privacy"
+>
+  <Fragment slot="hero">
+    <h1 id="privacy-title">Privacy<br />policy.</h1>
+    <p class="deck">What nullsink stores, what it does not retain from model requests, and where data goes when you use the service.</p>
+  </Fragment>
+
+  <Fragment slot="mastheadAfter">
+    <dl class="policy-meta">
+      <div><dt>Effective date</dt><dd><time datetime={effectiveDate}>28 August 2026</time></dd></div>
+      <div><dt>Privacy contact</dt><dd><a href="mailto:admin@nullsink.is">admin@nullsink.is</a></dd></div>
+    </dl>
+  </Fragment>
+
+  <section class="summary-section" aria-labelledby="boundary-title">
+    <header class="section-head">
+      <h2 id="boundary-title">Privacy boundary</h2>
+      <p>Summary only. The complete policy follows.</p>
+    </header>
+    <div class="boundary-grid">
+      <article class="boundary-card">
+        <h3>Stored or durable</h3>
+        <ul>
+          <li>Bearer-key hash and balance ledger state</li>
+          <li>Open payment and undelivered-credit state</li>
+          <li>Payment deduplication markers and revenue records</li>
+          <li>Coordinated database backups that may contain earlier state</li>
+        </ul>
+      </article>
+      <article class="boundary-card">
+        <h3>No identity profile or model-content history</h3>
+        <ul>
+          <li>No account or customer-identity profile</li>
+          <li>No application access log</li>
+          <li>No retained prompt or model-response content</li>
+          <li>No tracking cookies, advertising identifiers, or analytics</li>
+          <li>Billing safety state and identity-free operational signals still exist</li>
+        </ul>
+      </article>
+      <article class="boundary-card">
+        <h3>Leaves nullsink</h3>
+        <ul>
+          <li>Request content goes to the selected model provider</li>
+          <li>Funding uses Bitcoin or Monero; Bitcoin is public on-chain, while Monero shields payment details</li>
+          <li>Hosting and network layers observe connection metadata</li>
+          <li>If you email us, our mail provider processes your address and message</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <nav class="policy-index" aria-label="Privacy policy sections">
+    <span>On this page</span>
+    <ol>
+      {sections.map(([id, number, label]) => <li><a href={`#${id}`}><span>{number}</span>{label}</a></li>)}
+    </ol>
+  </nav>
+
+  <article class="policy" aria-label="Privacy policy">
+    <section class="policy-card" aria-labelledby="who-we-are">
+      <header class="policy-card__head"><span>01</span><h2 id="who-we-are">Who we are</h2></header>
+      <div class="policy-card__body">
+        <p>In this policy, “we”, “us”, and “nullsink” mean the independent operator of the prepaid gateway to third-party model APIs. Contact <a href="mailto:admin@nullsink.is">admin@nullsink.is</a>.</p>
+      </div>
+    </section>
+
+    <div class="policy-row">
+      <section class="policy-card" aria-labelledby="information">
+        <header class="policy-card__head"><span>02</span><h2 id="information">Information handled</h2></header>
+        <div class="policy-card__body">
+          <h3>Stored and durable records</h3>
+          <dl class="data-rows">
+            <div><dt>Key and balance</dt><dd>API and balance requests present the raw bearer key to nullsink. It is hashed in process; the database stores its SHA-256 hash, balance, holds, and durable credit-deduplication state. New-key funding sends a locally derived hash instead of the raw key.</dd></div>
+            <div><dt>Payment state</dt><dd>Open orders contain the payment rail, address, expected and received amounts, credit amount, time, and key hash. Undelivered credits retain the hash and amount until the balance ledger gives a definite acknowledgement.</dd></div>
+            <div><dt>Financial records</dt><dd>After delivery, the live outbox replaces hash and amount with a scrubbed idempotency marker. An append-only revenue book retains timestamp, asset and coin amount, USD credit, and gross value without a key hash or address.</dd></div>
+            <div><dt>Backups</dt><dd>Coordinated snapshots run approximately every four hours. Defaults retain about 14 days on the service host; the deployed encrypted off-box collector retains about 90 days. A snapshot can capture an active payment-to-hash link.</dd></div>
+            <div><dt>Operations</dt><dd>Identity-free aggregate counters and operational event lines report health, failures, capacity, and money-safety conditions. They are not an access log or request-content history.</dd></div>
+          </dl>
+          <h3>Not retained by nullsink</h3>
+          <ul>
+            <li>No account, name, email, phone number, or card profile is required to use the API.</li>
+            <li>The application receives no client IP and the edge has no access-log directive. Hosting and network infrastructure still handle connection metadata.</li>
+            <li>Prompt and response content passes through memory for validation, forwarding, streaming, and billing, but nullsink does not write retained copies.</li>
+            <li>The site uses no tracking cookies, advertising identifiers, third-party analytics, or remote scripts.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="policy-card" aria-labelledby="use">
+        <header class="policy-card__head"><span>03</span><h2 id="use">How it is used</h2></header>
+        <div class="policy-card__body">
+          <ul>
+            <li>Authenticate bearer-key requests and maintain prepaid balances.</li>
+            <li>Reserve and settle request charges.</li>
+            <li>Match a detected payment to its open order and deliver credit exactly once.</li>
+            <li>Operate, secure, back up, restore, and diagnose the service using bounded financial records and identity-free operational signals.</li>
+            <li>Answer correspondence you choose to send.</li>
+          </ul>
+          <p>nullsink does not use these records for advertising or targeted profiling and does not sell them.</p>
+        </div>
+      </section>
+    </div>
+
+    <section class="policy-card policy-card--spaced" aria-labelledby="destinations">
+      <header class="policy-card__head"><span>04</span><h2 id="destinations">Where data goes</h2></header>
+      <div class="table-scroll" role="region" aria-label="Data destinations; scroll horizontally" tabindex="0">
+        <table>
+          <caption>Data-flow summary for the current {providers} deployment</caption>
+          <thead><tr><th>Destination</th><th>Receives or observes</th><th>Does not receive from nullsink</th><th>Important boundary</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Selected model provider</th><td>Request content, supported request metadata, and the response it generates. To estimate a billing hold, nullsink may first send request content to a provider’s token-counting endpoint.</td><td>Your nullsink bearer key and stripped client/provider credentials.</td><td>Identifiers you include in content, metadata, or custom headers may reach the provider. OpenAI routes set <code>store:false</code>, but provider retention remains governed by the selected provider’s policies and account controls.</td></tr>
+            <tr><th scope="row">Payment rail and wallet</th><td>Deposit address, coin amount, confirmations, and wallet-local order labels.</td><td>Your raw key or key hash.</td><td>Bitcoin is public; Monero shields chain details by design. Wallet and backup records can retain generated addresses.</td></tr>
+            <tr><th scope="row">Hosting and network</th><td>Source connection, timing, destination, and traffic sizes needed to carry the connection.</td><td>No application-level customer profile.</td><td>nullsink’s application and access-log policy does not prevent infrastructure-level observation.</td></tr>
+            <tr><th scope="row">Encrypted backup collector</th><td>Age-encrypted coordinated database artifacts and aggregate reports.</td><td>The collector does not hold the decryption key.</td><td>Artifacts can preserve earlier database bytes until their retention period expires.</td></tr>
+            <tr><th scope="row">Rates, certificates, and email</th><td>Public exchange-rate requests; domain-validation metadata; your address and message if you email us.</td><td>No bearer key is intentionally sent in these flows.</td><td>Each external operator applies its own records and retention policy.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="policy-row policy-row--even">
+      <section class="policy-card" aria-labelledby="retention">
+        <header class="policy-card__head"><span>05</span><h2 id="retention">Retention</h2></header>
+        <div class="policy-card__body">
+          <ul>
+            <li>Key-hash and balance rows currently have no automatic deletion path, including after the balance reaches zero.</li>
+            <li>Payment deduplication markers are retained to prevent duplicate credit. Revenue records retain the sale time, asset, coin and USD amounts, and gross value, without a key hash or address. Neither currently has a routine deletion schedule.</li>
+            <li>Open-order records are deleted from the active database after settlement or the monitoring period. Earlier copies can remain in database storage and encrypted backups until overwritten or expired; watch-only wallets may retain generated deposit addresses.</li>
+            <li>Default on-box backup retention is approximately 14 days; the deployed encrypted off-box collector is configured for 90 days.</li>
+            <li>Operational lines follow the host’s system-journal retention.</li>
+          </ul>
+        </div>
+      </section>
+      <section class="policy-card" aria-labelledby="rights">
+        <header class="policy-card__head"><span>06</span><h2 id="rights">Your rights</h2></header>
+        <div class="policy-card__body">
+          <p>A bearer key does not establish a legal identity, and nullsink has no account-recovery process with which to verify a balance holder. We cannot reset, recover, transfer, or reissue a lost key.</p>
+          <p>If you email us, you can contact <a href="mailto:admin@nullsink.is">admin@nullsink.is</a> about that correspondence. Applicable access, deletion, objection, complaint, and other rights are not removed merely because nullsink minimizes identity.</p>
+        </div>
+      </section>
+    </div>
+
+    <div class="policy-admin">
+      <section class="policy-card" aria-labelledby="international">
+        <header class="policy-card__head"><span>07</span><h2 id="international">International processing</h2></header>
+        <div class="policy-card__body"><p>Hosting, model providers, payment infrastructure, backup storage, and email may process data in different countries.</p></div>
+      </section>
+      <section class="policy-card" aria-labelledby="children">
+        <header class="policy-card__head"><span>08</span><h2 id="children">Children</h2></header>
+        <div class="policy-card__body"><p>The service is not directed to anyone under 18. Do not submit personal data about children in model requests or correspondence.</p></div>
+      </section>
+      <section class="policy-card" aria-labelledby="changes">
+        <header class="policy-card__head"><span>09</span><h2 id="changes">Changes</h2></header>
+        <div class="policy-card__body"><p>The effective date will change when the policy changes. Material revisions will be posted on this page before or when they take effect, as applicable.</p></div>
+      </section>
+      <section class="policy-card" aria-labelledby="contact">
+        <header class="policy-card__head"><span>10</span><h2 id="contact">Contact</h2></header>
+        <div class="policy-card__body"><p>Privacy questions: <a href="mailto:admin@nullsink.is">admin@nullsink.is</a>.</p><p>Security reports: <a href="/.well-known/security.txt">security.txt</a>.</p></div>
+      </section>
+    </div>
+  </article>
+</TerminalLayout>

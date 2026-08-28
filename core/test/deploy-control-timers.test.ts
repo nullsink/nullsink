@@ -52,6 +52,7 @@ test("failure restoration starts only the timer that was active before suspensio
     [
       "stop status-check.timer backup.timer",
       "stop status-check.service backup.service",
+      "stop status-check.timer backup.timer",
       "start status-check.timer",
       "suspended=0 active_count=0",
       "",
