@@ -184,6 +184,34 @@ test("proportional credit sums per-idempotency-key amounts then rounds once", ()
   );
 });
 
+test("split payment across poll ticks credits only the first final deposit; late reuse is ignored", () => {
+  const { balances, store } = fresh([{ sub: 0, hash: "h1", expected: 1_000_000, credit: 10_000_000 }]);
+  const firstPartial: Incoming = {
+    orderIndex: 0,
+    idempotencyKey: "tx-first:0",
+    amount: 400_000,
+    confirmations: CONF,
+    final: true,
+  };
+  const lateCorrection: Incoming = {
+    orderIndex: 0,
+    idempotencyKey: "tx-late:0",
+    amount: 600_000,
+    confirmations: CONF,
+    final: true,
+  };
+
+  expect(settle([firstPartial], store, NOW, CFG)).toBe(1);
+  expect(store.openCount()).toBe(0); // the first qualifying deposit closes the order
+  expect(settle([firstPartial, lateCorrection], store, NOW + 30_000, CFG)).toBe(0);
+  expect(store.listUnackedCredits()).toEqual([
+    { idempotency_key: "tx-first:0", hash: "h1", micros: 4_000_000 },
+  ]);
+  expect(store.listRevenue()).toHaveLength(1);
+  drainCreditOutbox(store, balances, NOW + 30_000);
+  expect(balances.getBalance("h1")).toBe(4_000_000);
+});
+
 test("an exactly-fully-paid order is dropped (>= boundary, not >)", () => {
   fc.assert(
     fc.property(fc.integer({ min: 1_000_000, max: 2_000_000_000_000 }), fc.integer({ min: 1, max: 50_000_000 }), (expected, credit) => {

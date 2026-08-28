@@ -9,6 +9,7 @@
 // are stored as micro-dollars per MILLION tokens (USD/Mtok × 1e6), so a request's cost is integer-exact:
 //   cost_micros = tokens * rate / 1_000_000   (no floats; truncation favours the user).
 import prices from "./prices.json";
+import type { PricebookContextTier, PricebookEntry } from "./catalog-projection";
 
 // Same five rate fields in prices.json (USD per Mtok) and, after the scaling below, internally
 // (micro-dollars per Mtok). Each prices.json entry also carries a `provider` tag (see RawEntry).
@@ -18,10 +19,9 @@ export type Rate = { input: number; output: number; cache_read: number; cache_wr
 
 // A prices.json entry stores one base rate plus optional context tiers. Tier thresholds are normalized by
 // the generator to an INCLUSIVE minimum total-input count, so the runtime has no provider-specific boundary
-// knowledge. Every rate includes cache_write_1h (derived by the generator when models.dev omits it), keeping
-// this engine purely table-driven.
-export type RawContextTier = Rate & { min_total_input_tokens: number };
-export type RawEntry = Rate & { provider: string; tiers?: RawContextTier[] };
+// knowledge. Every card carries all five billing fields, keeping this engine purely table-driven.
+export type RawContextTier = PricebookContextTier;
+export type RawEntry = PricebookEntry;
 
 // Internal rates are scaled to micro-dollars/Mtok once at startup. Context tiers stay separate from Rate:
 // costOf / holdBoundOf remain small, provider-agnostic primitives over one selected rate.
@@ -130,7 +130,7 @@ export type Usage = {
 };
 
 // A dated release suffix: -YYYYMMDD / -YYYY-MM-DD (Anthropic / OpenAI style), or the 8-digit numeric form.
-// Same shape client/sync-models.ts collapses. Anchored: the WHOLE remainder after the id must be the date.
+// Same shape site/sync-models.ts collapses. Anchored: the WHOLE remainder after the id must be the date.
 const DATED_SUFFIX = /^(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
 // Exact match, or a known id extended by a DATED suffix only — `claude-opus-4-1` matches
@@ -163,10 +163,8 @@ export function providerOf(model: string): string | undefined {
   return findModel(model)?.provider;
 }
 
-// One entry in the served-model catalog: a price-book id, its provider tag, and the public USD/Mtok rates
-// exactly as they sit in prices.json. cache_write_1h remains an internal Anthropic billing detail, matching
-// the existing endpoint surface; context tiers expose the same four public fields plus their threshold.
-export type PublicContextTier = Omit<RawContextTier, "cache_write_1h">;
+// One entry in the served-model catalogue: an explicit pricebook id and its complete human-facing USD/Mtok
+// card. The base and every context tier expose all five fields the runtime can bill.
 export type ModelListing = {
   id: string;
   provider: string;
@@ -174,34 +172,29 @@ export type ModelListing = {
   output: number;
   cache_read: number;
   cache_write: number;
-  tiers?: PublicContextTier[];
+  cache_write_1h: number;
+  tiers?: RawContextTier[];
 };
 
-// The whole price book, enumerated — the ONLY place RATES is listed rather than point-queried by id. Powers
-// GET /v1/models: the handler filters this to the models an ACTIVE provider owns, giving a catalog whose ids
-// are exactly the set that won't 400 unsupported_model. Sorted by id for a stable, deterministic listing.
+// The whole explicit price book, enumerated — the ONLY place RATES is listed rather than point-queried by id.
+// Powers GET /v1/models: the handler filters this to the ids an ACTIVE provider owns. Request matching also
+// accepts a syntactically dated suffix by resolving it to an explicit base id; those open-ended aliases are
+// deliberately not invented or enumerated here. Sorted by id for a stable, deterministic listing.
 // (An upstream's own /v1/models can't stand in: none return prices, and each returns its FULL catalog, not
 // our curated served subset.)
 export function pricedModels(): ModelListing[] {
-  return RAW_PRICES.map(([id, c]) => ({
-    id,
-    provider: c.provider,
-    input: c.input,
-    output: c.output,
-    cache_read: c.cache_read,
-    cache_write: c.cache_write,
-    ...(c.tiers?.length
-      ? {
-          tiers: c.tiers.map(({ min_total_input_tokens, input, output, cache_read, cache_write }) => ({
-            min_total_input_tokens,
-            input,
-            output,
-            cache_read,
-            cache_write,
-          })),
-        }
-      : {}),
-  })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return RAW_PRICES
+    .map(([id, c]) => ({
+      id,
+      provider: c.provider,
+      input: c.input,
+      output: c.output,
+      cache_read: c.cache_read,
+      cache_write: c.cache_write,
+      cache_write_1h: c.cache_write_1h,
+      ...(c.tiers?.length ? { tiers: c.tiers.map((tier) => ({ ...tier })) } : {}),
+    }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 // Model ids whose REAL billing falls outside token rate cards: bundled fee-bearing built-in

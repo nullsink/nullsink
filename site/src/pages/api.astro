@@ -1,0 +1,179 @@
+---
+import TerminalCodePanel from "../components/content/TerminalCodePanel.astro";
+import TerminalLayout from "../layouts/TerminalLayout.astro";
+import { createApiReference } from "../lib/contracts/api";
+import "../styles/pages/api.css";
+
+const origin = Astro.site?.origin ?? "https://nullsink.is";
+const api = createApiReference(origin);
+
+const wireDefinitions = [
+  { key:"chat", id:"openAIChat", short:"Chat completions" },
+  { key:"responses", id:"openAIResponses", short:"Responses" },
+  { key:"messages", id:"anthropicMessages", short:"Messages" },
+] as const;
+
+const wires = wireDefinitions.map((wire, index) => {
+  const endpoint = api.endpoints.find((candidate) => candidate.id === wire.id);
+  if (!endpoint) throw new Error(`api docs: missing endpoint ${wire.id}`);
+  const model = wire.key === "messages" ? api.examples.anthropic : api.examples.openai;
+  return {
+    ...wire,
+    endpoint,
+    model,
+    ordinal:String(index + 1).padStart(2, "0"),
+    capLabel:endpoint.outputCapFields.join(" or "),
+  };
+});
+
+const modelsCurl = `curl ${origin}${api.reads.models.path}`;
+const balanceCurl = `curl ${origin}${api.reads.balance.path} \\\n  -H 'x-api-key: 0sink_YOUR_KEY'`;
+---
+
+<TerminalLayout
+  title="nullsink API documentation"
+  description="Authentication, request formats, model compatibility, billing holds, errors, retries, and client examples for the nullsink API."
+  productLabel="PUBLIC API CONTRACT"
+  headingId="docs-title"
+  currentPrimary="docs"
+>
+  <Fragment slot="hero">
+    <h1 id="docs-title">API<br />Docs.</h1>
+    <p class="deck">One prepaid bearer key across three native request wires. Choose the shape your client already speaks.</p>
+  </Fragment>
+
+  <Fragment slot="mastheadAfter">
+    <dl class="connection-strip">
+      <div><dt>Base URL</dt><dd><code>{api.origin}</code></dd></div>
+      <div><dt>Authentication</dt><dd>Bearer or x-api-key</dd></div>
+      <div><dt>Request body</dt><dd>{api.maxBodyLabel} max</dd></div>
+    </dl>
+  </Fragment>
+
+  <div class="manual">
+    <aside class="manual-index">
+      <div class="manual-index__sticky">
+        <h2>Manual index</h2>
+        <nav aria-label="API documentation sections">
+          <a href="#first-request"><span>01</span>Start</a>
+          <a href="#routes"><span>02</span>Routes</a>
+          <a href="#reads"><span>03</span>Reads</a>
+          <a href="#billing"><span>04</span>Billing</a>
+          <a href="#behavior"><span>05</span>Behavior</a>
+          <a href="#errors"><span>06</span>Errors</a>
+          <a href="#clients"><span>07</span>Clients</a>
+        </nav>
+        <p class="manual-truth"><strong>Reference</strong>Wire facts come from the public runtime contract. The running <code>GET /v1/models</code> returns the explicit pricebook for configured providers; upstream availability may still change.</p>
+      </div>
+    </aside>
+
+    <article class="manual-content">
+      <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-copy-status></p>
+
+      <section id="first-request" class="docs-section" aria-labelledby="first-request-title">
+        <header class="section-head"><span>01</span><div><h2 id="first-request-title">First request</h2><p>Choose the endpoint first. Its wire format decides compatible providers, preferred authentication, and the output-cap field. These examples set it explicitly.</p></div></header>
+        <nav class="wire-picker" aria-label="Choose request wire">
+          {wires.map((wire) => (
+            <a
+              href={`/api/?wire=${wire.key}#first-request`}
+              data-wire-choice={wire.key}
+              aria-controls={`wire-${wire.key}`}
+              aria-current={wire.key === "chat" ? "page" : undefined}
+            >
+              <span>{wire.ordinal}</span><strong>{wire.short}</strong><code>{wire.endpoint.path}</code><small>{wire.endpoint.providersLabel}</small>
+            </a>
+          ))}
+        </nav>
+
+        <div class="wire-panels">
+          {wires.map((wire) => (
+            <section class="wire-panel" id={`wire-${wire.key}`} data-wire-panel={wire.key} aria-labelledby={`wire-${wire.key}-title`}>
+              <h3 id={`wire-${wire.key}-title`} class="sr-only">{wire.short} first request</h3>
+              <dl class="request-contract">
+                <div><dt>Key</dt><dd>Funded <code>0sink_…</code> bearer key</dd></div>
+                <div><dt>Model</dt><dd><code>{wire.model}</code></dd></div>
+                <div><dt>Explicit output cap</dt><dd><code>{wire.capLabel}</code></dd></div>
+              </dl>
+              <TerminalCodePanel
+                id={`first-command-${wire.key}`}
+                label="Complete curl request"
+                meta={`${wire.endpoint.method} ${wire.endpoint.path}`}
+                code={wire.endpoint.curl}
+                announcement={`Copied ${wire.short} curl request.`}
+              />
+            </section>
+          ))}
+        </div>
+        <p class="start-note"><strong>Keep the key local.</strong><span>Never place the bearer key in a URL or public browser code. A general third-party browser CORS contract is not promised.</span></p>
+        <div class="start-links"><a href="/fund/">Fund a key ↗</a><a href="/models/">Choose a model ↗</a></div>
+      </section>
+
+      <section id="routes" class="docs-section" aria-labelledby="routes-title">
+        <header class="section-head"><span>02</span><div><h2 id="routes-title">Routes and compatibility</h2><p>A model is accepted only on a wire its provider implements. Both authentication conventions work; the native convention below is preferred.</p></div></header>
+        <div class="table-scroll" role="region" aria-label="Inference route compatibility; scroll horizontally" data-scroll-region>
+          <table>
+            <caption>Inference request surfaces</caption>
+            <thead><tr><th>Wire</th><th>Providers</th><th>Preferred auth</th><th>Positive output cap</th><th>SDK base</th></tr></thead>
+            <tbody>{wires.map((wire) => (
+              <tr class:list={[wire.key === "chat" && "recommended-wire"]}>
+                <th scope="row"><strong>{wire.short}</strong><code>{wire.endpoint.method} {wire.endpoint.path}</code></th>
+                <td>{wire.endpoint.providersLabel}</td>
+                <td><code>{wire.endpoint.preferredHeader.split(":")[0]}</code></td>
+                <td>{wire.endpoint.outputCapFields.map((field, index) => <Fragment>{index > 0 && " / "}<code>{field}</code></Fragment>)}</td>
+                <td><code>{wire.endpoint.sdkBaseUrl}</code></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="reads" class="docs-section" aria-labelledby="reads-title">
+        <header class="section-head"><span>03</span><div><h2 id="reads-title">Models and balance</h2><p>The static catalogue helps humans browse. These reads answer what the running service can route and what the presented key can spend.</p></div></header>
+        <div class="reads-grid">
+          <article class="read-card"><div><h3>Models</h3><p>Public and no-store. Returns the running explicit pricebook: configured IDs, owners, all five token rates, and context thresholds when present. It does not guarantee upstream availability.</p></div><TerminalCodePanel id="models-command" label="Public service catalogue" meta="GET /v1/models" code={modelsCurl} announcement="Copied models request." /></article>
+          <article class="read-card"><div><h3>Balance</h3><p>Authenticated. Returns the current balance for a known bearer key.</p></div><TerminalCodePanel id="balance-command" label="Current key balance" meta="GET /balance" code={balanceCurl} announcement="Copied balance request." /></article>
+        </div>
+      </section>
+
+      <section id="billing" class="docs-section" aria-labelledby="billing-title">
+        <header class="section-head"><span>04</span><div><h2 id="billing-title">Billing and request holds</h2><p>{api.billing.outputCapPolicy} The cap is not the final charge.</p></div></header>
+        <ol class="billing-path">{api.billing.states.map(([ordinal, label, detail]) => <li><span>{ordinal}</span><strong>{label}</strong><p>{detail}</p></li>)}</ol>
+        <div class="table-scroll" role="region" aria-label="Billing outcomes; scroll horizontally" data-scroll-region>
+          <table><caption>What happens to the hold</caption><thead><tr><th>Outcome</th><th>Evidence</th><th>Balance effect</th></tr></thead><tbody>{api.billing.outcomes.map(([outcome, evidence, effect]) => <tr><th scope="row">{outcome}</th><td>{evidence}</td><td>{effect}</td></tr>)}</tbody></table>
+        </div>
+      </section>
+
+      <section id="behavior" class="docs-section" aria-labelledby="behavior-title">
+        <header class="section-head"><span>05</span><div><h2 id="behavior-title">Proxy behavior</h2><p>The native request and response shapes remain intact except where credentials, privacy defaults, or exact billing require a bounded change.</p></div></header>
+        <dl class="behavior-list">{api.runtimeBehavior.map((item) => <div><dt>{item.label}</dt><dd>{item.detail}</dd></div>)}</dl>
+        <div class="subhead"><h3>Rejected options</h3><p>Rejected before generation</p></div>
+        <div class="table-scroll" role="region" aria-label="Endpoint restrictions; scroll horizontally" data-scroll-region>
+          <table><caption>Flat-rate and privacy restrictions</caption><thead><tr><th>Scope</th><th>Policy</th></tr></thead><tbody>{api.restrictions.map((item) => <tr><th scope="row">{item.scope}</th><td>{item.detail}</td></tr>)}</tbody></table>
+        </div>
+      </section>
+
+      <section id="errors" class="docs-section" aria-labelledby="errors-title">
+        <header class="section-head"><span>06</span><div><h2 id="errors-title">Errors and retries</h2><p>Inference gate errors use the selected provider's native envelope; nullsink-owned reads use a compact <code>{`{ error }`}</code> body. Provider responses that are safe to expose are relayed instead of renamed. <code>x-should-retry</code> is authoritative when present.</p></div></header>
+        <div class="table-scroll" role="region" aria-label="Documented API errors; scroll horizontally" data-scroll-region>
+          <table class="error-table"><caption>Stable nullsink-generated codes</caption><thead><tr><th>Code</th><th>Status</th><th>Meaning</th><th>Next action</th><th>Credit effect</th></tr></thead><tbody>{api.errors.codes.map((error) => <tr><th scope="row"><code>{error.code}</code></th><td>{error.status}</td><td>{error.meaning}</td><td>{error.retry}</td><td>{error.creditEffect}</td></tr>)}</tbody></table>
+        </div>
+        <div class="subhead"><h3>Relayed provider errors</h3><p>No nullsink code is invented</p></div>
+        <div class="table-scroll" role="region" aria-label="Relayed provider errors; scroll horizontally" data-scroll-region>
+          <table><caption>Provider responses returned without renaming</caption><thead><tr><th>Status</th><th>Meaning</th><th>Body</th><th>Retry</th><th>Credit effect</th></tr></thead><tbody>{api.errors.relayedStatuses.map((error) => <tr><th scope="row">{error.status}</th><td>{error.meaning}</td><td>{error.body}</td><td><code>{error.retry}</code></td><td>{error.creditEffect}</td></tr>)}</tbody></table>
+        </div>
+      </section>
+
+      <section id="clients" class="docs-section" aria-labelledby="clients-title">
+        <header class="section-head"><span>07</span><div><h2 id="clients-title">Client setup</h2><p>Use the stock SDK and change only the key, base URL, model, and explicit output cap.</p></div></header>
+        <div class="client-grid">
+          <TerminalCodePanel id="anthropic-client" label="Anthropic SDK / TypeScript" meta="Messages" code={api.recipes.anthropicTypeScript} announcement="Copied Anthropic SDK setup." />
+          <TerminalCodePanel id="openai-client" label="OpenAI SDK / TypeScript" meta="Responses" code={api.recipes.openAITypeScript} announcement="Copied OpenAI SDK setup." />
+          <TerminalCodePanel id="claude-code-client" label="Claude Code / shell" code={api.recipes.claudeCode} announcement="Copied Claude Code setup." />
+        </div>
+        <p class="section-end"><strong>Version-sensitive integrations</strong> Hermes, OpenClaw, Pi, and Open WebUI remain in the <a href="https://gitlab.com/c99e/nullsink#connect-a-client" rel="noreferrer noopener">integration guide</a>.</p>
+      </section>
+    </article>
+  </div>
+
+  <Fragment slot="scripts"><script src="../scripts/api-docs.ts"></script></Fragment>
+</TerminalLayout>

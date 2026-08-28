@@ -1,0 +1,241 @@
+import { describe, expect, test } from "bun:test";
+import { createFundMockEngine, FUND_MOCK_DEMO_KEY } from "../dev/fund-mock.mjs";
+import { getBalance, getOrderStatus, getRails, requestQuote } from "../src/lib/fund/contracts";
+import { generateToken, hashToken } from "../src/lib/fund/token";
+
+const ORIGIN = "http://127.0.0.1:4321";
+
+function request(path: string, init?: RequestInit): Request {
+  return new Request(`${ORIGIN}${path}`, init);
+}
+
+async function selectMode(engine: ReturnType<typeof createFundMockEngine>, mode: string): Promise<Response> {
+  return engine.fetch(request("/__fund-mock/mode", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ mode }),
+  })) as Promise<Response>;
+}
+
+async function quote(engine: ReturnType<typeof createFundMockEngine>, hash: string, creditUsd = 10, rail = "monero") {
+  const response = await engine.fetch(request("/buy", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ hash, credit_usd: creditUsd, rail }),
+  }));
+  return { response: response!, body: await response!.json() };
+}
+
+async function status(engine: ReturnType<typeof createFundMockEngine>, hash: string, address: string) {
+  const response = await engine.fetch(request("/order-status", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ hash, address }),
+  }));
+  return { response: response!, body: await response!.json() };
+}
+
+describe("development funding mock", () => {
+  test("runs the browser contract through rails, quote, status, and authoritative balance", async () => {
+    let clock = 1_700_000_000_000;
+    const engine = createFundMockEngine({ now: () => clock });
+    const token = generateToken();
+    const hash = await hashToken(token);
+    const nativeFetch = globalThis.fetch;
+    const requests: Array<{ path: string; key: string | null; body: string }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const outgoing = new Request(new URL(String(input), ORIGIN), init);
+      const copy = outgoing.clone();
+      requests.push({
+        path: new URL(outgoing.url).pathname,
+        key: outgoing.headers.get("x-api-key"),
+        body: await copy.text(),
+      });
+      const response = await engine.fetch(outgoing);
+      return response ?? Response.json({ error: "not_found" }, { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      expect(await getRails()).toMatchObject({ default: "monero", purchase: { min_usd: 5, max_usd: 2_000, markup_multiplier: 1.1 } });
+      const created = await requestQuote(hash, 10, "bitcoin");
+      expect(created.pay_to).toContain("MOCK_ONLY_DO_NOT_PAY_bitcoin");
+      expect(await getOrderStatus(hash, created.pay_to)).toMatchObject({ state: "waiting", unit: "BTC" });
+      expect(await getBalance(token)).toBeNull();
+
+      clock += 8_500;
+      expect(await getOrderStatus(hash, created.pay_to)).toMatchObject({ state: "finalizing" });
+      expect(await getBalance(token)).toBeNull();
+
+      clock += 3_000;
+      expect(await getOrderStatus(hash, created.pay_to)).toEqual({ state: "closed" });
+      expect(await getBalance(token)).toBe(10);
+    } finally {
+      globalThis.fetch = nativeFetch;
+    }
+
+    expect(requests.map(({ path }) => path)).toEqual([
+      "/rails", "/buy", "/order-status", "/balance", "/order-status", "/balance", "/order-status", "/balance",
+    ]);
+    expect(requests.filter(({ key }) => key === token).map(({ path }) => path)).toEqual(["/balance", "/balance", "/balance"]);
+    expect(requests.filter(({ path }) => path !== "/balance").every(({ key, body }) => key === null && !body.includes(token))).toBe(true);
+  });
+
+  test("serves the live rails shape and a zero-script control panel", async () => {
+    const engine = createFundMockEngine();
+    const rails = await engine.fetch(request("/rails"));
+
+    expect(rails?.status).toBe(200);
+    expect(rails?.headers.get("cache-control")).toBe("no-store");
+    expect(rails?.headers.get("x-nullsink-fund-mock")).toBe("1");
+    expect(await rails?.json()).toEqual({
+      default: "monero",
+      purchase: { min_usd: 5, max_usd: 2_000, markup_multiplier: 1.1 },
+      rails: [
+        { name: "monero", unit: "XMR", confirmations: 10 },
+        { name: "bitcoin", unit: "BTC", confirmations: 3 },
+      ],
+    });
+    expect((await engine.fetch(request("/rails/")))?.status).toBe(200);
+
+    const controller = await engine.fetch(request("/__fund-mock/"));
+    const html = await controller?.text();
+    expect(controller?.status).toBe(200);
+    expect(html).toContain("No blockchain, wallet, or money exists here");
+    expect(html).toContain(FUND_MOCK_DEMO_KEY);
+    expect(html).not.toMatch(/<script\b/i);
+  });
+
+  test("walks the real hash/status/raw-key contract through automatic credit", async () => {
+    let clock = 1_700_000_000_000;
+    const engine = createFundMockEngine({ now: () => clock });
+    const token = generateToken();
+    const hash = await hashToken(token);
+
+    const created = await quote(engine, hash, 10, "bitcoin");
+    expect(created.response.status).toBe(200);
+    expect(created.body.pay_to).toMatch(/^MOCK_ONLY_DO_NOT_PAY_bitcoin_/);
+    expect(created.body.pay_uri).toMatch(/^bitcoin:MOCK_ONLY_DO_NOT_PAY_bitcoin_/);
+    expect(created.body.amount).toMatch(/^\d+\.\d{8}$/);
+
+    let read = await status(engine, hash, created.body.pay_to);
+    expect(read.body).toMatchObject({ state: "waiting", received: "0.00000000", unit: "BTC" });
+
+    const unfunded = await engine.fetch(request("/balance", { headers: { "x-api-key": token } }));
+    expect(unfunded?.status).toBe(401);
+
+    clock += 5_000;
+    read = await status(engine, hash, created.body.pay_to);
+    expect(read.body).toMatchObject({ state: "confirming", expected: created.body.amount, unit: "BTC" });
+
+    clock += 7_000;
+    read = await status(engine, hash, created.body.pay_to);
+    expect(read.body).toEqual({ state: "closed" });
+    const funded = await engine.fetch(request("/balance", { headers: { "x-api-key": token } }));
+    expect(funded?.status).toBe(200);
+    expect(await funded?.json()).toEqual({ balance_usd: 10 });
+  });
+
+  test("preserves an opening balance for the public existing-key fixture", async () => {
+    const engine = createFundMockEngine();
+    const hash = await hashToken(FUND_MOCK_DEMO_KEY);
+    const opening = await engine.fetch(request("/balance", { headers: { "x-api-key": FUND_MOCK_DEMO_KEY } }));
+    expect(await opening?.json()).toEqual({ balance_usd: 7.5 });
+
+    const created = await quote(engine, hash, 12, "monero");
+    await selectMode(engine, "credited");
+    const credited = await engine.fetch(request("/balance", { headers: { "x-api-key": FUND_MOCK_DEMO_KEY } }));
+    expect(await credited?.json()).toEqual({ balance_usd: 19.5 });
+    const read = await status(engine, hash, created.body.pay_to);
+    expect(read.body.state).toBe("finalizing");
+  });
+
+  test("forces partial, expiry, and failure branches without creating payable real-world data", async () => {
+    let clock = 1_700_000_000_000;
+    const engine = createFundMockEngine({ now: () => clock });
+    const hash = "a".repeat(64);
+
+    await selectMode(engine, "expired");
+    const expired = await quote(engine, hash);
+    expect(expired.body.expires_at).toBeLessThan(clock);
+    expect(expired.body.pay_to).toContain("MOCK_ONLY_DO_NOT_PAY");
+
+    await selectMode(engine, "partial");
+    const partial = await status(engine, hash, expired.body.pay_to);
+    expect(partial.body.state).toBe("confirming");
+    expect(Number(partial.body.received)).toBeGreaterThan(0);
+    expect(Number(partial.body.received)).toBeLessThan(Number(partial.body.expected));
+
+    await selectMode(engine, "overpaid");
+    const overpaid = await status(engine, hash, expired.body.pay_to);
+    expect(overpaid.body.state).toBe("confirming");
+    expect(Number(overpaid.body.received)).toBeGreaterThan(Number(overpaid.body.expected));
+
+    await selectMode(engine, "detected");
+    const detected = await status(engine, hash, expired.body.pay_to);
+    expect(detected.body).toMatchObject({ state: "detected", received: expect.any(String) });
+
+    await selectMode(engine, "malformed_status");
+    const malformed = await status(engine, hash, expired.body.pay_to);
+    expect(malformed.body).toEqual({ state: "paid-ish" });
+
+    await selectMode(engine, "status_unavailable");
+    const unavailable = await status(engine, hash, expired.body.pay_to);
+    expect(unavailable.response.status).toBe(503);
+
+    await selectMode(engine, "balance_unavailable");
+    const finalizing = await status(engine, hash, expired.body.pay_to);
+    expect(finalizing.body.state).toBe("finalizing");
+    const unavailableBalance = await engine.fetch(request("/balance", { headers: { "x-api-key": FUND_MOCK_DEMO_KEY } }));
+    expect(unavailableBalance?.status).toBe(503);
+
+    await selectMode(engine, "quote_rate_limited");
+    const limited = await quote(engine, "b".repeat(64));
+    expect(limited.response.status).toBe(429);
+    expect(limited.response.headers.get("retry-after")).toBe("2");
+
+    await selectMode(engine, "rails_unavailable");
+    const rails = await engine.fetch(request("/rails"));
+    expect(rails?.status).toBe(503);
+  });
+
+  test("models order closure before credit delivery and preserves recovery after reset", async () => {
+    const engine = createFundMockEngine();
+    const token = generateToken();
+    const hash = await hashToken(token);
+    const created = await quote(engine, hash, 25, "bitcoin");
+
+    await selectMode(engine, "closed_pending");
+    const closed = await status(engine, hash, created.body.pay_to);
+    expect(closed.body).toEqual({ state: "closed" });
+    const notDelivered = await engine.fetch(request("/balance", { headers: { "x-api-key": token } }));
+    expect(notDelivered?.status).toBe(401);
+
+    await selectMode(engine, "closed");
+    const delivered = await engine.fetch(request("/balance", { headers: { "x-api-key": token } }));
+    expect(delivered?.status).toBe(200);
+    expect(await delivered?.json()).toEqual({ balance_usd: 25 });
+
+    const reset = await engine.fetch(request("/__fund-mock/reset", { method: "POST" }));
+    expect(reset?.status).toBe(303);
+    const forgotten = await engine.fetch(request("/order-status", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ hash }),
+    }));
+    expect(await forgotten?.json()).toEqual({ state: "closed" });
+  });
+
+  test("controller state exposes order labels but no bearer key or full hash", async () => {
+    const engine = createFundMockEngine();
+    const token = generateToken();
+    const hash = await hashToken(token);
+    await quote(engine, hash);
+
+    const response = await engine.fetch(request("/__fund-mock/state"));
+    const serialized = JSON.stringify(await response?.json());
+    expect(serialized).toContain("mock-0001");
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain(hash);
+  });
+});

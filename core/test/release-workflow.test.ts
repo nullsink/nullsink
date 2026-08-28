@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const titleScript = fileURLToPath(new URL("../../.gitlab/scripts/check-merge-request-title.sh", import.meta.url));
@@ -7,7 +8,29 @@ const releaseWorkflow = fileURLToPath(new URL("../../.gitlab-ci.yml", import.met
 const releasePreparer = fileURLToPath(new URL("../../.gitlab/scripts/prepare-release.ts", import.meta.url));
 const releasePublisher = fileURLToPath(new URL("../../.gitlab/scripts/publish-release.ts", import.meta.url));
 const branchPush = fileURLToPath(new URL("../../.gitlab/scripts/push-merge-request.sh", import.meta.url));
+const rootPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
+const sitePackage = fileURLToPath(new URL("../../site/package.json", import.meta.url));
 const gitLabBootstrap = fileURLToPath(new URL("../deploy/bootstrap-gitlab-release.sh", import.meta.url));
+const deployReadme = fileURLToPath(new URL("../deploy/README.md", import.meta.url));
+const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
+const siteRoot = fileURLToPath(new URL("../../site", import.meta.url));
+
+const canonicalSiteDocuments = [
+  "dist/index.html",
+  "dist/fund/index.html",
+  "dist/models/index.html",
+  "dist/api/index.html",
+  "dist/privacy/index.html",
+  "dist/terms/index.html",
+  "dist/404.html",
+] as const;
+
+const canonicalBrandAssets = [
+  "dist/favicon.ico",
+  "dist/favicon.svg",
+  "dist/apple-touch-icon.png",
+  "dist/og.png",
+] as const;
 
 function checkTitle(title: string) {
   return Bun.spawnSync(["bash", titleScript, title], { stdout: "pipe", stderr: "pipe" });
@@ -56,6 +79,37 @@ describe("GitLab release pipeline", () => {
     expect(syncPricesEnd).toBeGreaterThan(syncPricesStart);
     const syncPricesJob = workflow.slice(syncPricesStart, syncPricesEnd);
     expect(syncPricesJob).toContain("openssh-client python3 sqlite3");
+    expect(syncPricesJob).toContain("cd ../site");
+    expect(syncPricesJob).toContain("site/src/data/models.json");
+    expect(syncPricesJob).not.toContain("client/src/models.json");
+  });
+
+  test("runs the built canonical site through the Chromium browser gate", () => {
+    const workflow = readFileSync(releaseWorkflow, "utf8");
+    const e2eStart = workflow.indexOf("\ne2e:\n");
+    const e2eEnd = workflow.indexOf("\nlint:\n", e2eStart);
+
+    expect(e2eStart).toBeGreaterThan(-1);
+    expect(e2eEnd).toBeGreaterThan(e2eStart);
+    const e2eJob = workflow.slice(e2eStart, e2eEnd);
+    expect(e2eJob).toContain('PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"');
+    expect(e2eJob).toContain(".cache/ms-playwright");
+    expect(e2eJob).toContain("bunx playwright install --with-deps chromium");
+    expect(e2eJob).toContain("bun --filter './site' test:e2e");
+    expect(e2eJob).toContain("site/playwright-report/");
+    expect(e2eJob).toContain("site/test-results/");
+  });
+
+  test("serializes workspace tests and uses Bun consistently on Bun-only runners", () => {
+    const rootScripts = JSON.parse(readFileSync(rootPackage, "utf8")).scripts as Record<string, string>;
+    const siteScripts = JSON.parse(readFileSync(sitePackage, "utf8")).scripts as Record<string, string>;
+    const workflow = readFileSync(releaseWorkflow, "utf8");
+
+    expect(rootScripts.test).toBe("bun --filter './core' test && bun --filter './site' test");
+    expect(siteScripts.test).toContain("bun test tests");
+    expect(siteScripts.test).not.toContain("node --test");
+    expect(workflow).toContain("- bun run test");
+    expect(workflow).not.toContain("- bun --filter '*' test");
   });
 
   test("runs current CI for new and refreshed bot MRs without a persistent trigger token", () => {
@@ -97,9 +151,76 @@ describe("GitLab release pipeline", () => {
     expect(workflow).toContain("cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json");
   });
 
+  test("builds and packages the canonical site instead of the retired client UI", () => {
+    const workflow = readFileSync(releaseWorkflow, "utf8");
+    const releaseJob = workflow.slice(workflow.indexOf("\npublish-release:\n"));
+
+    expect(releaseJob).toContain("bun --filter './site' build");
+    expect(releaseJob).toContain(
+      'tar --owner=0 --group=0 --numeric-owner -czf "nullsink-ui-${TAG}.tar.gz" -C site dist',
+    );
+    expect(releaseJob).not.toContain("client/src/version.ts");
+    expect(releaseJob).not.toContain("bun --filter './client' build");
+    expect(releaseJob).not.toContain("-C client dist");
+  });
+
+  test("the release archive contains every canonical document and its hashed assets", () => {
+    // Astro renames staged assets into outDir. Keep both paths on the checkout filesystem so
+    // GitLab runners that mount /tmp separately cannot turn that rename into EXDEV.
+    const temporaryRoot = mkdtempSync(join(siteRoot, ".release-test-"));
+    const dist = join(temporaryRoot, "dist");
+    const archive = join(temporaryRoot, "nullsink-ui-test.tar.gz");
+    const astro = join(siteRoot, "node_modules", ".bin", "astro");
+
+    try {
+      const build = Bun.spawnSync([astro, "build", "--outDir", dist], {
+        cwd: siteRoot,
+        env: { ...process.env, ASTRO_TELEMETRY_DISABLED: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(build.exitCode, build.stderr.toString()).toBe(0);
+
+      const pack = Bun.spawnSync(
+        ["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", archive, "-C", temporaryRoot, "dist"],
+        { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(pack.exitCode, pack.stderr.toString()).toBe(0);
+
+      const list = Bun.spawnSync(["tar", "-tzf", archive], { stdout: "pipe", stderr: "pipe" });
+      expect(list.exitCode, list.stderr.toString()).toBe(0);
+      const entries = new Set(list.stdout.toString().trim().split("\n"));
+
+      expect(entries.has("dist/.nullsink-site-contract-v1")).toBe(true);
+      for (const document of canonicalSiteDocuments) expect(entries.has(document), document).toBe(true);
+      expect(entries.has("dist/.well-known/security.txt")).toBe(true);
+      for (const asset of canonicalBrandAssets) expect(entries.has(asset), asset).toBe(true);
+
+      const referencedAssets = new Set<string>();
+      for (const document of canonicalSiteDocuments) {
+        const extract = Bun.spawnSync(["tar", "-xOf", archive, document], { stdout: "pipe", stderr: "pipe" });
+        expect(extract.exitCode, extract.stderr.toString()).toBe(0);
+        const html = extract.stdout.toString();
+        for (const match of html.matchAll(/(?:href|src)="(\/_assets\/[^"?#]+)"/g)) {
+          referencedAssets.add(match[1]);
+        }
+      }
+
+      expect(referencedAssets.size).toBeGreaterThan(0);
+      for (const asset of referencedAssets) {
+        expect(asset).toMatch(/^\/_assets\/.+\.[A-Za-z0-9_-]{6,}\.(?:css|js)$/);
+        expect(entries.has(`dist${asset}`), asset).toBe(true);
+      }
+    } finally {
+      rmSync(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
   test("keeps dependency and chore entries under Maintenance", () => {
     const preparer = readFileSync(releasePreparer, "utf8");
     expect(preparer).toContain('[["deps", "chore"], "Maintenance"]');
+    expect(preparer).not.toContain("client/package.json");
+    expect(readFileSync(branchPush, "utf8")).not.toContain("client/package.json");
   });
 
   test("publishes durable direct links for every package asset", () => {
@@ -108,15 +229,44 @@ describe("GitLab release pipeline", () => {
     expect(publisher).toContain('link_type: "package"');
   });
 
-  test("publishes a checksum-listed bridge for the first GitLab-only deployment", () => {
+  test("publishes a checksum-listed bridge for the first canonical-site deployment", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     const publisher = readFileSync(releasePublisher, "utf8");
     const bootstrap = readFileSync(gitLabBootstrap, "utf8");
     expect(workflow).toContain('bootstrap-gitlab-release.sh > SHA256SUMS');
     expect(publisher).toContain('"bootstrap-gitlab-release.sh"');
+    expect(bootstrap).toContain('archive="deploy-${tag}.tar.gz"');
+    expect(bootstrap).toContain('fetch "$archive"');
+    expect(bootstrap).toContain("[ -f /etc/nullsink-service-isolation.prepared ]");
+    expect(bootstrap.indexOf("[ -f /etc/nullsink-service-isolation.prepared ]")).toBeLessThan(
+      bootstrap.indexOf('fetch "$archive"'),
+    );
     expect(bootstrap).toContain('sha256sum --check --ignore-missing SHA256SUMS');
     expect(bootstrap.indexOf("sha256sum --check")).toBeLessThan(
       bootstrap.indexOf('bash "$tmp/extracted/deploy/deploy.sh" "$tag"'),
     );
+    expect(bootstrap).not.toContain('bash /opt/nullsink/deploy/deploy.sh "$tag"');
+  });
+
+  test("documents the verified target-bundle bridge before ordinary canonical-site deploys", () => {
+    const readme = readFileSync(deployReadme, "utf8");
+    const sectionStart = readme.indexOf("### First canonical-site release (GitLab bridge required)");
+    const sectionEnd = readme.indexOf("\n### ", sectionStart + 4);
+    const section = readme.slice(sectionStart, sectionEnd < 0 ? undefined : sectionEnd);
+    const verifyBridge = section.indexOf("sha256sum --check --ignore-missing SHA256SUMS");
+    const runBridge = section.indexOf('sudo bash "$bootstrap_dir/bootstrap-gitlab-release.sh" "$tag"');
+    const ordinaryDeploy = section.indexOf("sudo /opt/nullsink/deploy/deploy.sh vX.Y.Z");
+    const prepare = section.indexOf("sudo /opt/nullsink/deploy/migrate-service-isolation.sh --prepare");
+
+    expect(sectionStart).toBeGreaterThan(-1);
+    expect(section).toMatch(/do not run the old\s+installed `\/opt\/nullsink\/deploy\/deploy\.sh`/);
+    expect(section).toContain("temporary verified target bundle");
+    expect(prepare).toBeGreaterThan(-1);
+    expect(prepare).toBeLessThan(verifyBridge);
+    expect(verifyBridge).toBeGreaterThan(-1);
+    expect(runBridge).toBeGreaterThan(verifyBridge);
+    expect(ordinaryDeploy).toBeGreaterThan(runBridge);
+    expect(section).toContain("refuse without installing the target deploy tree or another release asset");
+    expect(section).not.toContain("then exits before changing units");
   });
 });

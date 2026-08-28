@@ -95,6 +95,8 @@ export const INTENTIONAL_LEDGER_ONLY_RUNTIME = new Set([
 // Source modules intentionally absent from all three service binaries. Type-only contracts erase at runtime;
 // the others serve local tools or the browser client. Exactness prevents stale exemptions.
 export const INTENTIONAL_NON_SERVICE_MODULES = new Set([
+  "contracts/public-api.ts",
+  "cost/catalog-projection.ts",
   "providers/types.ts",
   "rails/types.ts",
   "ledger/financials.ts",

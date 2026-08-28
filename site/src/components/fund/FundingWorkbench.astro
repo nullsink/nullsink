@@ -1,0 +1,285 @@
+---
+import FundingProgress from "./FundingProgress.astro";
+---
+
+<section id="fund-terminal" class="terminal" aria-label="Fund a key">
+  <noscript>
+    <div class="fund-notice">
+      Funding requires JavaScript to generate and hash a key, request a live quote, and automatically check payment status. No order was created.
+    </div>
+  </noscript>
+
+  <div class="fund-init" data-fund-init role="status" aria-live="polite">
+    <strong>Loading funding…</strong>
+    <span>If this remains, funding could not initialize. Reload the page; no order was created.</span>
+  </div>
+
+  <div data-fund-app data-target="new" hidden>
+    <section class="fund-stage" data-stage="setup" aria-labelledby="terminal-setup-title">
+      <h2 id="terminal-setup-title" class="sr-only">Configure funding</h2>
+      <FundingProgress current="setup" variant="new" />
+      <FundingProgress current="setup" variant="existing" />
+
+      <div class="setup-layout">
+        <section class="funding-rules" aria-labelledby="terminal-funding-rules-title">
+          <h3 id="terminal-funding-rules-title">Before you fund</h3>
+          <ul class="rules" role="list">
+            <li class="rule"><strong>No refunds</strong><p>Crypto payments are final.</p></li>
+            <li class="rule"><strong>API credit only</strong><p>No cash-out or transfer.</p></li>
+            <li class="rule"><strong>Single-use address</strong><p>Send the exact quoted amount in one transaction.</p></li>
+            <li class="rule"><strong>No key recovery</strong><p>Lose the key, lose the credit.</p></li>
+            <li class="rule"><strong>Network timing varies</strong><p>Confirmation time depends on the selected coin and network.</p></li>
+          </ul>
+          <p class="funding-rules__note">Summary only. <a href="/terms/" target="_blank" rel="noopener noreferrer">Full terms ↗</a></p>
+        </section>
+
+        <form data-setup-form novalidate>
+          <div class="fund-field existing-key">
+            <label for="terminal-existing-key">Existing key <small>optional</small></label>
+            <div class="existing-key__control">
+              <input
+                id="terminal-existing-key"
+                data-key-input
+                type="password"
+                placeholder="0sink_…"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="terminal-key-hint"
+                data-1p-ignore
+                data-lpignore="true"
+                data-form-type="other"
+              />
+              <button
+                data-existing-key-toggle
+                type="button"
+                aria-controls="terminal-existing-key"
+                aria-pressed="false"
+                disabled
+              >Show key</button>
+            </div>
+            <div class="existing-key__meta">
+              <p id="terminal-key-hint" class="fund-field__hint" data-key-hint aria-live="polite">Leave blank to create a new key.</p>
+              <button class="fund-button" data-recover-button type="button" disabled>Check balance or payment</button>
+            </div>
+          </div>
+
+          <div class="fund-config">
+            <div class="fund-field fund-field--amount">
+              <label for="terminal-amount">Credit amount (USD)</label>
+              <div class="amount-entry">
+                <div class="amount-control">
+                  <span aria-hidden="true">$</span>
+                  <input
+                    id="terminal-amount"
+                    data-amount-input
+                    type="number"
+                    inputmode="decimal"
+                    step="0.01"
+                    aria-describedby="terminal-amount-hint"
+                    disabled
+                  />
+                </div>
+                <div class="amount-presets" data-amount-presets hidden>
+                  <span id="terminal-amount-presets-label" class="sr-only">Preset credit amounts</span>
+                  <div class="amount-presets__list" data-amount-preset-list role="group" aria-labelledby="terminal-amount-presets-label"></div>
+                </div>
+              </div>
+              <output
+                id="terminal-amount-hint"
+                class="fund-price-preview"
+                data-amount-hint
+                for="terminal-amount"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                <span class="fund-price-preview__fee" data-price-fee-group>
+                  <span>Service fee</span>
+                  <strong data-price-fee>Loading…</strong>
+                </span>
+                <span class="fund-price-preview__total" data-price-total-group>
+                  <span>Estimated payment</span>
+                  <strong data-price-total>—</strong>
+                </span>
+                <span class="fund-price-preview__message" data-price-message hidden></span>
+              </output>
+            </div>
+            <fieldset
+              class="fund-field"
+              data-rail-field
+              aria-describedby="terminal-rail-instructions terminal-rail-hint"
+              disabled
+            >
+              <legend>Coin <small id="terminal-rail-instructions">Arrow keys switch</small></legend>
+              <div class="fund-rail-options" data-rail-options aria-busy="true">
+                <span class="fund-rail-option fund-rail-option--loading" aria-hidden="true"></span>
+                <span class="fund-rail-option fund-rail-option--loading" aria-hidden="true"></span>
+              </div>
+              <p id="terminal-rail-hint" class="fund-field__hint" data-rail-hint role="status">Loading payment methods and limits…</p>
+            </fieldset>
+          </div>
+
+          <label class="fund-consent">
+            <input data-terms-input type="checkbox" />
+            <span>I understand these funding rules and accept the <a href="/terms/">full terms</a>.</span>
+          </label>
+          <div class="fund-actions">
+            <button class="fund-button fund-button--primary" data-fund-button type="submit" disabled>Create key</button>
+          </div>
+          <p class="fund-form-error" data-setup-error role="alert"></p>
+        </form>
+      </div>
+    </section>
+
+    <section class="fund-stage" data-stage="save" aria-labelledby="terminal-save-title" hidden>
+      <FundingProgress current="save" variant="new" />
+      <header class="stage-head">
+        <h2 id="terminal-save-title" tabindex="-1">Save key</h2>
+      </header>
+
+      <div class="key-module">
+        <div class="key-module__identity">
+          <span>API key</span>
+          <code id="terminal-generated-key" class="key-value" data-generated-key aria-label="Your key, hidden" tabindex="-1"></code>
+        </div>
+        <div class="key-actions">
+          <button class="fund-button" data-toggle-key type="button" aria-controls="terminal-generated-key" aria-pressed="false">Show key</button>
+          <button class="fund-button" data-copy-key data-copy-announcement="Key copied." type="button">Copy key</button>
+        </div>
+      </div>
+      <p class="key-warning"><strong>nullsink does not save this key.</strong> There is no reset or recovery.</p>
+      <label class="fund-consent fund-consent--gate">
+        <input data-saved-input type="checkbox" />
+        <span>I saved this exact key somewhere private.</span>
+      </label>
+      <div class="fund-actions">
+        <button class="fund-button fund-button--primary" data-continue-button type="button">Request payment address</button>
+        <button class="fund-button" data-clear-from-save type="button">Cancel and clear key</button>
+      </div>
+      <p class="fund-form-error" data-save-error role="alert"></p>
+    </section>
+
+    <section class="fund-stage" data-stage="pay" aria-labelledby="terminal-pay-title" hidden>
+      <FundingProgress current="pay" variant="new" />
+      <FundingProgress current="pay" variant="existing" />
+      <header class="stage-head">
+        <h2 id="terminal-pay-title" data-pay-title tabindex="-1">Pay exact quote</h2>
+        <p data-pay-intro>This address is single-use.</p>
+      </header>
+
+      <div
+        class="fund-notice"
+        data-expired-notice
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        tabindex="-1"
+        hidden
+      >
+        This quote expired. Do not pay this address. If you already sent payment, do not resend; status checks continue below.
+      </div>
+
+      <div data-payable>
+        <div class="payment-instructions">
+          <div class="payment-instructions__details">
+            <div class="quote">
+              <div class="quote-row">
+                <div class="quote-cell">
+                  <span>Send exactly</span>
+                  <strong data-quote-amount><span data-quote-amount-value tabindex="-1">—</span> <span data-quote-unit></span></strong>
+                </div>
+                <button class="fund-copy" data-copy-amount data-copy-announcement="Payment amount copied." type="button">Copy amount</button>
+              </div>
+              <div class="quote-row">
+                <div class="quote-cell quote-cell--address"><span>Pay to</span><code data-quote-address tabindex="-1">—</code></div>
+                <button class="fund-copy" data-copy-address data-copy-announcement="Payment address copied." type="button">Copy address</button>
+              </div>
+              <div class="quote-facts">
+                <div class="quote-fact"><span>Expires</span><strong data-quote-expiry>—</strong></div>
+                <div class="quote-fact"><span>Confirmations required</span><strong data-quote-confirmations>—</strong></div>
+              </div>
+            </div>
+            <div class="pay-actions">
+              <a class="fund-button fund-button--primary fund-wallet" data-wallet-link href="#">Open wallet</a>
+            </div>
+          </div>
+          <figure id="terminal-payment-qr" class="payment-qr" data-payment-qr-panel hidden>
+            <div class="payment-qr__code" data-payment-qr-code></div>
+          </figure>
+        </div>
+        <p class="payment-rule">One transaction · exact amount · do not reuse this address</p>
+      </div>
+
+      <div
+        class="fund-detected"
+        data-detected-summary
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        tabindex="-1"
+        hidden
+      >
+        <span class="fund-detected__kicker">Payment detected / do not resend</span>
+        <strong data-detected-relation>Payment instructions removed</strong>
+        <div class="fund-detected__grid">
+          <div><span>Received</span><strong data-detected-amount>—</strong></div>
+          <div><span>Expected</span><strong data-detected-expected>—</strong></div>
+          <div><span>Confirmations</span><strong data-detected-confirmations>—</strong></div>
+        </div>
+      </div>
+
+      <div class="fund-status" aria-labelledby="terminal-status-title">
+        <span id="terminal-status-title">Payment status</span>
+        <strong data-payment-status aria-live="polite">Watching this order…</strong>
+        <p data-payment-detail>Status checks send the derived key hash and quote address; the raw key stays in this tab.</p>
+        <div class="fund-actions">
+          <button class="fund-button" data-check-button type="button">Check now</button>
+          <button class="fund-button" data-new-quote-button type="button" hidden>I did not pay — request a new quote</button>
+        </div>
+      </div>
+      <p class="fund-form-error" data-pay-error role="alert"></p>
+    </section>
+
+    <section class="fund-stage" data-stage="recover" aria-labelledby="terminal-recover-title" hidden>
+      <p class="recovery-kicker"><span>Existing key</span><strong>Read only</strong></p>
+      <header class="stage-head"><h2 id="terminal-recover-title" tabindex="-1">Balance and open payment</h2></header>
+      <p class="recovery-context" data-recovery-context>Status and balance can be recovered from the key. The previous payment address and amount cannot be restored here.</p>
+      <div class="result result--balance recovery-balance" role="status" aria-live="polite" aria-atomic="true">
+        <span>Current balance</span><strong data-recovery-balance>Checking…</strong>
+      </div>
+      <div class="fund-status" role="status" aria-live="polite" aria-atomic="true">
+        <span>Open payment</span><strong data-recovery-status>Checking payment status…</strong><p class="recovery-detail" data-recovery-detail></p>
+      </div>
+      <div class="recovery-expiry" data-recovery-expiry-row hidden>
+        <span>Known quote expiry</span><strong data-recovery-expiry>—</strong>
+      </div>
+      <div class="fund-actions">
+        <button class="fund-button fund-button--primary" data-recovery-check type="button">Refresh</button>
+        <button class="fund-button" data-recovery-new-quote type="button" hidden>I did not pay — return to funding</button>
+        <button class="fund-button" data-return-from-recovery type="button">Return</button>
+      </div>
+      <p class="fund-form-error" data-recovery-error role="alert"></p>
+    </section>
+
+    <section class="fund-stage" data-stage="complete" aria-labelledby="terminal-complete-title" hidden>
+      <FundingProgress current="complete" variant="new" />
+      <FundingProgress current="complete" variant="existing" />
+      <header class="stage-head">
+        <h2 id="terminal-complete-title" data-final-title tabindex="-1">Payment confirmed</h2>
+        <p data-final-intro>The required network confirmations were observed.</p>
+      </header>
+      <div class="result-grid">
+        <div class="result" data-final-order-row><span>Requested credit</span><strong data-final-order>—</strong></div>
+        <div class="result result--balance"><span>Current balance</span><strong data-final-balance>—</strong></div>
+      </div>
+      <p class="completion-note" data-final-note>The balance can change while this key is in use, so it is shown separately from the requested credit.</p>
+      <p class="result-rule">Current balance is not a receipt for this individual top-up.</p>
+      <div class="fund-actions">
+        <a class="fund-button fund-button--primary" href="/api/">Use the API</a>
+        <button class="fund-button" data-clear-complete type="button">Return</button>
+      </div>
+    </section>
+
+    <p class="sr-only" data-copy-status role="status" aria-live="polite" aria-atomic="true"></p>
+  </div>
+</section>

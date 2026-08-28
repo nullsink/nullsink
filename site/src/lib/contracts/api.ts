@@ -1,0 +1,200 @@
+import {
+  INFERENCE_ENDPOINTS,
+  INFERENCE_READ_ENDPOINTS,
+  MAX_INFERENCE_BODY_BYTES,
+  type InferenceEndpointId,
+} from "../../../../core/src/contracts/public-api";
+import { apiErrorBody } from "../../../../core/src/http/errors";
+import { modelProviders } from "../models/catalog";
+
+type ProviderId = "anthropic" | "openai" | "tinfoil";
+
+const exampleModels: Record<ProviderId, string> = {
+  anthropic: "claude-opus-4-8",
+  openai: "gpt-5.6",
+  tinfoil: "glm-5-2",
+};
+
+for (const [providerId, modelId] of Object.entries(exampleModels)) {
+  const provider = modelProviders.find((candidate) => candidate.id === providerId);
+  if (!provider?.models.some((model) => model.id === modelId)) {
+    throw new Error(`api docs: example ${modelId} is not in the canonical ${providerId} model snapshot`);
+  }
+}
+
+const endpointCopy: Record<InferenceEndpointId, { label: string; summary: string; sdkBasePath: string }> = {
+  anthropicMessages: {
+    label: "Anthropic Messages",
+    summary: "Claude through the native Messages request and response shape.",
+    sdkBasePath: "/",
+  },
+  openAIChat: {
+    label: "OpenAI Chat Completions",
+    summary: "OpenAI and Tinfoil models through the Chat Completions shape.",
+    sdkBasePath: "/v1",
+  },
+  openAIResponses: {
+    label: "OpenAI Responses",
+    summary: "OpenAI models through the Responses request and response shape.",
+    sdkBasePath: "/v1",
+  },
+};
+
+const providerLabels: Record<ProviderId, string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  tinfoil: "Tinfoil",
+};
+
+function preferredHeader(preference: "api-key" | "bearer"): string {
+  return preference === "api-key" ? "x-api-key: 0sink_YOUR_KEY" : "Authorization: Bearer 0sink_YOUR_KEY";
+}
+
+function prettyError(provider: "anthropic" | "openai", status: number, code: string): string {
+  return JSON.stringify(JSON.parse(apiErrorBody(provider, status, code)), null, 2);
+}
+
+function curlFor(id: InferenceEndpointId, origin: string): string {
+  const endpoint = INFERENCE_ENDPOINTS[id];
+  const headers = [`-H '${preferredHeader(endpoint.authPreference)}'`, `-H 'content-type: application/json'`];
+  if (id === "anthropicMessages") headers.push(`-H 'anthropic-version: 2023-06-01'`);
+
+  const body = id === "anthropicMessages"
+    ? { model: exampleModels.anthropic, max_tokens: 1024, messages: [{ role: "user", content: "hello" }] }
+    : id === "openAIChat"
+      ? { model: exampleModels.openai, max_completion_tokens: 1024, messages: [{ role: "user", content: "hello" }] }
+      : { model: exampleModels.openai, max_output_tokens: 1024, input: "hello" };
+
+  return [
+    `curl ${origin}${endpoint.path} \\`,
+    ...headers.map((header) => `  ${header} \\`),
+    `  -d '${JSON.stringify(body, null, 2)}'`,
+  ].join("\n");
+}
+
+function formatBytes(bytes: number): string {
+  return `${bytes / 1024 / 1024} MiB`;
+}
+
+export function createApiReference(origin: string) {
+  const normalizedOrigin = origin.replace(/\/$/, "");
+  const endpoints = (Object.keys(INFERENCE_ENDPOINTS) as InferenceEndpointId[]).map((id) => {
+    const endpoint = INFERENCE_ENDPOINTS[id];
+    return {
+      id,
+      ...endpoint,
+      ...endpointCopy[id],
+      sdkBaseUrl: `${normalizedOrigin}${endpointCopy[id].sdkBasePath === "/" ? "" : endpointCopy[id].sdkBasePath}`,
+      providersLabel: endpoint.providers.map((provider) => providerLabels[provider as ProviderId]).join(" + "),
+      preferredHeader: preferredHeader(endpoint.authPreference),
+      alternateHeader: endpoint.authPreference === "api-key"
+        ? "Authorization: Bearer 0sink_YOUR_KEY"
+        : "x-api-key: 0sink_YOUR_KEY",
+      curl: curlFor(id, normalizedOrigin),
+    };
+  });
+
+  return {
+    origin: normalizedOrigin,
+    endpoints,
+    reads: INFERENCE_READ_ENDPOINTS,
+    maxBodyLabel: formatBytes(MAX_INFERENCE_BODY_BYTES),
+    examples: exampleModels,
+    compatibility: [
+      { provider: "Anthropic", modelOwner: "anthropic", messages: "Yes", chat: "No", responses: "No" },
+      { provider: "OpenAI", modelOwner: "openai", messages: "No", chat: "Yes", responses: "Yes" },
+      { provider: "Tinfoil", modelOwner: "tinfoil", messages: "No", chat: "Yes", responses: "No" },
+    ],
+    runtimeBehavior: [
+      { label: "Upstream credentials", detail: "Your bearer key is consumed by nullsink and never forwarded. The proxy injects its provider credential." },
+      { label: "OpenAI retention flag", detail: "Chat Completions and Responses are forwarded with store: false." },
+      { label: "Streaming usage", detail: "Chat-compatible streams are forced to include usage so billing can settle from the terminal event." },
+      { label: "Provider identity headers", detail: "OpenAI organization/project headers and Anthropic organization identifiers are stripped." },
+      { label: "Anthropic betas", detail: "Context-management beta markers may pass; other beta markers are stripped, including premium features." },
+    ],
+    restrictions: [
+      { scope: "Anthropic Messages", detail: "inference_geo and fee-bearing web-search or code-execution server tools are rejected." },
+      { scope: "OpenAI Chat", detail: "Premium service tiers, web search, multiple choices, and audio input/output are rejected." },
+      { scope: "OpenAI Responses", detail: "Premium service tiers, built-in hosted tools, and audio input are rejected. Function tools remain usable." },
+      { scope: "Tinfoil Chat", detail: "n and best_of must be absent or exactly 1. web_search_options and code_execution_options are rejected as unsupported_option; function tools remain usable." },
+    ],
+    billing: {
+      outputCapPolicy: "Send a positive output cap explicitly so nullsink can reserve a safe maximum. The runtime is strict by default; an operator may configure a fallback that the proxy injects when the field is omitted.",
+      states: [
+        ["01", "Gate", "Validate the key, route, model, request shape, and output cap. A free provider token-count preflight may then size the hold."],
+        ["02", "Reserve", "Atomically debit the worst-case hold before generation starts."],
+        ["03", "Forward", "Inject the provider credential and meter the accepted generation."],
+        ["04", "Settle", "Charge evidenced usage and return the unused part of the hold."],
+      ],
+      outcomes: [
+        ["Rejected before generation", "No generation; a token-count sizing call may have run", "No charge"],
+        ["Non-2xx or transport failure before 2xx", "No accepted usage evidence", "Full refund"],
+        ["Buffered body breaks after 2xx", "Accepted input count or conservative input estimate", "Input-only charge; remainder refunded"],
+        ["Provider stream fails", "Reported or visible work when present", "Evidenced partial charge, otherwise full refund"],
+        ["Caller leaves before response headers", "The accepted request continues to terminal usage", "Normal terminal charge; remainder refunded"],
+        ["Caller cancels an active stream or reaches its deadline", "Reported or visible work; input floor if neither is available", "Partial or input-only charge; remainder refunded"],
+        ["Shutdown drains an active stream", "Reported or visible work when present", "Evidenced partial charge, otherwise full refund"],
+        ["Clean 2xx has no parseable usage", "No billable usage evidence", "Full refund; metering anomaly recorded"],
+        ["Clean completion", "Final provider usage", "Exact charge; remainder refunded"],
+        ["Crash leaves a hold open", "No completed settlement", "Hold recovered and refunded on boot"],
+      ],
+    },
+    errors: {
+      anthropicShape: prettyError("anthropic", 400, "max_tokens_required"),
+      openAIShape: prettyError("openai", 400, "max_tokens_required"),
+      ownShape: JSON.stringify({ error: "invalid_token" }, null, 2),
+      codes: [
+        { code: "unsupported_endpoint", status: "404", envelope: "own", meaning: "A wrong method reached a routed API path, or the proxy received an unrecognized path directly.", retry: "Change route", creditEffect: "No spend" },
+        { code: "missing_api_key", status: "401", envelope: "native", meaning: "No usable authentication header was sent.", retry: "No", creditEffect: "No spend" },
+        { code: "invalid_token", status: "401", envelope: "native", meaning: "The presented bearer key is unknown.", retry: "No", creditEffect: "No spend" },
+        { code: "insufficient_balance", status: "402", envelope: "native", meaning: "The key cannot cover a new request hold.", retry: "Fund first", creditEffect: "No spend" },
+        { code: "invalid_json", status: "400", envelope: "native", meaning: "The request body is not valid JSON.", retry: "Change request", creditEffect: "No spend" },
+        { code: "unsupported_model", status: "400", envelope: "native", meaning: "The model is not available on this endpoint/provider.", retry: "Change request", creditEffect: "No spend" },
+        { code: "ambiguous_model", status: "400", envelope: "native", meaning: "More than one provider owns the bare ID; use provider/model.", retry: "Change request", creditEffect: "No spend" },
+        { code: "max_tokens_required", status: "400", envelope: "native", meaning: "No positive endpoint-specific output cap was sent and this service has no configured default.", retry: "Change request", creditEffect: "No spend" },
+        { code: "unsupported_option", status: "400", envelope: "native", meaning: "The request uses pricing the published token rate cards cannot meter.", retry: "Change request", creditEffect: "No spend" },
+        { code: "unsupported_tool", status: "400", envelope: "native", meaning: "A fee-bearing server-side tool is not supported on this wire.", retry: "Change request", creditEffect: "No spend" },
+        { code: "payload_too_large", status: "413", envelope: "native", meaning: `The request exceeds ${formatBytes(MAX_INFERENCE_BODY_BYTES)}.`, retry: "Reduce request", creditEffect: "No spend" },
+        { code: "rate_limited", status: "429", envelope: "own", meaning: "A nullsink public-read throttle is busy.", retry: "Yes, back off", creditEffect: "No hold" },
+        { code: "upstream_unreachable", status: "502", envelope: "native", meaning: "The upstream connection failed, or a buffered 2xx response body broke.", retry: "Yes", creditEffect: "Full refund before 2xx; input-only charge after 2xx" },
+        { code: "service_unavailable", status: "503", envelope: "native", meaning: "Operator credentials or billing were masked, or the public edge could not reach the proxy.", retry: "Use header", creditEffect: "Full refund if a hold exists" },
+        { code: "upstream_timeout", status: "504", envelope: "native", meaning: "The upstream call or buffered 2xx response body exceeded its time limit.", retry: "Yes", creditEffect: "Full refund before 2xx; input-only charge after 2xx" },
+      ],
+      relayedStatuses: [
+        { status: "429", meaning: "Provider throttle", body: "Provider status, body, and code preserved", retry: "x-should-retry: true", creditEffect: "Full refund" },
+        { status: "529 / non-private 5xx", meaning: "Provider overload or server response", body: "Provider status, body, and code preserved", retry: "x-should-retry: true", creditEffect: "Full refund" },
+        { status: "Other non-private non-2xx", meaning: "Provider rejected the request", body: "Provider status, body, and code preserved", retry: "x-should-retry: false", creditEffect: "Full refund" },
+      ],
+    },
+    recipes: {
+      anthropicTypeScript: `import Anthropic from "@anthropic-ai/sdk";
+
+const client = new Anthropic({
+  apiKey: process.env.NULLSINK_API_KEY,
+  baseURL: "${origin}",
+});
+
+const message = await client.messages.create({
+  model: "${exampleModels.anthropic}",
+  max_tokens: 1024,
+  messages: [{ role: "user", content: "hello" }],
+});`,
+      openAITypeScript: `import OpenAI from "openai";
+
+const client = new OpenAI({
+  apiKey: process.env.NULLSINK_API_KEY,
+  baseURL: "${origin}/v1",
+});
+
+const response = await client.responses.create({
+  model: "${exampleModels.openai}",
+  max_output_tokens: 1024,
+  input: "hello",
+});`,
+      claudeCode: `export ANTHROPIC_BASE_URL=${origin}
+export ANTHROPIC_AUTH_TOKEN=0sink_YOUR_KEY
+export ANTHROPIC_MODEL=${exampleModels.anthropic}
+claude`,
+    },
+  };
+}

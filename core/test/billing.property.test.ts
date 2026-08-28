@@ -1484,17 +1484,33 @@ test("multi-rail: /buy with a rail not in the registry → 400 unknown_rail, not
   expect(orders.openCount()).toBe(0);
 });
 
-test("GET /rails lists the active rails + the default (for the client coin picker)", async () => {
+test("GET /rails lists active rails, the default, and live purchase terms without caching", async () => {
   const rails = new Map<string, RailView>([["monero", RAIL_XMR], ["bitcoin", RAIL_BTC]]);
-  const { handler } = makeHandler(ok("x", {}), { rails, defaultRail: "monero" });
+  const { handler } = makeHandler(ok("x", {}), { rails, defaultRail: "monero", margin: 1.125 });
   const res = await handler(new Request("https://proxy.local/rails", { method: "GET" }));
   expect(res.status).toBe(200);
-  const body = (await res.json()) as { default: string; rails: { name: string; unit: string; confirmations: number }[] };
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  const body = (await res.json()) as {
+    default: string;
+    purchase: { min_usd: number; max_usd: number; markup_multiplier: number };
+    rails: { name: string; unit: string; confirmations: number }[];
+  };
   expect(body.default).toBe("monero");
+  expect(body.purchase).toEqual({ min_usd: 5, max_usd: 2000, markup_multiplier: 1.125 });
   expect(body.rails).toEqual([
     { name: "monero", unit: "XMR", confirmations: 10 },
     { name: "bitcoin", unit: "BTC", confirmations: 3 },
   ]);
+});
+
+test("GET /rails keeps a throttled capability response out of caches", async () => {
+  const readRateLimit = makeTokenBucket({ capacity: 1, refillPerSec: 0, now: () => 0 });
+  const { handler } = makeHandler(ok("x", {}), { readRateLimit });
+  expect((await handler(new Request("https://proxy.local/rails"))).status).toBe(200);
+  const throttled = await handler(new Request("https://proxy.local/rails"));
+  expect(throttled.status).toBe(429);
+  expect(throttled.headers.get("retry-after")).toBe("1");
+  expect(throttled.headers.get("cache-control")).toBe("no-store");
 });
 
 // --- Mutation-surfaced gate edges ---

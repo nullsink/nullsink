@@ -230,6 +230,28 @@ test("balance responses are never stored by an intermediary", () => {
   // handler chain, so its Caddy-generated proxy outage also sets no-store explicitly.
   expect(caddy).toMatch(/handle \/balance \{[\s\S]*?header >Cache-Control "no-store"[\s\S]*?reverse_proxy 127\.0\.0\.1:8080/);
   expect(caddy).toMatch(/handle @balance_outage \{\n\t\t\theader Cache-Control "no-store"/);
+  expect(caddy).toMatch(/handle @proxy_outage \{\n\t\t\theader Cache-Control "no-store"/);
+});
+
+test("static documents revalidate while both fingerprinted asset namespaces are immutable", () => {
+  const staticStart = caddy.indexOf("\t# --- Everything else");
+  const errorsStart = caddy.indexOf("\t# --- Edge error contract", staticStart);
+  const staticRoute = caddy.slice(staticStart, errorsStart);
+  const errorRoute = caddy.slice(errorsStart);
+  const revalidated = 'Cache-Control "no-cache, max-age=0, must-revalidate"';
+  const immutable = 'Cache-Control "public, max-age=31536000, immutable"';
+
+  expect(staticStart).toBeGreaterThan(-1);
+  expect(errorsStart).toBeGreaterThan(staticStart);
+  expect(staticRoute).toContain("@immutable_assets path /assets/* /_assets/*");
+  expect(staticRoute).toContain(`header @immutable_assets ${immutable}`);
+  expect(staticRoute).toContain("@revalidated_static not path /assets/* /_assets/*");
+  expect(staticRoute).toContain(`header @revalidated_static ${revalidated}`);
+  expect(errorRoute).toMatch(new RegExp(`handle @404 \\{[\\s\\S]*?header ${revalidated.replaceAll(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}`));
+
+  // The fallback handle begins only after every public API route, so these policies cannot rewrite API caching.
+  expect(caddy.slice(0, staticStart)).not.toContain(immutable);
+  expect(caddy.slice(0, staticStart)).not.toContain(revalidated);
 });
 
 test("backup and restore preserve the scrubbed-outbox money invariant", () => {
@@ -268,6 +290,7 @@ test("redeploy requires the finalized three-service release floor before any mut
   const tree = deployScript.indexOf('install_deploy_tree "$REF" "$APP_DIR"');
   const marker = deployScript.indexOf("if [ ! -f /etc/nullsink-service-isolation.prepared ]");
   const finalizedLedger = deployScript.indexOf("if [ ! -f /etc/nullsink-ledger-extraction.finalized ]");
+  const transaction = deployScript.indexOf("begin_deploy_transaction               #");
   const apply = deployScript.indexOf("apply_repo_config                      #");
   const restart = deployScript.indexOf("restart_app", apply);
   const timers = deployScript.indexOf("enable_timers", restart);
@@ -281,11 +304,13 @@ test("redeploy requires the finalized three-service release floor before any mut
   expect(apply).toBeGreaterThan(tree);
   expect(restart).toBeGreaterThan(apply);
   expect(timers).toBeGreaterThan(restart);
+  expect(transaction).toBeGreaterThan(finalizedLedger);
+  expect(transaction).toBeLessThan(binary);
   expect(deployScript.slice(marker, suspend)).toContain(
     "no release artifact, unit, or service was changed",
   );
   expect(deployScript.slice(marker, suspend)).not.toContain("prepare_service_isolation");
-  expect(deployScript.indexOf("trap restore_deploy_on_exit EXIT")).toBeLessThan(binary);
+  expect(deployScript).toContain("trap deploy_exit_trap EXIT");
   expect(deployScript).not.toContain("migrate-ledger-service");
   expect(deployScript).not.toContain("CUTOVER_MIGRATION");
   expect(deployScript).not.toContain("rollback_initial_cutover");
@@ -298,9 +323,9 @@ test("redeploy requires the finalized three-service release floor before any mut
   expect(setup).toContain("v1.14.0 is the permanent migration bridge");
   expect(setup).toContain("prepare_ledger_topology");
   expect(setup).not.toContain("migrate-ledger-service");
-  expect(readFileSync(deploy("README.md"), "utf8")).toContain(
-    "not** the old `/opt/nullsink/deploy/deploy.sh`",
-  );
+  const deployReadme = readFileSync(deploy("README.md"), "utf8");
+  expect(deployReadme).toContain("**do not run the old");
+  expect(deployReadme).toContain("installed `/opt/nullsink/deploy/deploy.sh`**");
 });
 
 test("Caddy changes are staged and validated before the live file is replaced", () => {
@@ -376,8 +401,9 @@ test("deploy drains root one-shots around the live tree and restores only prior 
     suspend.indexOf("systemctl stop status-check.service backup.service"),
   );
   expect(restore).toContain('systemctl start "${CONTROL_TIMERS_WERE_ACTIVE[@]}"');
-  expect(deployScript).toContain("trap restore_deploy_on_exit EXIT");
-  expect(deployScript).toContain("trap - EXIT");
+  expect(deployScript).toContain("trap deploy_exit_trap EXIT");
+  expect(deployScript).toContain("trap - EXIT INT TERM HUP");
+  expect(deployScript).toContain("rollback_deploy_transaction");
 });
 
 test("backup publication and routine reporting follow the Step 2 egress contract", () => {

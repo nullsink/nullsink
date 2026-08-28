@@ -17,7 +17,13 @@ const BASE = `http://127.0.0.1:${EDGE_PORT}`;
 const work = mkdtempSync(join(tmpdir(), "nullsink-caddy-edge-"));
 const webRoot = join(work, "web");
 mkdirSync(webRoot);
+mkdirSync(join(webRoot, "fund"));
+mkdirSync(join(webRoot, "assets"));
+mkdirSync(join(webRoot, "_assets"));
 writeFileSync(join(webRoot, "index.html"), "edge test ready\n");
+writeFileSync(join(webRoot, "fund/index.html"), "fund edge test ready\n");
+writeFileSync(join(webRoot, "assets/legacy.A1b2C3d4.js"), "legacy asset\n");
+writeFileSync(join(webRoot, "_assets/fund.A1b2C3d4.js"), "canonical asset\n");
 writeFileSync(join(webRoot, "404.html"), "not found\n");
 
 type Observed = { response: Response; body: string };
@@ -29,6 +35,10 @@ function fail(label: string, detail: string): never {
 function expectResponse(got: Observed, status: number, body: string, label: string): void {
   if (got.response.status !== status) fail(label, `expected HTTP ${status}, got ${got.response.status}: ${got.body}`);
   if (got.body !== body) fail(label, `expected body ${body}, got ${got.body}`);
+}
+
+function expectStatus(got: Observed, status: number, label: string): void {
+  if (got.response.status !== status) fail(label, `expected HTTP ${status}, got ${got.response.status}: ${got.body}`);
 }
 
 function expectHeader(got: Observed, name: string, value: string, label: string): void {
@@ -91,6 +101,7 @@ function startStub(world: "proxy" | "payments") {
             : JSON.stringify({ error: `upstream_${status}` });
           const headers = new Headers({ "content-type": "application/json" });
           if (path === "/balance") headers.set("cache-control", "public, max-age=3600");
+          if (path === "/rails") headers.set("cache-control", "no-store");
           if (status === 429) headers.set("retry-after", "7");
           return new Response(body, { status, headers });
         },
@@ -151,9 +162,63 @@ async function waitForEdge(edge: ReturnType<typeof startEdge>): Promise<void> {
 
 async function exerciseHealthyEdge(): Promise<void> {
   const smallBody = "{}";
+  const revalidated = "no-cache, max-age=0, must-revalidate";
+  const immutable = "public, max-age=31536000, immutable";
 
-  let got = await request("/definitely-missing");
+  let got = await request("/fund/");
+  expectResponse(got, 200, "fund edge test ready\n", "static funding route");
+  expectHeader(got, "cache-control", revalidated, "static funding route");
+  expectHeader(
+    got,
+    "content-security-policy",
+    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+    "static funding route",
+  );
+  expectHeader(got, "strict-transport-security", "max-age=31536000; includeSubDomains", "static funding route");
+  expectHeader(got, "x-content-type-options", "nosniff", "static funding route");
+  expectHeader(got, "referrer-policy", "no-referrer", "static funding route");
+  expectHeader(got, "x-frame-options", "DENY", "static funding route");
+  expectHeader(
+    got,
+    "permissions-policy",
+    "geolocation=(), camera=(), microphone=(), payment=(), usb=()",
+    "static funding route",
+  );
+  expectHeaderAbsent(got, "server", "static funding route");
+
+  got = await request("/");
+  expectResponse(got, 200, "edge test ready\n", "static home route");
+  expectHeader(got, "cache-control", revalidated, "static home route");
+
+  got = await request("/fund", { redirect: "manual" });
+  expectStatus(got, 308, "static canonical-path redirect");
+  expectHeader(got, "cache-control", revalidated, "static canonical-path redirect");
+
+  got = await request("/assets/legacy.A1b2C3d4.js");
+  expectResponse(got, 200, "legacy asset\n", "legacy fingerprinted asset");
+  expectHeader(got, "cache-control", immutable, "legacy fingerprinted asset");
+
+  got = await request("/_assets/fund.A1b2C3d4.js");
+  expectResponse(got, 200, "canonical asset\n", "canonical fingerprinted asset");
+  expectHeader(got, "cache-control", immutable, "canonical fingerprinted asset");
+
+  got = await request("/definitely-missing");
   expectResponse(got, 404, "not found\n", "static 404 page");
+  expectHeader(got, "cache-control", revalidated, "static 404 page");
+
+  // Static cache rules live in the fallback handle and must never leak onto an ordinary API response.
+  got = await request("/v1/models");
+  expectResponse(got, 200, '{"ok":"proxy"}', "model catalog API");
+  expectHeaderAbsent(got, "cache-control", "model catalog API");
+
+  got = await request("/rails");
+  expectResponse(got, 200, '{"ok":"payments"}', "rails API");
+  expectHeader(got, "cache-control", "no-store", "rails API");
+
+  got = await request("/rails", { headers: { "x-stub-status": "429" } });
+  expectResponse(got, 429, '{"error":"upstream_429"}', "rails API throttling");
+  expectHeader(got, "retry-after", "7", "rails API throttling");
+  expectHeader(got, "cache-control", "no-store", "rails API throttling");
 
   // reverse_proxy treats an upstream HTTP response as a successful exchange regardless of status. Pin that
   // boundary so status-aware handle_errors matchers cannot accidentally mask application responses.
@@ -273,6 +338,7 @@ async function exerciseRefusedUpstreams(): Promise<void> {
   got = await request("/v1/models");
   expectResponse(got, 503, '{"error":"proxy_error"}', "/v1/models edge outage");
   expectJson(got, "/v1/models edge outage");
+  expectHeader(got, "cache-control", "no-store", "/v1/models edge outage");
 
   got = await request("/balance");
   expectResponse(got, 503, '{"error":"proxy_error"}', "/balance edge outage");

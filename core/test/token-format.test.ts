@@ -1,5 +1,5 @@
 // token-format.ts — the shared token format + non-crypto typo checksum. These KNOWN VECTORS are the contract
-// that the core minter (cli/mint.ts) and the in-browser client minter (client/src/lib/token.ts) both honor
+// that the core minter (cli/mint.ts) and the in-browser site minter (site/src/lib/fund/token.ts) both honor
 // by importing this exact module. A vector change here is a token wire-format change.
 import { test, expect } from "bun:test";
 import { tokenChecksum, isValidTokenFormat } from "../src/token-format";

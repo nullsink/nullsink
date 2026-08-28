@@ -1,0 +1,174 @@
+@media (max-width: 840px) {
+  .setup-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .funding-rules {
+    padding: var(--space-md) 0 0;
+    border-top: 4px solid var(--signal);
+    border-left: 0;
+  }
+
+  .funding-rules .rules {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .funding-rules .rule,
+  .funding-rules .rule:last-child {
+    display: grid;
+    grid-template-columns: minmax(150px, 0.45fr) minmax(0, 1fr);
+    gap: var(--space-md);
+    padding: 11px 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: transparent;
+  }
+
+  .funding-rules .rule:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .funding-rules .rule p {
+    margin: 0;
+  }
+}
+
+@media (max-width: 700px) {
+  .fund-stage {
+    padding: 18px 14px 22px;
+  }
+
+  .payment-instructions:has(.payment-qr:not([hidden])) {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "details"
+      "qr";
+    gap: 12px;
+  }
+
+  .payment-qr {
+    width: min(100%, 222px);
+    box-sizing: border-box;
+  }
+
+  .payment-qr__code {
+    width: 100%;
+  }
+}
+
+@media (max-width: 500px) {
+  .fund-demo {
+    display: grid;
+  }
+
+  .fund-demo a {
+    width: fit-content;
+  }
+
+  .step {
+    padding: 9px 7px;
+    font-size: 8px;
+  }
+
+  .fund-rail-options,
+  .rules,
+  .result-grid,
+  .fund-detected__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .funding-rules .rules {
+    grid-template-columns: 1fr;
+  }
+
+  .funding-rules .rule,
+  .funding-rules .rule:last-child {
+    grid-template-columns: 1fr;
+    gap: 5px;
+    padding: 10px 0;
+  }
+
+  .amount-entry,
+  .key-module {
+    grid-template-columns: 1fr;
+  }
+
+  .amount-presets__list button {
+    min-height: 44px;
+  }
+
+  .key-actions {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .key-actions .fund-button {
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .quote-row {
+    grid-template-columns: 1fr;
+  }
+
+  .fund-copy {
+    min-height: 44px;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .quote-facts {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .fund-actions,
+  .pay-actions {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .existing-key__meta .fund-button,
+  .fund-actions .fund-button--primary,
+  .fund-wallet {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+@media (forced-colors: active) {
+  .fund-button--primary,
+  .fund-detected {
+    forced-color-adjust: auto;
+  }
+
+  .fund-price-preview__total strong {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .amount-presets__list button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .existing-key__control button:focus-visible,
+  .key-actions .fund-button:focus-visible,
+  .fund-copy:focus-visible,
+  .key-value:focus,
+  [data-quote-amount-value]:focus,
+  .quote-cell--address code:focus {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+    box-shadow: none;
+  }
+}

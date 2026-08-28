@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time bridge for an existing box whose installed v1.14.1 deploy tree still fetches nullsink releases
-# only from GitHub. Download and checksum-verify the GitLab-aware deploy bundle, then run its deploy.sh from
-# the temporary verified tree. That deploy installs the new tree in /opt/nullsink before continuing, so every
-# later release uses the ordinary /opt/nullsink/deploy/deploy.sh path.
+# only from GitHub. After service isolation is prepared, download and checksum-verify the GitLab-aware deploy
+# bundle, then run its deploy.sh from the temporary verified tree. The bridge does not bypass deploy.sh's
+# prepared-marker preflight or install a deploy tree on a box that fails it.
 set -euo pipefail
 
 tag="${1:-}"
@@ -16,6 +16,8 @@ fail() {
 [ "$(id -u)" -eq 0 ] || fail "run as root: sudo bash bootstrap-gitlab-release.sh <vX.Y.Z>"
 [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
   || fail "expected a stable release tag such as v1.15.0"
+[ -f /etc/nullsink-service-isolation.prepared ] \
+  || fail "service isolation is not prepared; run the installed migrate-service-isolation.sh --prepare first"
 
 for command in awk curl sha256sum tar; do
   command -v "$command" >/dev/null || fail "$command is required"

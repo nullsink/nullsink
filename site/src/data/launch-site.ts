@@ -1,0 +1,23 @@
+export type LaunchRouteId = "home" | "fund" | "models" | "docs" | "privacy" | "terms";
+
+export interface LaunchRoute {
+  id: LaunchRouteId;
+  label: string;
+  canonicalHref: string;
+  placement: "primary" | "footer";
+}
+
+export const launchRoutes = [
+  { id:"home", label:"Home", canonicalHref:"/", placement:"primary" },
+  { id:"fund", label:"Fund", canonicalHref:"/fund/", placement:"primary" },
+  { id:"models", label:"Models", canonicalHref:"/models/", placement:"primary" },
+  { id:"docs", label:"Docs", canonicalHref:"/api/", placement:"primary" },
+  { id:"privacy", label:"Privacy", canonicalHref:"/privacy/", placement:"footer" },
+  { id:"terms", label:"Terms", canonicalHref:"/terms/", placement:"footer" },
+] as const satisfies readonly LaunchRoute[];
+
+export const launchLinks = {
+  gitlab: "https://gitlab.com/c99e/nullsink",
+  contact: "mailto:admin@nullsink.is",
+  security: "/.well-known/security.txt",
+} as const;

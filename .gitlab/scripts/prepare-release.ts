@@ -103,7 +103,6 @@ for (const [types, heading] of sections) {
 
 writeFileSync("CHANGELOG.md", changelog.replace("# Changelog\n", `# Changelog\n\n${lines.join("\n")}\n`));
 replacePackageVersion("core/package.json", version);
-replacePackageVersion("client/package.json", version);
 const setupPath = "core/deploy/setup.sh";
 const setup = readFileSync(setupPath, "utf8");
 const updatedSetup = setup.replace(/RELEASE_TAG="\$\{RELEASE_TAG:-v[^}]+\}"/, `RELEASE_TAG="\${RELEASE_TAG:-v${version}}"`);

@@ -1,0 +1,16 @@
+---
+import { formatModelPrice } from "../../lib/models/catalog";
+
+interface Props {
+  value: number;
+}
+
+const { value } = Astro.props;
+---
+
+{value === 0 ? (
+  <>
+    <span class="rate-none" aria-hidden="true">—</span>
+    <span class="sr-only">$0 billing rate; feature availability varies</span>
+  </>
+) : formatModelPrice(value)}

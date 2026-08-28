@@ -21,7 +21,8 @@ or a request that ends up billing nothing — always returns to the same token.
 ## Rate cards
 
 `cost/pricing.ts` imports `prices.json` once at startup, so billing is deterministic — never a
-live price fetch mid-request. Each model lists input, output, cache-read, and cache-write rates.
+live price fetch mid-request. Each model lists input, output, cache-read, standard cache-write,
+and 1-hour cache-write rates.
 Don't hand-edit `prices.json` — regenerate it with the dev-only `bun run cli/sync-prices.ts`,
 then review the diff and commit it. All providers (Anthropic, OpenAI, and Tinfoil) are synced from
 models.dev into the one `prices.json`; source-declared cache discounts pass through per model. If

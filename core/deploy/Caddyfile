@@ -45,8 +45,8 @@
 		Referrer-Policy "no-referrer"
 		# The token is the customer's money: no third-party script may ever load on the page that
 		# holds it. Everything is same-origin (UI + /buy + /balance + /v1 on the one domain), so a
-		# strict default-src 'self' needs no carve-outs — the built UI self-hosts fonts (@fontsource)
-		# and the QR (bundled qrcode-generator), no CDN. base-uri 'none' is load-bearing, not cosmetic:
+		# strict default-src 'self' needs no carve-outs — the static site ships every required asset on
+		# this origin and loads no CDN code. base-uri 'none' is load-bearing, not cosmetic:
 		# the UI fetches /balance with a RELATIVE url, so an injected <base> could redirect that request
 		# (and the raw token) to an attacker origin — this forbids it. frame-ancestors/X-Frame-Options
 		# stop clickjacking. Applied site-wide (incl. API routes); harmless on JSON, defence in depth.
@@ -145,6 +145,15 @@
 	#     expose it as a localhost-only liveness check, so public requests for it just 404 here.) ---
 	handle {
 		root * {$NULLSINK_WEBROOT:/var/www/nullsink/current-web}
+		# Legacy Vite releases use /assets/*; the canonical Astro site uses /_assets/*. Both namespaces contain
+		# content-fingerprinted files that remain byte-stable across release cutovers, so browsers may retain them.
+		@immutable_assets path /assets/* /_assets/*
+		header @immutable_assets Cache-Control "public, max-age=31536000, immutable"
+		# Every other file-server response is release-addressed content (principally HTML). Revalidate it on each
+		# navigation so a cached document cannot outlive the current release's route and asset references. Keeping
+		# this policy inside the fallback handle means it cannot alter any API response above.
+		@revalidated_static not path /assets/* /_assets/*
+		header @revalidated_static Cache-Control "no-cache, max-age=0, must-revalidate"
 		encode gzip zstd
 		file_server
 	}
@@ -218,6 +227,7 @@
 			expression {err.status_code} >= 500 && {err.status_code} <600
 		}
 		handle @proxy_outage {
+			header Cache-Control "no-store"
 			header Content-Type "application/json"
 			respond `{"error":"proxy_error"}` 503
 		}
@@ -235,6 +245,7 @@
 		# status. API 404s from an upstream are successful proxy responses and never arrive here.
 		@404 expression {err.status_code} == 404
 		handle @404 {
+			header Cache-Control "no-cache, max-age=0, must-revalidate"
 			root * {$NULLSINK_WEBROOT:/var/www/nullsink/current-web}
 			rewrite * /404.html
 			file_server {

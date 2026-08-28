@@ -10,7 +10,7 @@ Two Bun + TypeScript workspaces:
 | Package | What it is |
 | --- | --- |
 | [`core/`](core/) | The metered proxy, payment rails, billing ledger, read-only operator CLI, and box deploy machinery. Zero runtime dependencies. |
-| [`client/`](client/) | The purchase UI (Vite + React), served at the edge as static files. |
+| [`site/`](site/) | The terminal-modernist static site, funding flow, model catalogue, API docs, and legal pages (Astro). |
 
 ## Connect a client
 
@@ -166,19 +166,22 @@ Requires [Bun](https://bun.sh) 1.3.14 (the version CI builds and tests with).
 ```sh
 bun install        # one hoisted node_modules + one root bun.lock for both packages
 
-bun run dev        # run the client (vite); core watchers: cd core && bun run dev:{ledger,proxy,payments}
-bun run typecheck  # tsc across both packages
-bun run test       # bun test across both packages
+bun run dev        # run workspace dev tasks; core services can also run individually from core/
+bun run typecheck  # type-check every workspace
+bun run test       # run every workspace test suite
+bun run test:e2e   # build the site, then run its opt-in Chromium + axe gate
 bun run lint       # shellcheck deploy scripts + validate/fmt the Caddyfile (needs shellcheck + caddy)
-bun run build      # core service binaries (ledger + proxy + payments) + client static bundle
+bun run build      # core service binaries plus the canonical static site
 bun run build:nsk  # read-only nsk operator binary
 bun run financial-report -- report-YYYYMMDDTHHMMSSZ.json
 ```
 
-Target one package with `bun --filter`, e.g. `bun --filter './client' dev`. To preview just the
-purchase UI with no backend, run `bun --filter './client' dev:mock`.
+Target one package with `bun --filter`, e.g. `bun --filter './site' dev`. The local funding backend is
+available through `bun --filter './site' dev:fund-mock`; it is never emitted by a production build.
+Install Chromium once with `bunx playwright install chromium` before the local browser gate; CI installs its
+own pinned browser and runs that gate separately.
 
-Install the pre-push hook so the checks CI runs happen locally first:
+Install the pre-push hook for the fast typecheck and package-test subset of CI:
 
 ```sh
 git config core.hooksPath .githooks
@@ -196,7 +199,8 @@ and publishes the self-contained linux-x64 artifacts as a GitLab Release:
 - **`nsk-linux-x64`** — optional read-only live balances and financials.
 - **`deploy-<tag>.tar.gz`** — the app deploy tree (app-only systemd units, Caddyfile, deploy + backup scripts); it physically excludes the node-box bundle.
 - **`nullsink-node-box-<tag>.tar.gz`** — standalone Bitcoin Core node day-two tooling; never installed on the app box.
-- **`nullsink-ui-<tag>.tar.gz`** — the static purchase UI (`client/dist`); Caddy serves it at the edge.
+- **`nullsink-ui-<tag>.tar.gz`** — the canonical static site (`site/dist`), including Fund, Models, API docs,
+  Privacy, Terms, and the shared launch shell; Caddy serves it at the edge.
 - **`SHA256SUMS`** — checksums over the seven artifacts; the box verifies with `sha256sum -c` before installing.
 - **`SHA256SUMS.sigstore.json`** — GitLab OIDC/Sigstore signature bundle for authenticating the checksum manifest off-box.
 
