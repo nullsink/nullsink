@@ -2,8 +2,8 @@
 # Health-gated redeploy for an EXISTING box (use setup.sh for the first bootstrap). Binary-only: fetches +
 # verifies a release TAG's assets (three service binaries, optional nsk, deploy tarball, UI), atomically
 # activates them, reinstalls units + Caddy edge so the box can't drift, restarts the app, waits for ledger
-# readiness, matching /healthz release versions, public /rails availability, and the canonical Fund page + its
-# JavaScript through Caddy, and ROLLS BACK binaries + UI if any part of that release is unhealthy.
+# readiness, matching /healthz release versions, public /rails availability, and the target release's declared
+# web contract through Caddy, and ROLLS BACK binaries + UI if any part of that release is unhealthy.
 # Run as root:
 #   sudo deploy/deploy.sh v0.3.0     # deploy a release tag (the only mode — no source/Bun on the box)
 # Only the app services are restarted; the rail daemons' unit files are refreshed (drift closure) but left
@@ -194,14 +194,14 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
   # Retain a same-tag predecessor until the web gate passes; different-tag rollback remains an atomic symlink swap.
   activate_client_ui "$REF" "$WEB_BASE" 1
   new_web="$(readlink "$WEB_BASE/current-web" 2>/dev/null || true)"
-  if ! health_ok_web; then
-    echo "!! canonical edge failed web health; transaction will roll back" >&2
+  if ! health_ok_release_web "$REF"; then
+    echo "!! target edge failed web health; transaction will roll back" >&2
     return 1
   fi
   record "$REF" "  (ledger $new_ledger, proxy $new_proxy, payments $new_pay, UI $new_web)"
   enable_timers                          # last fallible mutation; a failure still enters the one rollback path
   commit_deploy_transaction              # only now may snapshots/predecessors be deleted
-  echo ">>> OK — services + canonical Fund site healthy through the public edge on $REF"
+  echo ">>> OK — services + target site healthy through the public edge on $REF"
 }
 
 # Binary-only: a version tag is required. The box has no source tree or Bun to run from (source-free box),

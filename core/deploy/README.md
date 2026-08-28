@@ -23,7 +23,7 @@ redeploys, pinned dependency upgrades, backups, alerts, troubleshooting). This f
 | File | Role |
 |------|------|
 | `setup.sh` | First-boot bootstrap for a fresh Ubuntu box (idempotent). Installs the toolchain, units, Caddy edge, and firewall, fetches + verifies the pinned release, and prints a next-steps checklist. |
-| `deploy.sh` | Transactional redeploy of an *existing* box to a release tag. Snapshots binaries/UI/deploy tree/units/Caddy/runtime state, drains control one-shots, proves candidate service versions and public `/rails` availability before activating the UI, requires edge-served Fund health, and restores the complete previous release on any ordinary failure. |
+| `deploy.sh` | Transactional redeploy of an *existing* box to a release tag. Snapshots binaries/UI/deploy tree/units/Caddy/runtime state, drains control one-shots, proves candidate service versions and public `/rails` availability before activating the UI, requires the target release's edge-served web contract, and restores the complete previous release on any ordinary failure. |
 | `upgrade-component.sh` | Narrow day-two app-box upgrade for `monero-wallet` or `tinfoil`. Downloads and verifies before downtime, restarts only the target, health-gates activation, and automatically restores retained previous binaries on failure. |
 | `lib.sh` | Shared library `source`d by bootstrap, app deploy, and component upgrade paths, so pins and asset verification cannot drift. |
 | `migrate-service-isolation.sh` | One-time, quiet-window migration from the legacy shared uid/env/state. `--prepare` is reversible; `--finalize` root-locks the retained rollback copy after recovery proof. |
