@@ -217,7 +217,7 @@ test("a retained same-tag site can be restored after a failed health gate", () =
 
 const HEALTH_HARNESS = String.raw`
 set -euo pipefail
-LIB="$1"; MODE="$2"
+LIB="$1"; MODE="$2"; TAG="$3"; HEALTH_TIMEOUT=1
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 MONITOR_ENV_FILE="$work/monitor.env"
 printf 'NULLSINK_DOMAIN=nullsink.example\n' > "$MONITOR_ENV_FILE"
@@ -254,16 +254,14 @@ curl() {
     *) return 22 ;;
   esac
 }
-if [ "$MODE" = legacy ]; then
-  if health_ok_web_document_once / 0; then result=healthy; else result=unhealthy; fi
-elif health_ok_web_once; then result=healthy; else result=unhealthy; fi
+if health_ok_release_web "$TAG"; then result=healthy; else result=unhealthy; fi
 printf 'result=%s\n' "$result"
-cat "$work/requests"
+cat "$work/requests" 2>/dev/null || true
 `;
 
-function runHealth(mode: string) {
+function runHealth(mode: string, tag = "v1.15.0") {
   return Bun.spawnSync({
-    cmd: ["bash", "-c", HEALTH_HARNESS, "client-site-health", LIB, mode],
+    cmd: ["bash", "-c", HEALTH_HARNESS, "client-site-health", LIB, mode, tag],
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -288,15 +286,25 @@ test("the default edge probe preserves TLS hostname while resolving Caddy to loo
   expect(out).toContain("https://nullsink.example/fund/");
 });
 
-test("historical rollback health uses the generic root and fetches both legacy asset namespaces", () => {
-  const result = runHealth("legacy");
+for (const tag of ["v1.14.6", "v1.14.7"]) {
+  test(`an explicit rollback to ${tag} gates the activated legacy root and assets`, () => {
+    const result = runHealth("legacy", tag);
+    const out = output(result);
+    expect(result.exitCode, out).toBe(0);
+    expect(out).toContain("result=healthy");
+    expect(out).toContain("http://edge.invalid/");
+    expect(out).toContain("http://edge.invalid/assets/legacy.hash.css");
+    expect(out).toContain("http://edge.invalid/_assets/legacy.hash.js");
+    expect(out).not.toContain("http://edge.invalid/fund/");
+  });
+}
+
+test("an unsupported rollback target has no web health contract", () => {
+  const result = runHealth("legacy", "v1.14.8");
   const out = output(result);
   expect(result.exitCode, out).toBe(0);
-  expect(out).toContain("result=healthy");
-  expect(out).toContain("http://edge.invalid/");
-  expect(out).toContain("http://edge.invalid/assets/legacy.hash.css");
-  expect(out).toContain("http://edge.invalid/_assets/legacy.hash.js");
-  expect(out).not.toContain("http://edge.invalid/fund/");
+  expect(out).toContain("result=unhealthy");
+  expect(out).not.toContain("ARGS:");
 });
 
 for (const mode of ["missing_js", "no_script"] as const) {
@@ -342,7 +350,7 @@ test("redeploy arms one full transaction before mutation and uses version-aware 
   const appHealth = deploy.indexOf('  if ! health_ok_app "$REF";');
   const railsHealth = deploy.indexOf("  if ! health_ok_rails;");
   const activate = deploy.indexOf('  activate_client_ui "$REF" "$WEB_BASE" 1');
-  const webHealth = deploy.indexOf("  if ! health_ok_web;");
+  const webHealth = deploy.indexOf('  if ! health_ok_release_web "$REF";');
   expect(begin).toBeGreaterThan(-1);
   expect(stage).toBeGreaterThan(begin);
   expect(binaries).toBeGreaterThan(stage);

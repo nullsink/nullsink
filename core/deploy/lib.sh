@@ -957,8 +957,15 @@ health_ok_web_document() {  # $1=path $2=require JS — poll like the service pr
   return 1
 }
 
-health_ok_web_once() { health_ok_web_document_once /fund/ 1; }
-health_ok_web() { health_ok_web_document /fund/ 1; }
+health_ok_release_web() {  # $1=target release tag — gate the UI contract that release actually ships
+  local contract
+  contract="$(client_ui_contract_for_tag "$1")" || return 1
+  case "$contract" in
+    canonical) health_ok_web_document /fund/ 1 ;;
+    legacy) health_ok_web_document / 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 health_ok_previous_release() {  # $1=snapshot — canonical predecessor or legacy first-cutover root
   health_ok_app || return 1
