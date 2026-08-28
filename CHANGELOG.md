@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.1](https://gitlab.com/c99e/nullsink/-/compare/v1.15.0...v1.15.1) (2026-08-28)
+
+### Bug Fixes
+
+* **deploy:** health-check legacy rollback targets ([9ab6c4e](https://gitlab.com/c99e/nullsink/-/commit/9ab6c4ee814a066d120eb6b3c8a32c62a6e5ddd3))
+
 ## [1.15.0](https://gitlab.com/c99e/nullsink/-/compare/v1.14.7...v1.15.0) (2026-08-28)
 
 ### Features
