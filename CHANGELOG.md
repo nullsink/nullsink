@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.0](https://gitlab.com/c99e/nullsink/-/compare/v1.14.7...v1.15.0) (2026-08-28)
+
+### Features
+
+* **site:** launch the terminal static site ([9994ff6](https://gitlab.com/c99e/nullsink/-/commit/9994ff640d12db440c8b72afd49bbffd04f72452))
+
 ## [1.14.7](https://gitlab.com/c99e/nullsink/-/compare/v1.14.6...v1.14.7) (2026-08-25)
 
 ### Bug Fixes
