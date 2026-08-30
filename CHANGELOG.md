@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.2](https://gitlab.com/c99e/nullsink/-/compare/v1.15.1...v1.15.2) (2026-08-30)
+
+### Bug Fixes
+
+* **site:** polish funding clarity and catalogue controls ([67e8eff](https://gitlab.com/c99e/nullsink/-/commit/67e8effd86b4b67f2cb0b0f7fbdf29b5caa90f86))
+
 ## [1.15.1](https://gitlab.com/c99e/nullsink/-/compare/v1.15.0...v1.15.1) (2026-08-28)
 
 ### Bug Fixes
