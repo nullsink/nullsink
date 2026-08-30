@@ -22,6 +22,12 @@ test("the Models route contains the compact committed model projection", async (
   assert.match(html, /<form[^>]*data-catalogue-form[^>]* hidden>/);
   assert.match(html, /<select id="catalogue-provider"[^>]*data-catalogue-provider>/);
   assert.match(html, /<button class="submit" type="submit">Apply<\/button>/);
+  assert.match(modelsCss, /\.filters > :is\(\.submit, \.clear\):focus-visible\s*\{[^}]*outline:\s*0/);
+  assert.match(modelsCss, /\.filters > \.submit:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 3px var\(--ink\)/);
+  assert.match(modelsCss, /\.filters > \.clear:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 3px var\(--signal\)/);
+  assert.match(modelsCss, /\.copy-model\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--surface-2\) 55%, var\(--line\)\)[^}]*color:\s*var\(--paper\)/);
+  assert.match(modelsCss, /\.copy-model:hover,\s*\.copy-model:focus-visible\s*\{[^}]*background:\s*var\(--line\)[^}]*color:\s*var\(--signal\)/);
+  assert.match(modelsCss, /@media \(forced-colors: active\)[\s\S]*?\.filters > :is\(\.submit, \.clear\):focus-visible\s*\{[^}]*outline:\s*3px solid Highlight[^}]*outline-offset:\s*-3px/);
   assert.doesNotMatch(html, /provider-jump|data-provider-jumps?/);
   assert.match(html, /TEE-hosted/);
   assert.match(html, /First-party API/);

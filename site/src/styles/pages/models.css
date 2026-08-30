@@ -82,6 +82,20 @@ a:hover {
   text-align: center;
 }
 
+.filters > :is(.submit, .clear):focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 0;
+}
+
+.filters > .submit:focus-visible {
+  box-shadow: inset 0 0 0 3px var(--ink);
+}
+
+.filters > .clear:focus-visible {
+  box-shadow: inset 0 0 0 3px var(--signal);
+}
+
 .submit {
   background: var(--signal);
   color: var(--ink);
@@ -499,7 +513,8 @@ a:hover {
   min-height: 44px;
   padding: 0 7px;
   border: 0;
-  background: var(--surface-2);
+  background: var(--line);
+  background: color-mix(in srgb, var(--surface-2) 55%, var(--line));
   color: var(--paper);
   font-size: 9px;
   font-weight: 900;
@@ -510,6 +525,7 @@ a:hover {
 
 .copy-model:hover,
 .copy-model:focus-visible {
+  background: var(--line);
   color: var(--signal);
 }
 
@@ -627,6 +643,12 @@ a:hover {
 @media (forced-colors: active) {
   .submit {
     forced-color-adjust: auto;
+  }
+
+  .filters > :is(.submit, .clear):focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+    box-shadow: none;
   }
 
   .rate-matrix tbody tr:hover > * {

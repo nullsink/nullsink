@@ -24,18 +24,18 @@ import FundingProgress from "./FundingProgress.astro";
         <section class="funding-rules" aria-labelledby="terminal-funding-rules-title">
           <h3 id="terminal-funding-rules-title">Before you fund</h3>
           <ul class="rules" role="list">
-            <li class="rule"><strong>No refunds</strong><p>Crypto payments are final.</p></li>
-            <li class="rule"><strong>API credit only</strong><p>No cash-out or transfer.</p></li>
-            <li class="rule"><strong>Single-use address</strong><p>Send the exact quoted amount in one transaction.</p></li>
-            <li class="rule"><strong>No key recovery</strong><p>Lose the key, lose the credit.</p></li>
-            <li class="rule"><strong>Network timing varies</strong><p>Confirmation time depends on the selected coin and network.</p></li>
+            <li class="rule"><span class="rule-highlight rule-highlight--danger">Crypto payments are final</span> and generally non-refundable.</li>
+            <li class="rule"><span class="rule-emphasis">Credit is for API use only</span>; it cannot be cashed out or moved to another key.</li>
+            <li class="rule">Each address is single-use; <span class="rule-emphasis">pay the full quoted amount in one transaction</span>.</li>
+            <li class="rule"><span class="rule-highlight rule-highlight--danger">Lose your key and you lose access to the credit</span>.</li>
+            <li class="rule">Confirmation time varies by coin and network conditions.</li>
           </ul>
           <p class="funding-rules__note">Summary only. <a href="/terms/" target="_blank" rel="noopener noreferrer">Full terms ↗</a></p>
         </section>
 
         <form data-setup-form novalidate>
           <div class="fund-field existing-key">
-            <label for="terminal-existing-key">Existing key <small>optional</small></label>
+            <label for="terminal-existing-key">Existing key <small class="fund-field__optional">optional</small></label>
             <div class="existing-key__control">
               <input
                 id="terminal-existing-key"
@@ -66,7 +66,13 @@ import FundingProgress from "./FundingProgress.astro";
 
           <div class="fund-config">
             <div class="fund-field fund-field--amount">
-              <label for="terminal-amount">Credit amount (USD)</label>
+              <label for="terminal-amount">
+                <span>Credit amount (USD)</span>
+                <small class="fund-field__limits" data-amount-limits hidden>
+                  <span class="fund-field__limit"><span>MIN</span><strong data-amount-min></strong></span>
+                  <span class="fund-field__limit"><span>MAX</span><strong data-amount-max></strong></span>
+                </small>
+              </label>
               <div class="amount-entry">
                 <div class="amount-control">
                   <span aria-hidden="true">$</span>
@@ -107,10 +113,10 @@ import FundingProgress from "./FundingProgress.astro";
             <fieldset
               class="fund-field"
               data-rail-field
-              aria-describedby="terminal-rail-instructions terminal-rail-hint"
+              aria-describedby="terminal-rail-hint"
               disabled
             >
-              <legend>Coin <small id="terminal-rail-instructions">Arrow keys switch</small></legend>
+              <legend>Coin</legend>
               <div class="fund-rail-options" data-rail-options aria-busy="true">
                 <span class="fund-rail-option fund-rail-option--loading" aria-hidden="true"></span>
                 <span class="fund-rail-option fund-rail-option--loading" aria-hidden="true"></span>
@@ -147,7 +153,7 @@ import FundingProgress from "./FundingProgress.astro";
           <button class="fund-button" data-copy-key data-copy-announcement="Key copied." type="button">Copy key</button>
         </div>
       </div>
-      <p class="key-warning"><strong>nullsink does not save this key.</strong> There is no reset or recovery.</p>
+      <p class="key-warning"><strong>Save this key now. The following screens will not show it. nullsink cannot recover it.</strong></p>
       <label class="fund-consent fund-consent--gate">
         <input data-saved-input type="checkbox" />
         <span>I saved this exact key somewhere private.</span>
@@ -241,7 +247,6 @@ import FundingProgress from "./FundingProgress.astro";
     </section>
 
     <section class="fund-stage" data-stage="recover" aria-labelledby="terminal-recover-title" hidden>
-      <p class="recovery-kicker"><span>Existing key</span><strong>Read only</strong></p>
       <header class="stage-head"><h2 id="terminal-recover-title" tabindex="-1">Balance and open payment</h2></header>
       <p class="recovery-context" data-recovery-context>Status and balance can be recovered from the key. The previous payment address and amount cannot be restored here.</p>
       <div class="result result--balance recovery-balance" role="status" aria-live="polite" aria-atomic="true">

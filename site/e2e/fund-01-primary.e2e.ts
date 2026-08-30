@@ -10,6 +10,8 @@ test.describe("Fund primary paths", () => {
     const preset10 = page.getByRole("button", { name: "$10", exact: true });
     const preset25 = page.getByRole("button", { name: "$25", exact: true });
     const preset100 = page.getByRole("button", { name: "$100", exact: true });
+    await expect(page.locator(".fund-field__optional")).toHaveCSS("background-color", "rgb(229, 255, 0)");
+    await expect(page.locator(".fund-field__limit > span")).toHaveText(["MIN", "MAX"]);
     await expect(amountPresets).toHaveText(["$10", "$25", "$50", "$100"]);
     await expect(preset10).toHaveAttribute("aria-pressed", "true");
     await preset25.click();
@@ -45,6 +47,9 @@ test.describe("Fund primary paths", () => {
     await page.locator("[data-terms-input]").check();
     await page.locator("[data-fund-button]").click();
     await expect(page.getByRole("heading", { name: "Save key" })).toBeFocused();
+    await expect(page.locator(".key-warning")).toHaveText("Save this key now. The following screens will not show it. nullsink cannot recover it.");
+    await expect(page.locator(".key-warning strong")).toHaveCSS("background-color", "rgb(255, 38, 51)");
+    await expect(page.locator(".key-warning strong")).toHaveCSS("color", "rgb(9, 9, 10)");
     for (const target of [
       page.locator("[data-toggle-key]"),
       page.locator("[data-copy-key]"),
@@ -120,6 +125,7 @@ test.describe("Fund primary paths", () => {
 
     await page.locator("[data-recover-button]").click();
     await expect(page.getByRole("heading", { name: "Balance and open payment" })).toBeVisible();
+    await expect(page.locator(".recovery-kicker")).toHaveCount(0);
     await expect(page.locator("[data-recovery-balance]")).toHaveText("$7.500000");
     await expect(page.locator("[data-recovery-status]")).toHaveText("No open payment");
     await expectAxeClean(page);
@@ -194,5 +200,24 @@ test.describe("Fund primary paths", () => {
     await expect(page.locator("[data-stage='setup']")).toBeVisible();
     await expect(page.locator("[data-key-input]")).toHaveValue(FUND_MOCK_DEMO_KEY);
     expect(fundMock.requestsFor("/buy")).toHaveLength(1);
+  });
+
+  test("recovery hides quote expiry after payment is detected", async ({ page, fundMock }) => {
+    await fundMock.setMode("waiting");
+    await openFund(page);
+    await page.locator("[data-key-input]").fill(FUND_MOCK_DEMO_KEY);
+    await page.locator("[data-terms-input]").check();
+    await page.locator("[data-fund-button]").click();
+    await expect(page.locator("[data-stage='pay']")).toBeVisible();
+
+    await fundMock.setMode("confirming");
+    page.once("dialog", (dialog) => void dialog.accept());
+    await page.reload();
+    await expect(page.locator("[data-amount-input]")).toBeEnabled();
+    await page.locator("[data-key-input]").fill(FUND_MOCK_DEMO_KEY);
+    await page.locator("[data-recover-button]").click();
+
+    await expect(page.locator("[data-recovery-status]")).toContainText("confirming");
+    await expect(page.locator("[data-recovery-expiry-row]")).toBeHidden();
   });
 });

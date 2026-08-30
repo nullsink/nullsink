@@ -9,29 +9,6 @@
     border-left: 0;
   }
 
-  .funding-rules .rules {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
-
-  .funding-rules .rule,
-  .funding-rules .rule:last-child {
-    display: grid;
-    grid-template-columns: minmax(150px, 0.45fr) minmax(0, 1fr);
-    gap: var(--space-md);
-    padding: 11px 0;
-    border: 0;
-    border-top: 1px solid var(--line);
-    background: transparent;
-  }
-
-  .funding-rules .rule:last-child {
-    border-bottom: 1px solid var(--line);
-  }
-
-  .funding-rules .rule p {
-    margin: 0;
-  }
 }
 
 @media (max-width: 700px) {
@@ -76,17 +53,6 @@
   .result-grid,
   .fund-detected__grid {
     grid-template-columns: 1fr;
-  }
-
-  .funding-rules .rules {
-    grid-template-columns: 1fr;
-  }
-
-  .funding-rules .rule,
-  .funding-rules .rule:last-child {
-    grid-template-columns: 1fr;
-    gap: 5px;
-    padding: 10px 0;
   }
 
   .amount-entry,

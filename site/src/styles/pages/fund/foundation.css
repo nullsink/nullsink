@@ -71,6 +71,7 @@ a:hover {
 }
 
 .terminal {
+  --fund-danger-highlight: #ff2633;
   border: 1px solid var(--line);
   background: var(--surface);
 }

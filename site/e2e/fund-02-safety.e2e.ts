@@ -80,7 +80,7 @@ test.describe("Fund money-safety scenarios", () => {
     await expect(page.locator("[data-stage='complete']")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Balance checked" })).toBeVisible();
     await expect(page.locator("[data-final-order-row]")).toBeHidden();
-    await expect(page.locator("[data-final-note]")).toContainText("cannot confirm that this particular payment went through");
+    await expect(page.locator("[data-final-note]")).toBeHidden();
   });
 
   test("status outage keeps the quote context and prohibits a resend", async ({ page, fundMock }) => {
@@ -105,6 +105,7 @@ test.describe("Fund money-safety scenarios", () => {
     await expect(page.locator("[data-amount-input]")).toBeDisabled();
     await expect(page.locator("[data-rail-field]")).toHaveAttribute("disabled", "");
     await expect(page.locator("[data-fund-button]")).toBeDisabled();
+    await expect(page.locator("[data-amount-limits]")).toBeHidden();
     await expect(page.locator("[data-rail-hint]")).toContainText("Reload this page to try again");
     await expect(page.getByRole("button", { name: /retry loading/i })).toHaveCount(0);
   });
