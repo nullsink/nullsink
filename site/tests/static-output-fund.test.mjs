@@ -41,12 +41,23 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.ok(source, "the page-scoped funding module is missing");
   assert.match(source, pageScriptPattern("fund"));
   assert.match(html, /Before you fund/);
-  assert.match(html, /<strong>No refunds<\/strong><p>Crypto payments are final\.<\/p>/);
-  assert.match(html, /<strong>No key recovery<\/strong>/);
+  assert.match(html, /<span class="rule-highlight rule-highlight--danger">Crypto payments are final<\/span> and generally non-refundable\./);
+  assert.match(html, /<span class="rule-emphasis">Credit is for API use only<\/span>; it cannot be cashed out or moved to another key\./);
+  assert.match(html, /Each address is single-use; <span class="rule-emphasis">pay the full quoted amount in one transaction<\/span>\./);
+  assert.match(html, /<span class="rule-highlight rule-highlight--danger">Lose your key and you lose access to the credit<\/span>\./);
+  assert.match(html, /Confirmation time varies by coin and network conditions\./);
+  assert.equal(html.match(/rule-highlight--danger/g)?.length, 2, "only irreversible funding warnings should use the danger highlight");
+  assert.doesNotMatch(html, /Arrow keys switch|terminal-rail-instructions/);
+  assert.match(html, /data-rail-field aria-describedby="terminal-rail-hint"/);
   assert.match(html, /data-key-input type="password"/);
   assert.match(html, /data-existing-key-toggle[^>]*aria-pressed="false" disabled>Show key<\/button>/);
+  assert.match(html, /class="fund-field__optional">optional<\/small>/);
   assert.match(html, /data-generated-key aria-label="Your key, hidden"/);
   assert.match(html, /data-toggle-key[^>]*>Show key<\/button>/);
+  assert.match(html, /data-amount-limits hidden>[\s\S]*?data-amount-min[\s\S]*?data-amount-max/);
+  assert.match(html, /class="fund-field__limit"><span>MIN<\/span>/);
+  assert.match(html, /class="fund-field__limit"><span>MAX<\/span>/);
+  assert.doesNotMatch(html, /\[MIN\]|\[MAX\]/);
   assert.match(html, /id="terminal-amount"[\s\S]*?aria-describedby="terminal-amount-hint"/);
   assert.match(html, /id="terminal-amount-hint"[^>]*data-amount-hint/);
   assert.match(html, /data-rail-options aria-busy="true"/);
@@ -70,6 +81,8 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(html, /<span>Requested credit<\/span>/);
   assert.doesNotMatch(html, /Order amount|confirmed order amount/i);
   assert.match(html, /Balance and open payment/);
+  assert.doesNotMatch(html, /recovery-kicker|Read only/);
+  assert.match(html, /<strong>Save this key now\. The following screens will not show it\. nullsink cannot recover it\.<\/strong>/);
   assert.match(html, /data-fund-init[^>]*>[\s\S]*?funding could not initialize/i);
   assert.match(html, /data-recovery-balance/);
   assert.match(html, /data-recovery-check[^>]*>Refresh<\/button>/);
@@ -85,7 +98,7 @@ test("the funding route preserves the money-safe controller contract", async () 
 
   const requiredHooks = [
     "fund-init", "setup-form", "key-input", "existing-key-toggle", "key-hint", "amount-input",
-    "amount-hint", "amount-presets", "amount-preset-list", "price-fee-group", "price-fee",
+    "amount-hint", "amount-limits", "amount-min", "amount-max", "amount-presets", "amount-preset-list", "price-fee-group", "price-fee",
     "price-total-group", "price-total", "price-message",
     "rail-field", "rail-options", "rail-hint", "terms-input", "fund-button",
     "recover-button", "setup-error", "generated-key", "toggle-key", "copy-key", "saved-input",
@@ -142,6 +155,13 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundCss, /\.fund-price-preview strong\s*\{[^}]*padding:\s*2px 4px[^}]*color:\s*var\(--paper\)[^}]*font-size:\s*13px[^}]*font-weight:\s*900/);
   assert.match(fundCss, /\.fund-price-preview__total strong\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.amount-presets__list button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
+  assert.match(fundCss, /\.fund-field > label \.fund-field__optional\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
+  assert.match(fundCss, /\.fund-field > label \.fund-field__limits\s*\{[^}]*color:\s*var\(--paper\)/);
+  assert.match(fundCss, /\.fund-field__limit > span\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
+  assert.match(fundCss, /\.terminal\s*\{[^}]*--fund-danger-highlight:\s*#ff2633/);
+  assert.match(fundCss, /\.rule-highlight--danger\s*\{[^}]*background:\s*var\(--fund-danger-highlight\)[^}]*color:\s*var\(--ink\)/);
+  assert.match(fundCss, /\.rule-emphasis\s*\{[^}]*color:\s*var\(--signal\)[^}]*font-weight:\s*900/);
+  assert.match(fundCss, /\.key-warning strong\s*\{[^}]*background:\s*var\(--fund-danger-highlight\)[^}]*color:\s*var\(--ink\)/);
   assert.doesNotMatch(cssRule(fundCss, ".fund-price-preview"), /background:|border:/);
   assert.doesNotMatch(cssRule(fundCss, ".fund-price-preview__total"), /border:/);
   assert.match(fundCss, /@media \(forced-colors: active\)[\s\S]*?\.fund-price-preview__total strong\s*\{[^}]*forced-color-adjust:\s*none[^}]*background:\s*Highlight[^}]*color:\s*HighlightText/);
@@ -156,6 +176,7 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundSource, /A failed balance check does not remove credit/);
   assert.match(fundSource, /cannot verify this top-up while the key is in use/);
   assert.match(fundSource, /Quote expired; no payment is currently detected/);
+  assert.doesNotMatch(fundSource, /This balance cannot confirm that this order was paid/);
   assert.doesNotMatch(fundSource, /No payment was detected before expiry/);
   assert.match(fundSource, /input\.type = "radio"/);
   assert.doesNotMatch(fundSource, /fundingOverview|setFundingOverview|data-fund-overview/);
@@ -163,6 +184,9 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundSource, /fundingPricePreview\(amount, rails\.purchase\.markup_multiplier\)/);
   assert.match(fundSource, /const \[, , total\] = fundingPricePreview/);
   assert.match(fundSource, /showAmountPreview\(formatFundingFeePercent\(rails\.purchase\.markup_multiplier\), total\)/);
+  assert.match(fundSource, /amountMin\.textContent = USD_PRESET\.format\(min\)/);
+  assert.match(fundSource, /amountMax\.textContent = USD_PRESET\.format\(max\)/);
+  assert.match(fundSource, /status\.state !== "waiting" \|\| status\.expires_at === undefined/);
   assert.doesNotMatch(fundSource, /10%|FUNDING_FEE_PERCENT|USD_CREDIT\.format\(serviceFee\)/);
   assert.match(fundSource, /USD_CREDIT\.format\(total\)/);
   assert.match(fundSource, /priceFeeGroup\.hidden = true[\s\S]*?priceTotalGroup\.hidden = true[\s\S]*?priceMessage\.hidden = false/);

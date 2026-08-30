@@ -54,25 +54,6 @@
   text-transform: uppercase;
 }
 
-.recovery-kicker {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  margin: 0 0 var(--space-lg);
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  background: var(--indigo);
-  color: var(--paper);
-  font-size: 9px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.recovery-kicker strong {
-  color: var(--signal);
-}
-
 .recovery-balance {
   border: 1px solid var(--line);
 }

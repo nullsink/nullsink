@@ -11,6 +11,8 @@ export async function openFund(page: Page): Promise<void> {
   await expect(page.locator("[data-fund-init]")).toBeHidden();
   await expect(page.locator("[data-amount-input]")).toBeEnabled();
   await expect(page.locator("[data-fund-button]")).toBeEnabled();
+  await expect(page.locator("[data-amount-min]")).toHaveText("$5");
+  await expect(page.locator("[data-amount-max]")).toHaveText("$2,000");
   await expect(page.locator("[data-price-fee]")).toHaveText("10%");
   await expect(page.locator("[data-price-total]")).toHaveText("$11.00");
 }

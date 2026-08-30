@@ -77,6 +77,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   const existingKeyToggle = required<HTMLButtonElement>("[data-existing-key-toggle]");
   const keyHint = required<HTMLElement>("[data-key-hint]");
   const amountInput = required<HTMLInputElement>("[data-amount-input]");
+  const amountLimits = required<HTMLElement>("[data-amount-limits]");
+  const amountMin = required<HTMLElement>("[data-amount-min]");
+  const amountMax = required<HTMLElement>("[data-amount-max]");
   const amountPresets = required<HTMLElement>("[data-amount-presets]");
   const amountPresetList = required<HTMLElement>("[data-amount-preset-list]");
   const amountHint = required<HTMLOutputElement>("[data-amount-hint]");
@@ -337,6 +340,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   async function loadRails(): Promise<void> {
     rails = null;
+    amountLimits.hidden = true;
+    amountMin.textContent = "";
+    amountMax.textContent = "";
     railField.disabled = true;
     railOptions.setAttribute("aria-busy", "true");
     railHint.textContent = "Loading payment methods and limits…";
@@ -348,6 +354,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       const { min_usd: min, max_usd: max } = rails.purchase;
       amountInput.min = String(min);
       amountInput.max = String(max);
+      amountMin.textContent = USD_PRESET.format(min);
+      amountMax.textContent = USD_PRESET.format(max);
+      amountLimits.hidden = false;
       amountInput.value = String(Math.min(max, Math.max(min, 10)));
       amountInput.disabled = false;
       renderAmountPresets(min, max);
@@ -521,7 +530,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   }
 
   function renderRecoveryExpiry(status: OrderStatus): boolean | null {
-    if (status.expires_at === undefined) {
+    if (status.state !== "waiting" || status.expires_at === undefined) {
       recoveryExpiryRow.hidden = true;
       recoveryExpiry.textContent = "—";
       recoveryExpiry.removeAttribute("title");
@@ -647,6 +656,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       finalOrderRow.hidden = false;
       finalOrder.textContent = USD_CREDIT.format(activeOrder.creditUsd);
       finalBalance.textContent = USD_BALANCE.format(balance!);
+      finalNote.hidden = false;
       finalNote.textContent = "The balance may change while this key is in use, so it is shown separately from the requested credit. The key remains only in this tab's memory until you clear this page or leave.";
       showStage("complete");
       return;
@@ -658,7 +668,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       finalIntro.textContent = "This order is closed and no longer exposes payment details.";
       finalOrderRow.hidden = true;
       finalBalance.textContent = USD_BALANCE.format(balance!);
-      finalNote.textContent = "A closed order can also be expired or unknown, so this result cannot confirm that this particular payment went through. Keep the key and do not resend based only on this screen.";
+      finalNote.textContent = "";
+      finalNote.hidden = true;
       showStage("complete");
       return;
     }

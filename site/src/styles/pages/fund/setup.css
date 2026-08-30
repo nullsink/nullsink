@@ -122,6 +122,44 @@
   font: inherit;
 }
 
+.fund-field--amount > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px 12px;
+}
+
+.fund-field > label .fund-field__optional {
+  padding: 2px 4px;
+  background: var(--signal);
+  color: var(--ink);
+}
+
+.fund-field > label .fund-field__limits {
+  display: inline-flex;
+  gap: 10px;
+  color: var(--paper);
+  white-space: nowrap;
+}
+
+.fund-field__limit {
+  display: inline-flex;
+  gap: 5px;
+  align-items: baseline;
+}
+
+.fund-field__limit > span {
+  padding: 2px 4px;
+  background: var(--signal);
+  color: var(--ink);
+}
+
+.fund-field__limit > strong {
+  color: inherit;
+  font: inherit;
+}
+
 .amount-control {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
@@ -377,30 +415,42 @@
 
 .funding-rules .rules {
   grid-template-columns: 1fr;
-  gap: 0;
+  gap: 11px;
   margin: var(--space-sm) 0 0;
 }
 
 .funding-rules .rule {
-  padding: 12px 0;
+  position: relative;
+  padding: 0 0 0 17px;
   border: 0;
-  border-top: 1px solid var(--line);
   background: transparent;
+  color: var(--paper);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
-.funding-rules .rule > strong {
-  font: 900 13px / 1.25 var(--font-display);
-  letter-spacing: 0;
+.funding-rules .rule::before {
+  position: absolute;
+  left: 0;
+  color: var(--muted);
+  content: "–";
 }
 
-.funding-rules .rule p {
-  margin: 5px 0 0;
-  font-size: 10px;
-  line-height: 1.45;
+.rule-highlight {
+  padding: 0.04em 0.4ch;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  font-weight: 900;
 }
 
-.funding-rules .rule:last-child {
-  border-bottom: 1px solid var(--line);
+.rule-highlight--danger {
+  background: var(--fund-danger-highlight);
+  color: var(--ink);
+}
+
+.rule-emphasis {
+  color: var(--signal);
+  font-weight: 900;
 }
 
 .funding-rules__note {
