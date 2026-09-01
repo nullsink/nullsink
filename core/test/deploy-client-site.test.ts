@@ -24,6 +24,7 @@ ln -s web-vold "$web/current-web"
 source "$LIB"
 chown() { :; }
 fetch_asset() { cp "$fixture/$2" "$3/$2"; }
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 for page in '' fund models api privacy terms; do
   if [ -n "$page" ]; then page_dir="$build/dist/$page"; else page_dir="$build/dist"; fi
@@ -55,6 +56,12 @@ case "$MODE" in
     rm "$build/dist/_assets/fund.hash.js"
     ;;
   asset_collision) printf 'different bytes\n' > "$web/web-vold/_assets/fund.hash.js" ;;
+  permissive)
+    find "$build/dist" -type d -exec chmod 0777 {} +
+    find "$build/dist" -type f -exec chmod 0666 {} +
+    chmod 0777 "$web/web-vold/assets" "$web/web-vold/_assets"
+    chmod 0666 "$web/web-vold/assets/legacy.hash.js" "$web/web-vold/_assets/legacy.hash.css"
+    ;;
 esac
 
 tar -czf "$fixture/nullsink-ui-$tag.tar.gz" -C "$build" dist
@@ -67,6 +74,11 @@ printf 'old_present=%s\n' "$([ -f "$web/web-vold/index.html" ] && echo yes || ec
 printf 'new_present=%s\n' "$([ -f "$web/web-$tag/index.html" ] && echo yes || echo no)"
 printf 'legacy_assets=%s\n' "$([ -f "$web/web-$tag/assets/legacy.hash.js" ] && [ -f "$web/web-$tag/_assets/legacy.hash.css" ] && echo yes || echo no)"
 printf 'stage_present=%s\n' "$([ -e "$web/web-$tag.new" ] && echo yes || echo no)"
+if [ -d "$web/web-$tag" ]; then
+  printf 'root_mode=%s\n' "$(mode_of "$web/web-$tag")"
+  printf 'document_mode=%s\n' "$(mode_of "$web/web-$tag/index.html")"
+  printf 'retained_mode=%s\n' "$(mode_of "$web/web-$tag/assets/legacy.hash.js")"
+fi
 `;
 
 function runInstall(mode: string) {
@@ -90,6 +102,17 @@ test("a complete canonical site activates only after all local references resolv
   expect(out).toContain("new_present=yes");
   expect(out).toContain("legacy_assets=yes");
   expect(out).toContain("stage_present=no");
+});
+
+test("canonical site activation removes permissive archive and retained-asset modes", () => {
+  const result = runInstall("permissive");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("result=installed");
+  expect(out).toContain("current=web-v1.15.0");
+  expect(out).toContain("root_mode=755");
+  expect(out).toContain("document_mode=644");
+  expect(out).toContain("retained_mode=644");
 });
 
 for (const [mode, diagnostic] of [
@@ -132,6 +155,12 @@ printf 'legacy js\n' > "$build/dist/_assets/legacy.hash.js"
 source "$LIB"
 chown() { :; }
 fetch_asset() { cp "$fixture/$2" "$3/$2"; }
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
+
+if [ "$MODE" = permissive ]; then
+  find "$build/dist" -type d -exec chmod 0777 {} +
+  find "$build/dist" -type f -exec chmod 0666 {} +
+fi
 
 tar -czf "$fixture/nullsink-ui-$tag.tar.gz" -C "$build" dist
 ( cd "$fixture" && sha256sum "nullsink-ui-$tag.tar.gz" > SHA256SUMS )
@@ -140,6 +169,10 @@ printf 'result=%s\n' "$result"
 printf 'current=%s\n' "$(readlink "$web/current-web" 2>/dev/null || true)"
 printf 'root=%s\n' "$([ -f "$web/web-$tag/index.html" ] && echo yes || echo no)"
 printf 'stage_present=%s\n' "$([ -e "$web/web-$tag.new" ] && echo yes || echo no)"
+if [ -d "$web/web-$tag" ]; then
+  printf 'root_mode=%s\n' "$(mode_of "$web/web-$tag")"
+  printf 'document_mode=%s\n' "$(mode_of "$web/web-$tag/index.html")"
+fi
 `;
 
 function runLegacyInstall(mode: string, tag = "v1.14.7") {
@@ -161,6 +194,15 @@ for (const tag of ["v1.14.4", "v1.14.5", "v1.14.6", "v1.14.7"]) {
     expect(out).toContain("stage_present=no");
   });
 }
+
+test("an explicit legacy install also removes permissive archive modes", () => {
+  const result = runLegacyInstall("permissive");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("result=installed");
+  expect(out).toContain("root_mode=755");
+  expect(out).toContain("document_mode=644");
+});
 
 test("a bounded historical release with an incomplete reference closure is refused", () => {
   const result = runLegacyInstall("missing_reference");
@@ -194,11 +236,18 @@ printf 'new\n' > "$web/web-vtest.new/version"
 ln -s web-vtest "$web/current-web"
 # shellcheck source=/dev/null
 source "$LIB"
+chown() { :; }
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 validate_client_ui_root() { :; }
+chmod 0777 "$web/web-vtest" "$web/web-vtest.new"
+chmod 0666 "$web/web-vtest/version" "$web/web-vtest.new/version"
 activate_client_ui vtest "$web" 1
 printf 'active=%s' "$(cat "$web/web-vtest/version")"
+printf 'active_mode=%s' "$(mode_of "$web/web-vtest/version")"
 rollback_client_ui_activation vtest "$web" web-vtest
 printf 'rolled_back=%s' "$(cat "$web/web-vtest/version")"
+printf 'rolled_back_root_mode=%s' "$(mode_of "$web/web-vtest")"
+printf 'rolled_back_mode=%s' "$(mode_of "$web/web-vtest/version")"
 printf 'current=%s\n' "$(readlink "$web/current-web")"
 `;
 
@@ -211,7 +260,10 @@ test("a retained same-tag site can be restored after a failed health gate", () =
   const out = result.stdout.toString() + result.stderr.toString();
   expect(result.exitCode, out).toBe(0);
   expect(out).toContain("active=new");
+  expect(out).toContain("active_mode=644");
   expect(out).toContain("rolled_back=old");
+  expect(out).toContain("rolled_back_root_mode=755");
+  expect(out).toContain("rolled_back_mode=644");
   expect(out).toContain("current=web-vtest");
 });
 

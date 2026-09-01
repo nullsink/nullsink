@@ -18,6 +18,8 @@ printf 'NULLSINK_DOMAIN=rollback.example\n' > "$MONITOR_ENV_FILE"
 
 # shellcheck source=/dev/null
 source "$LIB"
+chown() { :; }
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 SYSTEMCTL_LOG="$root/systemctl.log"
 systemctl() {
@@ -51,6 +53,10 @@ printf 'old-web\n' > "$WEB_BASE/web-v1/index.html"
 mkdir -p "$WEB_BASE/web-v1/assets" "$WEB_BASE/web-v1/_assets"
 printf 'old-public-asset\n' > "$WEB_BASE/web-v1/assets/old.hash.js"
 printf 'old-astro-asset\n' > "$WEB_BASE/web-v1/_assets/old.hash.css"
+if [ "$INJECT" = permissive_web ]; then
+  find "$WEB_BASE/web-v1" -type d -exec chmod 0777 {} +
+  find "$WEB_BASE/web-v1" -type f -exec chmod 0666 {} +
+fi
 ln -s web-v1 "$WEB_BASE/current-web"
 printf 'old-caddy-live\n' > "$CADDYFILE_PATH"
 printf 'old-unit nullsink-proxy.service\n' > "$SYSTEMD_UNIT_DIR/nullsink-proxy.service"
@@ -98,6 +104,8 @@ printf 'web_target=%s\n' "$(readlink "$WEB_BASE/current-web")"
 active_web="$(readlink "$WEB_BASE/current-web")"
 printf 'active_web_bytes=%s\n' "$(tr -d '\n' < "$WEB_BASE/$active_web/index.html")"
 printf 'web_bytes=%s\n' "$(tr -d '\n' < "$WEB_BASE/web-v1/index.html")"
+printf 'web_root_mode=%s\n' "$(mode_of "$WEB_BASE/web-v1")"
+printf 'web_document_mode=%s\n' "$(mode_of "$WEB_BASE/web-v1/index.html")"
 printf 'rollback_assets=%s\n' "$([ -f "$WEB_BASE/web-v1/assets/new.hash.css" ] && [ -f "$WEB_BASE/web-v1/_assets/new.hash.js" ] && echo preserved || echo missing)"
 printf 'deploy=%s\n' "$(tr -d '\n' < "$APP_DIR/deploy/sentinel")"
 printf 'revision=%s\n' "$(tr -d '\n' < "$APP_DIR/REVISION")"

@@ -91,7 +91,7 @@ MONERO_SHA256_X64="22a7dda7b0cb699fdd6b7674c3b4a4465b337cc98a54983523b759e1e7cc9
 # tinfoil-proxy: the local verifying proxy for the Tinfoil provider (enclave attestation). PROVENANCE is
 # weaker than the Bitcoin/Monero pins: its SHA256SUMS is an unsigned CI artifact, so this is trust-on-first-use
 # (checked once at authoring) then pinned by SHA. The enclave measurement still floats with Tinfoil's latest
-# Sigstore-gated release; the proxy CLI offers no measurement pin (see docs/tinfoil-attestation.md).
+# Sigstore-gated release; the proxy CLI offers no measurement pin.
 TINFOIL_PROXY_VERSION="v0.2.1"
 TINFOIL_PROXY_SHA256_X64="e80a30deb71babe8bdf8e6fe05e9ec1fad656d7a63d746728d59be7caaa1f688"
 
@@ -436,6 +436,14 @@ validate_client_ui_root() {  # $1=extracted webroot $2=release tag — selected 
   done < <(find "$root" -type f -name '*.html' -print0)
 }
 
+normalize_client_ui_permissions() {  # $1=webroot — root-owned; 0755 directories and 0644 files
+  local root="$1"
+  chmod -R go-w "$root" || return 1
+  chown -R root:root "$root" || return 1
+  find "$root" -type d -exec chmod 0755 {} + || return 1
+  find "$root" -type f -exec chmod 0644 {} + || return 1
+}
+
 merge_retained_client_assets() {  # $1=webbase $2=staging — make cached old HTML's assets survive the swap
   # current-web exposes only one versioned root. Copy both historical asset conventions forward so HTML cached
   # before the swap can still resolve its content-hashed URLs afterward. A fingerprint is immutable: identical
@@ -498,6 +506,7 @@ stage_client_ui() {  # $1=tag $2=webbase — fetch, verify, extract, and validat
     rm -rf "$tmp" "$staging"
     return 1
   } # dist/* -> web-$tag.new/*
+  normalize_client_ui_permissions "$staging" || { rm -rf "$tmp" "$staging"; return 1; }
   # Prove the release archive is independently complete before retained assets can augment it. Apart from
   # preventing a previous root from papering over a missing hashed module, this rejects staging symlinks before
   # merge_retained_client_assets writes anywhere beneath their paths.
@@ -509,14 +518,13 @@ stage_client_ui() {  # $1=tag $2=webbase — fetch, verify, extract, and validat
     rm -rf "$tmp" "$staging"
     return 1
   fi
+  normalize_client_ui_permissions "$staging" || { rm -rf "$tmp" "$staging"; return 1; }
   # Pin the complete root that will actually be activated as well. The merger only admits regular files, but
   # this keeps activation validation independent of that implementation detail.
   if ! validate_client_ui_root "$staging" "$tag"; then
     rm -rf "$tmp" "$staging"
     return 1
   fi
-  chown -R root:root "$staging" || { rm -rf "$tmp" "$staging"; return 1; }
-  chmod -R a+rX "$staging" || { rm -rf "$tmp" "$staging"; return 1; } # Caddy must read + traverse
   rm -rf "$tmp"
   echo "    client UI $tag staged and validated"
 }
@@ -525,6 +533,7 @@ activate_client_ui() {  # $1=tag $2=webbase $3=retain same-tag predecessor until
   local tag="$1" webbase="$2" retain_previous="${3:-0}"
   local staging="$webbase/web-$tag.new" target="$webbase/web-$tag" previous="$webbase/.web-$tag.previous"
   [ -d "$staging" ] || { echo "    !! no validated UI staging tree for $tag" >&2; return 1; }
+  normalize_client_ui_permissions "$staging" || return 1
   validate_client_ui_root "$staging" "$tag" || return 1
   rm -rf "$previous" || return 1
   if [ -e "$target" ] || [ -L "$target" ]; then mv "$target" "$previous" || return 1; fi
@@ -551,6 +560,9 @@ rollback_client_ui_activation() {  # $1=attempted tag $2=webbase $3=previous cur
     mv "$previous" "$target" || return 1
   fi
   if [ -n "$prior" ]; then
+    snapshot_safe_target "$prior" || return 1
+    [ -d "$webbase/$prior" ] || return 1
+    normalize_client_ui_permissions "$webbase/$prior" || return 1
     ln -sfn "$prior" "$webbase/current-web" || return 1
   else
     rm -f "$webbase/current-web" || return 1
@@ -666,6 +678,7 @@ restore_release_snapshot() {  # $1=snapshot $2=webbase $3=attempted tag — bina
       rm -rf "$rollback_staging" || web_failed=1
       if ! cp -a "$snapshot/web-current" "$rollback_staging"; then web_failed=1; fi
       if [ "$web_failed" -eq 0 ] && ! merge_retained_client_assets "$webbase" "$rollback_staging"; then web_failed=1; fi
+      if [ "$web_failed" -eq 0 ] && ! normalize_client_ui_permissions "$rollback_staging"; then web_failed=1; fi
       if [ "$web_failed" -eq 0 ]; then
         if [ -e "$webbase/$target" ] || [ -L "$webbase/$target" ]; then
           if [ ! -e "$displaced" ] && [ ! -L "$displaced" ]; then

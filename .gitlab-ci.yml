@@ -1,7 +1,7 @@
 # GitLab CI replacement for the former GitHub Actions workflows. Merge requests and main are gated on
 # both canonical workspaces plus the deploy lint contract. Scheduled automation is selected with a typed pipeline input;
 # release preparation and price sync use CI_JOB_TOKEN repository pushes, so no personal access token is
-# stored in CI. See CONTRIBUTING.md for the one project setting that enables those narrowly scoped pushes.
+# stored in CI.
 
 spec:
   inputs:
@@ -185,7 +185,7 @@ publish-release:
     - bun --filter './site' build
     - tar --owner=0 --group=0 --numeric-owner --exclude='deploy/node-box' -czf "deploy-${TAG}.tar.gz" -C core deploy
     - tar --owner=0 --group=0 --numeric-owner -czf "nullsink-node-box-${TAG}.tar.gz" -C core/deploy node-box
-    - tar --owner=0 --group=0 --numeric-owner -czf "nullsink-ui-${TAG}.tar.gz" -C site dist
+    - tar --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -czf "nullsink-ui-${TAG}.tar.gz" -C site dist
     - cp core/deploy/bootstrap-gitlab-release.sh .
     - sha256sum nullsink-proxy-linux-x64 nullsink-ledger-linux-x64 nullsink-payments-linux-x64 nsk-linux-x64 "deploy-${TAG}.tar.gz" "nullsink-node-box-${TAG}.tar.gz" "nullsink-ui-${TAG}.tar.gz" bootstrap-gitlab-release.sh > SHA256SUMS
     - COSIGN_YES=true cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json

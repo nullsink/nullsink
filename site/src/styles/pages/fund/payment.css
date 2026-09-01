@@ -263,12 +263,6 @@
   text-transform: uppercase;
 }
 
-.fund-detected > strong {
-  display: block;
-  margin-top: 9px;
-  font: 800 28px / 1 var(--font-display);
-}
-
 .fund-detected__grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -82,12 +82,12 @@ const providers = modelProviders.map((provider, index) => ({
 
     <dl class="catalogue-contract">
       <div>
-        <dt>Display</dt>
-        <dd>Dated aliases listed in the pricebook are folded only when their rates match the canonical ID.</dd>
+        <dt>Source</dt>
+        <dd>Base model and price data comes from <a href="https://models.dev/" rel="noreferrer noopener">models.dev</a>. nullsink filters the list and normalizes complete rate cards into its committed pricebook. All rates shown are USD per 1M tokens.</dd>
       </div>
       <div>
-        <dt>Running pricebook</dt>
-        <dd><code>GET /v1/models</code> returns configured explicit IDs and rates. Upstream availability may still change.</dd>
+        <dt>Selection</dt>
+        <dd>nullsink chooses the providers shown and projects their configured IDs into this catalogue. <code>GET /v1/models</code> returns the live configured IDs and rates; upstream availability may still change.</dd>
       </div>
     </dl>
 

@@ -571,16 +571,17 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     copyAddressButton.disabled = true;
     detectedSummary.hidden = false;
     paymentDetail.hidden = true;
-    payTitle.textContent = "Payment detected";
-    payIntro.textContent = "Payment instructions are now locked.";
     const relation = status.received && status.expected ? paymentAmountRelation(status.received, status.expected) : null;
-    detectedRelation.textContent = relation === "partial"
+    const relationLabel = relation === "partial"
       ? "Partial payment detected"
       : relation === "over"
         ? "Payment above the quote detected"
         : relation === "exact"
           ? "Exact payment detected"
-          : "Payment was detected earlier";
+          : "Payment detected";
+    payTitle.textContent = relationLabel;
+    payIntro.textContent = "Payment instructions are now locked.";
+    detectedRelation.textContent = relationLabel;
     detectedAmount.textContent = relation && relation !== "none" && status.received && status.unit ? `${status.received} ${status.unit}` : "Seen";
     detectedExpected.textContent = status.expected && status.unit ? `${status.expected} ${status.unit}` : "—";
     detectedConfirmations.textContent = status.state === "finalizing"
@@ -611,13 +612,13 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         title.textContent = recovered ? "Open payment — nothing detected yet" : expired ? "Quote expired; no payment is currently detected." : "No payment detected yet.";
         break;
       case "detected":
-        title.textContent = "Payment detected. Confirmation detail is being restored.";
+        title.textContent = "Restoring confirmation details…";
         break;
       case "confirming":
-        title.textContent = `Payment seen, confirming ${status.confirmations ?? 0}/${status.required ?? "?"}.`;
+        title.textContent = `Confirming ${status.confirmations ?? 0}/${status.required ?? "?"}.`;
         break;
       case "finalizing":
-        title.textContent = "Payment confirmed. Reading the current balance…";
+        title.textContent = "Confirmed. Reading the current balance…";
         break;
       case "closed":
         title.textContent = "Order closed. Reading the current balance…";

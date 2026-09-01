@@ -31,9 +31,13 @@ import FundingProgress from "./FundingProgress.astro";
             <li class="rule">Confirmation time varies by coin and network conditions.</li>
           </ul>
           <p class="funding-rules__note">Summary only. <a href="/terms/" target="_blank" rel="noopener noreferrer">Full terms ↗</a></p>
+          <label class="fund-consent">
+            <input data-terms-input type="checkbox" form="terminal-setup-form" />
+            <span>I understand these funding rules and accept the <a href="/terms/">full terms</a>.</span>
+          </label>
         </section>
 
-        <form data-setup-form novalidate>
+        <form id="terminal-setup-form" data-setup-form novalidate>
           <div class="fund-field existing-key">
             <label for="terminal-existing-key">Existing key <small class="fund-field__optional">optional</small></label>
             <div class="existing-key__control">
@@ -125,10 +129,6 @@ import FundingProgress from "./FundingProgress.astro";
             </fieldset>
           </div>
 
-          <label class="fund-consent">
-            <input data-terms-input type="checkbox" />
-            <span>I understand these funding rules and accept the <a href="/terms/">full terms</a>.</span>
-          </label>
           <div class="fund-actions">
             <button class="fund-button fund-button--primary" data-fund-button type="submit" disabled>Create key</button>
           </div>
@@ -225,8 +225,8 @@ import FundingProgress from "./FundingProgress.astro";
         tabindex="-1"
         hidden
       >
-        <span class="fund-detected__kicker">Payment detected / do not resend</span>
-        <strong data-detected-relation>Payment instructions removed</strong>
+        <span class="fund-detected__kicker">Do not resend</span>
+        <span class="sr-only" data-detected-relation>Payment detected</span>
         <div class="fund-detected__grid">
           <div><span>Received</span><strong data-detected-amount>—</strong></div>
           <div><span>Expected</span><strong data-detected-expected>—</strong></div>

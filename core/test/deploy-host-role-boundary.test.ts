@@ -73,7 +73,6 @@ test("release artifacts physically separate app and node host roles", () => {
   expect(workflow).toContain('tar --owner=0 --group=0 --numeric-owner -czf "nullsink-node-box-${TAG}.tar.gz"');
 
   for (const name of [
-    "node-box/README.md",
     "node-box/lib.sh",
     "node-box/upgrade.sh",
     "node-box/regen-rpcauth.sh",

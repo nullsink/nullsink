@@ -72,11 +72,19 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.ok(amountModulePosition >= 0 && amountModulePosition < amountOutputPosition && amountOutputPosition < railFieldPosition,
     "the amount, price preview, and rail chooser must retain their readable order");
   assert.match(html, /data-amount-presets hidden>[\s\S]*?class="sr-only">Preset credit amounts<\/span>[\s\S]*?role="group" aria-labelledby="terminal-amount-presets-label"/);
+  assert.match(html, /data-terms-input type="checkbox" form="terminal-setup-form"/);
+  const fundingRulesPosition = html.indexOf('class="funding-rules"');
+  const termsInputPosition = html.indexOf("data-terms-input", fundingRulesPosition);
+  const setupFormPosition = html.indexOf('id="terminal-setup-form"');
+  assert.ok(fundingRulesPosition >= 0 && fundingRulesPosition < termsInputPosition && termsInputPosition < setupFormPosition,
+    "terms consent must follow the summarized rules while remaining associated with the setup form");
   assert.doesNotMatch(html, /data-rail-select|<select id="fund-rail"/);
   assert.doesNotMatch(html, /No payment address yet/);
   assert.match(html, /<figure[^>]*data-payment-qr-panel[^>]*hidden>[\s\S]*?data-payment-qr-code/);
   assert.doesNotMatch(html, /data-payment-qr-toggle|Show QR|Hide QR|Exact payment URI|Scan with a compatible wallet/);
-  assert.match(html, /Payment detected \/ do not resend/);
+  assert.match(html, /class="fund-detected__kicker">Do not resend<\/span>/);
+  assert.match(html, /class="sr-only" data-detected-relation>Payment detected<\/span>/);
+  assert.doesNotMatch(html, /Payment detected \/ do not resend/);
   assert.match(html, /Current balance is not a receipt for this individual top-up/);
   assert.match(html, /<span>Requested credit<\/span>/);
   assert.doesNotMatch(html, /Order amount|confirmed order amount/i);

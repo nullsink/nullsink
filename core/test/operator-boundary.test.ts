@@ -39,5 +39,4 @@ test("release and deployment retain only the read-only nsk artifact", () => {
   expect(library).toContain("install_nsk()");
   expect(deploy).toContain('if [ -x "$NSK_WRAPPER_PATH" ]; then install_nsk "$REF"; fi');
   expect(existsSync(`${CORE}/deploy/install-nsk.sh`)).toBe(true);
-  expect(existsSync(`${CORE}/deploy/node-box-runbook.md`)).toBe(false);
 });
