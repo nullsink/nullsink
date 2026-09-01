@@ -66,7 +66,7 @@ code { font:inherit; overflow-wrap:anywhere; }
 .masthead .deck { max-width:780px; margin:25px 0 0; font-size:15px; line-height:1.55; }
 
 .site-footer { display:flex; justify-content:center; margin-top:var(--space-xl); padding:18px 0 0; border-top:1px solid var(--line); }
-.footer-links { display:flex; flex-wrap:wrap; justify-content:center; gap:0 18px; }
+.footer-links { display:flex; flex-wrap:wrap; justify-content:center; gap:4px 18px; }
 .footer-links a { display:inline-flex; min-height:44px; align-items:center; color:var(--signal); font-size:10px; }
 .footer-links a[aria-current="page"] { color:var(--paper); text-decoration-color:var(--signal); text-decoration-thickness:2px; }
 

@@ -66,6 +66,9 @@ test("the terminal launch routes are the complete static document surface", asyn
     assert.match(footer, /href="\/privacy\/"/);
     assert.match(footer, /href="\/terms\/"/);
     assert.match(footer, /href="https:\/\/gitlab\.com\/c99e\/nullsink"/);
+    assert.match(footer, /href="https:\/\/discord\.gg\/zE4jEcgTfS" rel="noreferrer noopener" aria-label="Join nullsink on Discord"/);
+    assert.match(footer, /href="https:\/\/matrix\.to\/#\/#nullsink:matrix\.org" rel="noreferrer noopener" aria-label="Join nullsink on Matrix"/);
+    assert.match(footer, /href="https:\/\/x\.com\/usenullsink" rel="noreferrer noopener" aria-label="Follow nullsink on X \(@usenullsink\)"/);
     assert.match(footer, /href="mailto:admin@nullsink\.is"/);
     assert.match(footer, /href="\/\.well-known\/security\.txt"/);
 
