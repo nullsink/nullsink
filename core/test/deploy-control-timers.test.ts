@@ -8,8 +8,34 @@ const LIB = fileURLToPath(new URL("../deploy/lib.sh", import.meta.url));
 const HARNESS = String.raw`
 set -euo pipefail
 LIB="$1"; MODE="$2"; ACTIVE_TIMERS="$3"
+STATUS_STATES="$4"; BACKUP_STATES="$5"; LABEL_STATES="$6"; CONTROL_SERVICE_DRAIN_TIMEOUT="$7"
 # shellcheck source=/dev/null
 source "$LIB"
+
+STATE_DIR="$(mktemp -d)"
+LOG="$STATE_DIR/systemctl.log"
+trap 'rm -rf "$STATE_DIR"' EXIT
+printf '%s\n' "$STATUS_STATES" | tr ',' '\n' > "$STATE_DIR/status.states"
+printf '%s\n' "$BACKUP_STATES" | tr ',' '\n' > "$STATE_DIR/backup.states"
+printf '%s\n' "$LABEL_STATES" | tr ',' '\n' > "$STATE_DIR/label.states"
+
+next_state() {
+  local unit="$1" state_file state
+  case "$unit" in
+    status-check.service) state_file="$STATE_DIR/status.states" ;;
+    backup.service) state_file="$STATE_DIR/backup.states" ;;
+    nullsink-bitcoin-label-export.service) state_file="$STATE_DIR/label.states" ;;
+    *) return 2 ;;
+  esac
+  state="$(sed -n '1p' "$state_file")"
+  if [ "$(wc -l < "$state_file")" -gt 1 ]; then
+    sed '1d' "$state_file" > "$state_file.next"
+    mv "$state_file.next" "$state_file"
+  fi
+  [ "$state" != introspection-error ] || return 1
+  printf 'ActiveState=%s\n' "${"${"}state%%:*}"
+  printf 'Job=%s\n' "${"${"}state#*:}"
+}
 
 systemctl() {
   local action="$1"
@@ -21,43 +47,109 @@ systemctl() {
       *) return 3 ;;
     esac
   fi
-  printf '%s' "$action"
-  printf ' %s' "$@"
-  printf '\n'
+  printf '%s' "$action" >> "$LOG"
+  printf ' %s' "$@" >> "$LOG"
+  printf '\n' >> "$LOG"
+  if [ "$action" = show ]; then next_state "$1"; fi
 }
+sleep() { :; }
 
-suspend_control_timers
-case "$MODE" in
-  restore) restore_control_timers ;;
-  enable) enable_timers; restore_control_timers ;;
-  *) exit 2 ;;
-esac
+if suspend_control_timers; then suspend_status=0; else suspend_status=$?; fi
+if [ "$suspend_status" -eq 0 ]; then
+  case "$MODE" in
+    restore) restore_control_timers ;;
+    enable) enable_timers; restore_control_timers ;;
+    suspend-only) ;;
+    *) exit 2 ;;
+  esac
+fi
+cat "$LOG"
+printf 'suspend_status=%s ' "$suspend_status"
 printf 'suspended=%s active_count=%s\n' \
   "$CONTROL_TIMERS_SUSPENDED" "${"${"}#CONTROL_TIMERS_WERE_ACTIVE[@]}"
 `;
 
-function run(mode: "restore" | "enable", active: string) {
+function run(
+  mode: "restore" | "enable" | "suspend-only",
+  active: string,
+  statusStates = "inactive:0",
+  backupStates = "inactive:0",
+  labelStates = "inactive:0",
+  timeout = "6",
+) {
   return Bun.spawnSync({
-    cmd: ["bash", "-c", HARNESS, "timer-harness", LIB, mode, active],
+    cmd: [
+      "bash",
+      "-c",
+      HARNESS,
+      "timer-harness",
+      LIB,
+      mode,
+      active,
+      statusStates,
+      backupStates,
+      labelStates,
+      timeout,
+    ],
     stdout: "pipe",
     stderr: "pipe",
   });
 }
 
-test("failure restoration starts only the timer that was active before suspension", () => {
-  const result = run("restore", "status-check.timer");
+test("an admitted one-shot finishes naturally before exact timer restoration", () => {
+  const result = run(
+    "restore",
+    "status-check.timer",
+    "activating:17,active:17,reloading:17,deactivating:17,inactive:0",
+    "inactive:41,inactive:0",
+    "active:82,inactive:0",
+  );
   const output = result.stdout.toString() + result.stderr.toString();
   expect(result.exitCode, output).toBe(0);
   expect(output).toBe(
     [
       "stop status-check.timer backup.timer",
-      "stop status-check.service backup.service",
+      "show status-check.service --property=ActiveState --property=Job --all --no-pager",
+      "show status-check.service --property=ActiveState --property=Job --all --no-pager",
+      "show status-check.service --property=ActiveState --property=Job --all --no-pager",
+      "show status-check.service --property=ActiveState --property=Job --all --no-pager",
+      "show status-check.service --property=ActiveState --property=Job --all --no-pager",
+      "show backup.service --property=ActiveState --property=Job --all --no-pager",
+      "show backup.service --property=ActiveState --property=Job --all --no-pager",
+      "show nullsink-bitcoin-label-export.service --property=ActiveState --property=Job --all --no-pager",
+      "show nullsink-bitcoin-label-export.service --property=ActiveState --property=Job --all --no-pager",
       "stop status-check.timer backup.timer",
       "start status-check.timer",
-      "suspended=0 active_count=0",
+      "suspend_status=0 suspended=0 active_count=0",
       "",
     ].join("\n"),
   );
+  expect(output).not.toContain("stop status-check.service");
+  expect(output).not.toContain("stop backup.service");
+  expect(output).not.toContain("stop nullsink-bitcoin-label-export.service");
+});
+
+test("introspection, unexpected states, and the drain deadline fail closed", () => {
+  for (const [states, timeout, diagnostic] of [
+    ["introspection-error", "3", "could not inspect status-check.service"],
+    ["maintenance:0", "3", "reported unexpected ActiveState 'maintenance'"],
+    ["active:0", "1", "did not finish within 1s"],
+  ]) {
+    const result = run(
+      "suspend-only",
+      "status-check.timer",
+      states,
+      "inactive:0",
+      "inactive:0",
+      timeout,
+    );
+    const output = result.stdout.toString() + result.stderr.toString();
+    expect(result.exitCode, output).toBe(0);
+    expect(output).toContain(diagnostic);
+    expect(output).toContain("start status-check.timer");
+    expect(output).toContain("suspend_status=1 suspended=0 active_count=0");
+    expect(output).not.toContain("reset-failed");
+  }
 });
 
 test("successful reconciliation enables both timers without a duplicate restoration", () => {
@@ -67,10 +159,32 @@ test("successful reconciliation enables both timers without a duplicate restorat
   expect(output).toBe(
     [
       "stop status-check.timer backup.timer",
-      "stop status-check.service backup.service",
+      "show status-check.service --property=ActiveState --property=Job --all --no-pager",
+      "show backup.service --property=ActiveState --property=Job --all --no-pager",
+      "show nullsink-bitcoin-label-export.service --property=ActiveState --property=Job --all --no-pager",
       "enable --now status-check.timer backup.timer",
-      "suspended=0 active_count=0",
+      "suspend_status=0 suspended=0 active_count=0",
       "",
     ].join("\n"),
   );
+});
+
+test("a naturally failed one-shot aborts suspension without clearing its failure", () => {
+  const result = run("suspend-only", "backup.timer", "failed:0");
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, output).toBe(0);
+  expect(output).toContain("!! status-check.service failed while suspending control timers");
+  expect(output).toContain(
+    [
+      "stop status-check.timer backup.timer",
+      "show status-check.service --property=ActiveState --property=Job --all --no-pager",
+      "stop status-check.timer backup.timer",
+      "start backup.timer",
+      "suspend_status=1 suspended=0 active_count=0",
+    ].join("\n"),
+  );
+  expect(output).not.toContain("reset-failed");
+  expect(output).not.toContain("stop status-check.service");
+  expect(output).not.toContain("stop backup.service");
+  expect(output).not.toContain("stop nullsink-bitcoin-label-export.service");
 });

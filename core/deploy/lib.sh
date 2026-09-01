@@ -215,9 +215,80 @@ restart_app() {
 
 CONTROL_TIMERS_SUSPENDED=0
 CONTROL_TIMERS_WERE_ACTIVE=()
+
+wait_control_service_inactive() {  # $1=one-shot unit — wait for natural completion; never terminate its work
+  local unit="$1" snapshot key value state="" job="" seen_state=0 seen_job=0
+  local waited=0 timeout="${CONTROL_SERVICE_DRAIN_TIMEOUT:-300}"
+  [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || {
+    echo "!! CONTROL_SERVICE_DRAIN_TIMEOUT must be a positive integer" >&2
+    return 1
+  }
+  while true; do
+    if ! snapshot="$(systemctl show "$unit" --property=ActiveState --property=Job --all --no-pager 2>/dev/null)"; then
+      echo "!! could not inspect $unit while suspending control timers" >&2
+      return 1
+    fi
+    state=""
+    job=""
+    seen_state=0
+    seen_job=0
+    while IFS='=' read -r key value; do
+      case "$key" in
+        ActiveState)
+          [ "$seen_state" -eq 0 ] || {
+            echo "!! $unit returned duplicate ActiveState while suspending control timers" >&2
+            return 1
+          }
+          state="$value"
+          seen_state=1
+          ;;
+        Job)
+          [ "$seen_job" -eq 0 ] || {
+            echo "!! $unit returned duplicate Job while suspending control timers" >&2
+            return 1
+          }
+          job="$value"
+          seen_job=1
+          ;;
+        *)
+          echo "!! $unit returned an unexpected property while suspending control timers" >&2
+          return 1
+          ;;
+      esac
+    done <<< "$snapshot"
+    if [ "$seen_state" -ne 1 ] || [ "$seen_job" -ne 1 ]; then
+      echo "!! $unit returned an incomplete state snapshot while suspending control timers" >&2
+      return 1
+    fi
+    case "$state" in
+      inactive)
+        case "$job" in
+          ""|0|"[not set]") return 0 ;;
+        esac
+        ;;
+      activating|active|reloading|deactivating) ;;
+      failed)
+        echo "!! $unit failed while suspending control timers" >&2
+        return 1
+        ;;
+      *)
+        echo "!! $unit reported unexpected ActiveState '${state:-<empty>}' while suspending control timers" >&2
+        return 1
+        ;;
+    esac
+    if [ "$waited" -ge "$timeout" ]; then
+      echo "!! $unit did not finish within ${timeout}s while suspending control timers" >&2
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 suspend_control_timers() {
-  # status-check.service and backup.service execute scripts through the live deploy/ path. Stop both timers,
-  # then drain either one-shot before that tree is replaced; otherwise an old unit can race into a new script.
+  # The three control one-shots execute scripts through the live deploy/ path. Stop both timers first to close
+  # admission, then let any active or queued job finish before replacing that tree. Never terminate these jobs:
+  # doing so can hide a failed health check or interrupt a valid backup/label export.
   local unit
   CONTROL_TIMERS_WERE_ACTIVE=()
   for unit in status-check.timer backup.timer; do
@@ -225,7 +296,9 @@ suspend_control_timers() {
   done
   CONTROL_TIMERS_SUSPENDED=1
   systemctl stop status-check.timer backup.timer || { restore_control_timers || true; return 1; }
-  systemctl stop status-check.service backup.service || { restore_control_timers || true; return 1; }
+  for unit in status-check.service backup.service nullsink-bitcoin-label-export.service; do
+    wait_control_service_inactive "$unit" || { restore_control_timers || true; return 1; }
+  done
 }
 
 restore_control_timers() {
@@ -790,7 +863,7 @@ quiesce_release_runtime_for_restore() {
   # pipeline still attempts every independent restoration step and reports the aggregate failure.
   local failed=0
   systemctl stop status-check.timer backup.timer || failed=1
-  systemctl stop status-check.service backup.service || failed=1
+  systemctl stop status-check.service backup.service nullsink-bitcoin-label-export.service || failed=1
   systemctl stop "$LEDGER_UNIT" "$PROXY_UNIT" "$PAYMENTS_UNIT" || failed=1
   return "$failed"
 }

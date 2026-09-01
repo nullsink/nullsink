@@ -385,6 +385,10 @@ test("the release publishes all three service binaries and signs their checksum 
 });
 
 test("deploy drains root one-shots around the live tree and restores only prior active timers on failure", () => {
+  const drain = deployLib.slice(
+    deployLib.indexOf("wait_control_service_inactive()"),
+    deployLib.indexOf("suspend_control_timers()"),
+  );
   const suspend = deployLib.slice(
     deployLib.indexOf("suspend_control_timers()"),
     deployLib.indexOf("restore_control_timers()"),
@@ -394,9 +398,12 @@ test("deploy drains root one-shots around the live tree and restores only prior 
     deployLib.indexOf("enable_timers()"),
   );
   expect(suspend).toContain("systemctl is-active --quiet");
-  expect(suspend.indexOf("systemctl stop status-check.timer backup.timer")).toBeLessThan(
-    suspend.indexOf("systemctl stop status-check.service backup.service"),
-  );
+  expect(suspend).toContain("systemctl stop status-check.timer backup.timer");
+  expect(suspend).toContain('wait_control_service_inactive "$unit"');
+  expect(suspend).not.toContain("systemctl stop status-check.service backup.service");
+  expect(suspend).toContain("nullsink-bitcoin-label-export.service");
+  expect(suspend).not.toContain("systemctl stop nullsink-bitcoin-label-export.service");
+  expect(drain).toContain("--property=ActiveState --property=Job --all --no-pager");
   expect(restore).toContain('systemctl start "${CONTROL_TIMERS_WERE_ACTIVE[@]}"');
   expect(deployScript).toContain("trap deploy_exit_trap EXIT");
   expect(deployScript).toContain("trap - EXIT INT TERM HUP");
