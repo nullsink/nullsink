@@ -19,7 +19,7 @@ StateDirectory=bitcoind
 StateDirectoryMode=0700
 RuntimeDirectory=bitcoind
 
-# bitcoin.conf (created per the runbook) carries: prune=, server=1, rpcbind= + rpcauth=, and wallet=nullsink.
+# bitcoin.conf carries: prune=, server=1, rpcbind= + rpcauth=, and wallet=nullsink.
 # Bind RPC to localhost only (plus the WireGuard tunnel IP on a node box) — NEVER a clearnet-routable
 # address. Run in the foreground for systemd (Type=simple).
 ExecStart=/usr/local/bin/bitcoind -datadir=%S/bitcoind -conf=%S/bitcoind/bitcoin.conf -pid=/run/bitcoind/bitcoind.pid

@@ -48,10 +48,13 @@ test("the Models route contains the compact committed model projection", async (
   assert.match(modelsCss, /\.rate-note\s*\{/);
   assert.match(modelsCss, /\.rate-matrix \.context-tier-row > th,/);
   assert.match(html, /priced IDs/);
-  assert.match(html, /Dated aliases listed in the pricebook are folded only when their rates match/);
-  assert.match(html, /Running pricebook/);
-  assert.match(html, /configured explicit IDs and rates/);
-  assert.match(html, /Upstream availability may still change/);
+  assert.match(html, /href="https:\/\/models\.dev\/"/);
+  assert.match(html, /Base model and price data comes from/);
+  assert.match(html, /normalizes complete rate cards into its committed pricebook/);
+  assert.match(html, /All rates shown are USD per 1M tokens/);
+  assert.match(html, /nullsink chooses the providers shown and projects their configured IDs/);
+  assert.match(html, /live configured IDs and rates/);
+  assert.match(html, /upstream availability may still change/i);
   assert.match(html, /nullsink routes?/);
   assert.doesNotMatch(html, /Compatible routes?/);
   assert.match(html, /data-copy-model=/);

@@ -323,9 +323,6 @@ test("redeploy requires the finalized three-service release floor before any mut
   expect(setup).toContain("v1.14.0 is the permanent migration bridge");
   expect(setup).toContain("prepare_ledger_topology");
   expect(setup).not.toContain("migrate-ledger-service");
-  const deployReadme = readFileSync(deploy("README.md"), "utf8");
-  expect(deployReadme).toContain("**do not run the old");
-  expect(deployReadme).toContain("installed `/opt/nullsink/deploy/deploy.sh`**");
 });
 
 test("Caddy changes are staged and validated before the live file is replaced", () => {
@@ -351,7 +348,7 @@ test("release archives and root extraction cannot inherit the CI runner identity
   ).toBe(3);
   expect(deployLib.match(/tar --no-same-owner -x/g)?.length).toBe(2);
   expect(deployLib).toContain('chown -R root:root "$staging/deploy"');
-  expect(deployLib).toContain('chown -R root:root "$staging"');
+  expect(deployLib).toContain('normalize_client_ui_permissions "$staging"');
 
   const installTree = deployLib.slice(
     deployLib.indexOf("install_deploy_tree()"),

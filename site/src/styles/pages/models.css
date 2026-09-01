@@ -170,8 +170,13 @@ a:hover {
   line-height: 1.45;
 }
 
-.catalogue-contract code {
+.catalogue-contract :is(code, a) {
   color: var(--paper);
+}
+
+.catalogue-contract a:hover,
+.catalogue-contract a:focus-visible {
+  color: var(--signal);
 }
 
 .route-rack {

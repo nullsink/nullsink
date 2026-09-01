@@ -64,6 +64,16 @@ test("two-tag rollback restores every prior target and configuration byte-for-by
   assertExactRollback("two");
 });
 
+test("transaction rollback removes permissive modes from the restored webroot", () => {
+  const result = run("two", "permissive_web");
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, output).toBe(0);
+  expect(output).toContain("result=restored");
+  expect(output).toContain("web_target=web-v1");
+  expect(output).toContain("web_root_mode=755");
+  expect(output).toContain("web_document_mode=644");
+});
+
 test("a rollback-step failure does not short-circuit runtime, timers, or old health verification", () => {
   const result = run("two", "daemon_reload");
   const output = result.stdout.toString() + result.stderr.toString();

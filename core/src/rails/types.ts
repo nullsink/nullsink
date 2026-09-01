@@ -1,6 +1,5 @@
 // The pay-rail contract. A rail mints per-order receive addresses and detects confirmed deposits to them;
-// it never holds spend authority — the box watches, custody stays cold (the "watch-only online, cold
-// custody" invariant; see /docs/trust-model.md). Monero (rails/monero.ts) is the reference
+// it never holds spend authority — the box watches, custody stays cold. Monero (rails/monero.ts) is the reference
 // implementation; Bitcoin (rails/bitcoin.ts) is next, keyed on the same INTEGER per-order index (Monero's
 // subaddress minor index / Bitcoin's HD derivation index). A string order key is only needed for Lightning
 // (payment_hash) and is deferred until then.

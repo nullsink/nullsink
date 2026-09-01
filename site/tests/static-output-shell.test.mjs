@@ -102,6 +102,11 @@ test("the terminal launch routes are the complete static document surface", asyn
     assert.doesNotMatch(html, developmentRoutePattern);
     assert.doesNotMatch(html, developmentCopyPattern);
     assert.doesNotMatch(html, /react|__next|onClick=/i);
+
+    if (route.href === "/") {
+      assert.match(html, /<h1 id="home-title">Anonymous<br>AI API Access<\/h1>/);
+      assert.doesNotMatch(html, /AI API Access\.<br>No account/);
+    }
   }
 });
 

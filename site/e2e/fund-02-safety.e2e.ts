@@ -3,6 +3,7 @@ import { beginNewKey, expectAxeClean, requestNewQuote } from "./fund-helpers";
 
 test.describe("Fund money-safety scenarios", () => {
   for (const scenario of [
+    { mode: "confirming", relation: "Exact payment detected" },
     { mode: "partial", relation: "Partial payment detected" },
     { mode: "overpaid", relation: "Payment above the quote detected" },
   ] as const) {
@@ -11,8 +12,10 @@ test.describe("Fund money-safety scenarios", () => {
       await requestNewQuote(page, fundMock, scenario.mode);
       await expect(page.locator("[data-detected-summary]")).toBeVisible();
       await expect(page.locator("[data-detected-relation]")).toHaveText(scenario.relation);
+      await expect(page.locator("[data-detected-relation]")).toHaveClass("sr-only");
+      await expect(page.locator("[data-pay-title]")).toHaveText(scenario.relation);
       await expect(page.locator("[data-payable]")).toBeHidden();
-      await expect(page.locator("[data-payment-status]")).toContainText("confirming");
+      await expect(page.locator("[data-payment-status]")).toContainText(/confirming/i);
       await expect(page.locator("[data-detected-summary]")).toContainText(/do not resend/i);
     });
   }

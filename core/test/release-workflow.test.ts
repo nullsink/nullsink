@@ -11,7 +11,6 @@ const branchPush = fileURLToPath(new URL("../../.gitlab/scripts/push-merge-reque
 const rootPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
 const sitePackage = fileURLToPath(new URL("../../site/package.json", import.meta.url));
 const gitLabBootstrap = fileURLToPath(new URL("../deploy/bootstrap-gitlab-release.sh", import.meta.url));
-const deployReadme = fileURLToPath(new URL("../deploy/README.md", import.meta.url));
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
 const siteRoot = fileURLToPath(new URL("../../site", import.meta.url));
 
@@ -157,7 +156,7 @@ describe("GitLab release pipeline", () => {
 
     expect(releaseJob).toContain("bun --filter './site' build");
     expect(releaseJob).toContain(
-      'tar --owner=0 --group=0 --numeric-owner -czf "nullsink-ui-${TAG}.tar.gz" -C site dist',
+      "tar --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -czf \"nullsink-ui-${TAG}.tar.gz\" -C site dist",
     );
     expect(releaseJob).not.toContain("client/src/version.ts");
     expect(releaseJob).not.toContain("bun --filter './client' build");
@@ -248,25 +247,4 @@ describe("GitLab release pipeline", () => {
     expect(bootstrap).not.toContain('bash /opt/nullsink/deploy/deploy.sh "$tag"');
   });
 
-  test("documents the verified target-bundle bridge before ordinary canonical-site deploys", () => {
-    const readme = readFileSync(deployReadme, "utf8");
-    const sectionStart = readme.indexOf("### First canonical-site release (GitLab bridge required)");
-    const sectionEnd = readme.indexOf("\n### ", sectionStart + 4);
-    const section = readme.slice(sectionStart, sectionEnd < 0 ? undefined : sectionEnd);
-    const verifyBridge = section.indexOf("sha256sum --check --ignore-missing SHA256SUMS");
-    const runBridge = section.indexOf('sudo bash "$bootstrap_dir/bootstrap-gitlab-release.sh" "$tag"');
-    const ordinaryDeploy = section.indexOf("sudo /opt/nullsink/deploy/deploy.sh vX.Y.Z");
-    const prepare = section.indexOf("sudo /opt/nullsink/deploy/migrate-service-isolation.sh --prepare");
-
-    expect(sectionStart).toBeGreaterThan(-1);
-    expect(section).toMatch(/do not run the old\s+installed `\/opt\/nullsink\/deploy\/deploy\.sh`/);
-    expect(section).toContain("temporary verified target bundle");
-    expect(prepare).toBeGreaterThan(-1);
-    expect(prepare).toBeLessThan(verifyBridge);
-    expect(verifyBridge).toBeGreaterThan(-1);
-    expect(runBridge).toBeGreaterThan(verifyBridge);
-    expect(ordinaryDeploy).toBeGreaterThan(runBridge);
-    expect(section).toContain("refuse without installing the target deploy tree or another release asset");
-    expect(section).not.toContain("then exits before changing units");
-  });
 });

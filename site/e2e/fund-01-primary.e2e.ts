@@ -31,6 +31,11 @@ test.describe("Fund primary paths", () => {
     const bitcoin = page.locator("[data-rail-option][value='bitcoin']");
     await expect(monero.locator("xpath=..")).toContainText("Private by default");
     await expect(bitcoin.locator("xpath=..")).toContainText("Public ledger");
+    await page.locator("[data-terms-input]").focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator(".fund-consent a")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("[data-key-input]")).toBeFocused();
     await amountInput.focus();
     for (const amount of ["$10", "$25", "$50", "$100"]) {
       await page.keyboard.press("Tab");
@@ -42,7 +47,7 @@ test.describe("Fund primary paths", () => {
     await expect(bitcoin).toBeChecked();
     await expect(bitcoin).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(page.locator("[data-terms-input]")).toBeFocused();
+    await expect(page.locator("[data-fund-button]")).toBeFocused();
 
     await page.locator("[data-terms-input]").check();
     await page.locator("[data-fund-button]").click();
@@ -217,7 +222,7 @@ test.describe("Fund primary paths", () => {
     await page.locator("[data-key-input]").fill(FUND_MOCK_DEMO_KEY);
     await page.locator("[data-recover-button]").click();
 
-    await expect(page.locator("[data-recovery-status]")).toContainText("confirming");
+    await expect(page.locator("[data-recovery-status]")).toContainText(/confirming/i);
     await expect(page.locator("[data-recovery-expiry-row]")).toBeHidden();
   });
 });
