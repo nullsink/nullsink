@@ -260,9 +260,10 @@
 .fund-price-preview__total {
   display: flex;
   min-height: 27px;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 2px 8px;
+  align-items: baseline;
   padding: 3px 0;
 }
 

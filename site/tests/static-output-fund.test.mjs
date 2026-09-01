@@ -72,12 +72,8 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.ok(amountModulePosition >= 0 && amountModulePosition < amountOutputPosition && amountOutputPosition < railFieldPosition,
     "the amount, price preview, and rail chooser must retain their readable order");
   assert.match(html, /data-amount-presets hidden>[\s\S]*?class="sr-only">Preset credit amounts<\/span>[\s\S]*?role="group" aria-labelledby="terminal-amount-presets-label"/);
-  assert.match(html, /data-terms-input type="checkbox" form="terminal-setup-form"/);
-  const fundingRulesPosition = html.indexOf('class="funding-rules"');
-  const termsInputPosition = html.indexOf("data-terms-input", fundingRulesPosition);
-  const setupFormPosition = html.indexOf('id="terminal-setup-form"');
-  assert.ok(fundingRulesPosition >= 0 && fundingRulesPosition < termsInputPosition && termsInputPosition < setupFormPosition,
-    "terms consent must follow the summarized rules while remaining associated with the setup form");
+  assert.match(html, /data-rail-field[\s\S]*?data-terms-input type="checkbox"/);
+  assert.doesNotMatch(html, /data-terms-input[^>]*\sform=/);
   assert.doesNotMatch(html, /data-rail-select|<select id="fund-rail"/);
   assert.doesNotMatch(html, /No payment address yet/);
   assert.match(html, /<figure[^>]*data-payment-qr-panel[^>]*hidden>[\s\S]*?data-payment-qr-code/);
@@ -161,6 +157,7 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundCss, /\.fund-price-preview\s*\{[^}]*display:\s*grid[^}]*min-height:\s*54px[^}]*color:\s*var\(--muted\)[^}]*font-size:\s*10px/);
   assert.match(fundCss, /\.fund-price-preview__fee > :first-child,\s*\.fund-price-preview__total > :first-child\s*\{[^}]*font-size:\s*10px[^}]*font-weight:\s*900/);
   assert.match(fundCss, /\.fund-price-preview strong\s*\{[^}]*padding:\s*2px 4px[^}]*color:\s*var\(--paper\)[^}]*font-size:\s*13px[^}]*font-weight:\s*900/);
+  assert.match(fundCss, /\.fund-price-preview__fee,\s*\.fund-price-preview__total\s*\{[^}]*flex-wrap:\s*wrap[^}]*justify-content:\s*flex-start[^}]*align-items:\s*baseline/);
   assert.match(fundCss, /\.fund-price-preview__total strong\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.amount-presets__list button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.fund-field > label \.fund-field__optional\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);

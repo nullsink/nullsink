@@ -51,7 +51,8 @@ test("the Models route contains the compact committed model projection", async (
   assert.match(html, /href="https:\/\/models\.dev\/"/);
   assert.match(html, /Base model and price data comes from/);
   assert.match(html, /normalizes complete rate cards into its committed pricebook/);
-  assert.match(html, /All rates shown are USD per 1M tokens/);
+  assert.match(html, /class="catalogue-rate-unit">All rates shown are USD per 1M tokens\.<\/span>/);
+  assert.match(modelsCss, /\.catalogue-rate-unit\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)[^}]*font-weight:\s*900/);
   assert.match(html, /nullsink chooses the providers shown and projects their configured IDs/);
   assert.match(html, /live configured IDs and rates/);
   assert.match(html, /upstream availability may still change/i);
