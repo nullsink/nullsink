@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.3](https://gitlab.com/c99e/nullsink/-/compare/v1.15.2...v1.15.3) (2026-09-01)
+
+### Bug Fixes
+
+* **site:** harden static releases and simplify launch surfaces ([89e992a](https://gitlab.com/c99e/nullsink/-/commit/89e992a41f45a102177445696f8e4482e951aab0))
+
 ## [1.15.2](https://gitlab.com/c99e/nullsink/-/compare/v1.15.1...v1.15.2) (2026-08-30)
 
 ### Bug Fixes
