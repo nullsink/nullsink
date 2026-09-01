@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.4](https://gitlab.com/c99e/nullsink/-/compare/v1.15.3...v1.15.4) (2026-09-01)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([21385f0](https://gitlab.com/c99e/nullsink/-/commit/21385f06d1067edc8bb0783007ad6972916e9215))
+* **site:** refine funding summary and rate note ([536b080](https://gitlab.com/c99e/nullsink/-/commit/536b08077c471409337ca071af400aa3410c5d6f))
+
 ## [1.15.3](https://gitlab.com/c99e/nullsink/-/compare/v1.15.2...v1.15.3) (2026-09-01)
 
 ### Bug Fixes
