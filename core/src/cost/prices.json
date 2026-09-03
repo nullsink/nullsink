@@ -135,6 +135,14 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
+  "glm-5-3-flash": {
+    "provider": "tinfoil",
+    "input": 0.4,
+    "output": 1.25,
+    "cache_read": 0.1,
+    "cache_write": 0,
+    "cache_write_1h": 0
+  },
   "gpt-3.5-turbo": {
     "provider": "openai",
     "input": 0.5,
