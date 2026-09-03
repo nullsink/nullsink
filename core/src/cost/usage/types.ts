@@ -2,11 +2,12 @@
 // both providers' adapters conform to. Provider-agnostic, so the handler that drives scanners stays so too.
 import type { Usage } from "../pricing";
 
+// Provenance, not completeness: provider-reported usage may be cumulative rather than final.
 export type UsageEvidence = "reported" | "estimated";
 export type Metered = { model: string; usage: Usage; evidence: UsageEvidence } | null;
 
 // The streaming-meter seam: feed decoded chunks as they pass to the client, read result() at termination.
-// `evidenced_only` is used for provider failures and shutdown: exact provider usage is always returned, but
+// `evidenced_only` is used for provider failures and shutdown: provider usage is always returned, but
 // an OpenAI fallback exists only after visible output. This prevents a metadata-only frame from becoming a
 // charge when nullsink/provider caused termination. Anthropic ignores the mode because every snapshot is
 // provider-reported.

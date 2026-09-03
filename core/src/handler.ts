@@ -224,8 +224,8 @@ class LedgerSettlementError extends Error {
 type StreamTerminalCause = "complete" | "upstream_error" | "upstream_timeout" | "client_cancel" | "deadline" | "shutdown_drain";
 type StreamSettlementDecision =
   | { outcome: "served"; cost: number }
-  | { outcome: "partial"; cost: number }
-  | { outcome: "upstream_partial"; cost: number; evidence: UsageEvidence }
+  | { outcome: "partial"; cost: number; cause: metrics.StreamPartialCause; evidence: UsageEvidence }
+  | { outcome: "upstream_partial"; cost: number; cause: metrics.StreamPartialCause; evidence: UsageEvidence }
   | { outcome: "upstream_aborted"; cost: 0 }
   | { outcome: "shutdown_aborted"; cost: 0 }
   | { outcome: "unmetered_complete"; cost: 0 };
@@ -245,8 +245,12 @@ function decideStreamSettlement(input: {
   const upstreamFailed = cause === "upstream_error" || cause === "upstream_timeout" || upstreamErrored;
   if (metered) {
     const cost = priceUsage(metered.model, metered.usage, requestModel);
-    if (upstreamFailed) return { outcome: "upstream_partial", cost, evidence: metered.evidence };
-    return { outcome: cause === "complete" ? "served" : "partial", cost };
+    if (upstreamFailed) {
+      const partialCause = cause === "upstream_timeout" ? "upstream_timeout" : "upstream_error";
+      return { outcome: "upstream_partial", cost, cause: partialCause, evidence: metered.evidence };
+    }
+    if (cause === "complete") return { outcome: "served", cost };
+    return { outcome: "partial", cost, cause, evidence: metered.evidence };
   }
   if (upstreamFailed) return { outcome: "upstream_aborted", cost: 0 };
   if (cause === "client_cancel" || cause === "deadline") {
@@ -256,7 +260,7 @@ function decideStreamSettlement(input: {
       cache_creation_input_tokens: 0,
       cache_read_input_tokens: 0,
     }, requestModel);
-    return { outcome: "partial", cost };
+    return { outcome: "partial", cost, cause, evidence: "estimated" };
   }
   if (cause === "shutdown_drain") return { outcome: "shutdown_aborted", cost: 0 };
   return { outcome: "unmetered_complete", cost: 0 };
@@ -557,12 +561,12 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
                 break;
               case "partial":
                 charged = await billActual(decision.cost);
-                metrics.recordServedPartial();
+                metrics.recordServedPartial(decision.cause, decision.evidence, charged);
                 break;
               case "upstream_partial":
                 charged = await billActual(decision.cost);
                 log.warn("upstream", `${failureLabel} (provider=${provider.id} path=${provider.upstreamPath}) — billed ${decision.evidence} partial`);
-                metrics.recordServedPartial();
+                metrics.recordServedPartial(decision.cause, decision.evidence, charged);
                 if (terminalCause === "upstream_timeout") metrics.recordFailure("streamTimeout");
                 metrics.recordFailure(
                   decision.evidence === "reported" ? "streamReported" : "streamEstimated",

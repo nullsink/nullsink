@@ -38,6 +38,10 @@
 //                          orthogonal to the reported/estimated/refunded settlement evidence above
 //       bufferedInputFloor buffered HTTP received 2xx headers, then its body broke; caller got 502 and paid
 //                          the conservative input floor (count + microdollars)
+//   streamPartial.* — aggregate detail for the existing servedPartial outcome, not every incomplete response.
+//     Cause and evidence are separate totals: they cannot attribute estimated charges to a specific cause.
+//     client_cancel observes downstream cancellation, not intent. Evidence is reported usage or a local
+//     estimate (including input-only floors); microdollars are effective user charges, not provider losses.
 //   reject.*   — LOCAL shedding WE did, before/without an upstream call (our own limits, not the vendor):
 //       buy       /buy global rate-limit 429
 //       read      /balance + /order-status + /rails read-throttle 429
@@ -87,6 +91,8 @@
 //
 // All aggregate, no identity. More counters extend this the same way.
 
+import type { UsageEvidence } from "./cost/usage/types";
+
 export type UpstreamKind = "throttle" | "server" | "auth" | "billing" | "timeout" | "unreachable" | "relayed4xx" | "notfound" | "other";
 export type RejectKind = "buy" | "read" | "orders";
 export type BillKind = "refundedInFull" | "holdExceeded";
@@ -94,6 +100,7 @@ export type GateKind = "auth" | "request" | "model" | "premium" | "funds";
 export type BalanceKind = "ok" | "unknown" | "throttled" | "error";
 export type CreditKind = "enqueued" | "acked" | "alreadyApplied" | "blocked";
 export type FailureKind = "streamReported" | "streamEstimated" | "streamRefunded" | "streamTimeout" | "bufferedInputFloor";
+export type StreamPartialCause = "client_cancel" | "deadline" | "shutdown_drain" | "upstream_error" | "upstream_timeout";
 type ChargedFailure = { count: number; micros: number };
 type FailureMetrics = {
   streamReported: ChargedFailure;
@@ -101,6 +108,10 @@ type FailureMetrics = {
   streamRefunded: number;
   streamTimeout: number;
   bufferedInputFloor: ChargedFailure;
+};
+type StreamPartialMetrics = {
+  cause: Record<StreamPartialCause, number>;
+  evidence: Record<UsageEvidence, ChargedFailure>;
 };
 
 const upstream = { throttle: 0, server: 0, auth: 0, billing: 0, timeout: 0, unreachable: 0, relayed4xx: 0, notfound: 0, other: 0 };
@@ -115,6 +126,13 @@ const failure: FailureMetrics = {
   streamRefunded: 0,
   streamTimeout: 0,
   bufferedInputFloor: { count: 0, micros: 0 },
+};
+const streamPartial: StreamPartialMetrics = {
+  cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+  evidence: {
+    reported: { count: 0, micros: 0 },
+    estimated: { count: 0, micros: 0 },
+  },
 };
 let requests = 0; // metered requests forwarded upstream (post-gates)
 let served = 0; // of those, the ones we billed cleanly (a 2xx we metered actual usage on)
@@ -179,8 +197,13 @@ export function recordServed(): void {
 }
 
 // One non-clean stream billed from evidenced usage, a conservative visible-work estimate, or an input floor.
-export function recordServedPartial(): void {
+// Update the primary outcome and both detail marginals atomically so each detail family always reconciles to
+// servedPartial. `micros` is the effective debit after the hold clamp, never the pre-clamp requested cost.
+export function recordServedPartial(cause: StreamPartialCause, evidence: UsageEvidence, micros: number): void {
   servedPartial += 1;
+  streamPartial.cause[cause] += 1;
+  streamPartial.evidence[evidence].count += 1;
+  streamPartial.evidence[evidence].micros += Math.max(0, micros);
 }
 
 // One upstream-failed stream with no usage evidence, or shutdown drain before usage, refunded in full.
@@ -216,6 +239,7 @@ export type MetricsSnapshot = {
   balance: { ok: number; unknown: number; throttled: number; error: number };
   credit: { enqueued: number; acked: number; alreadyApplied: number; blocked: number };
   failure: FailureMetrics;
+  streamPartial: StreamPartialMetrics;
   requests: number;
   served: number;
   servedPartial: number;
@@ -240,6 +264,13 @@ export function snapshot(): MetricsSnapshot {
       streamRefunded: failure.streamRefunded,
       streamTimeout: failure.streamTimeout,
       bufferedInputFloor: { ...failure.bufferedInputFloor },
+    },
+    streamPartial: {
+      cause: { ...streamPartial.cause },
+      evidence: {
+        reported: { ...streamPartial.evidence.reported },
+        estimated: { ...streamPartial.evidence.estimated },
+      },
     },
     requests, served, servedPartial, streamAborted,
     peakStreams, peakOpenOrders, peakOutbox, maxOutboxAgeMs, recoveredHolds, windowStart,
@@ -278,6 +309,20 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   // streamed money LEAK is bill:refunded, in the problem segment above).
   if (m.servedPartial) routine.push(`stream:partial=${m.servedPartial}`);
   if (m.streamAborted) routine.push(`stream:aborted=${m.streamAborted}`);
+  if (m.streamPartial.cause.client_cancel) routine.push(`partial:cause-client=${m.streamPartial.cause.client_cancel}`);
+  if (m.streamPartial.cause.deadline) routine.push(`partial:cause-deadline=${m.streamPartial.cause.deadline}`);
+  if (m.streamPartial.cause.shutdown_drain) routine.push(`partial:cause-drain=${m.streamPartial.cause.shutdown_drain}`);
+  if (m.streamPartial.cause.upstream_error) routine.push(`partial:cause-upstream=${m.streamPartial.cause.upstream_error}`);
+  if (m.streamPartial.cause.upstream_timeout) routine.push(`partial:cause-timeout=${m.streamPartial.cause.upstream_timeout}`);
+  const evidence = (
+    key: UsageEvidence,
+    value: ChargedFailure,
+  ) => {
+    if (!value.count) return;
+    routine.push(`partial:evidence-${key}=${value.count}`, `partial:evidence-${key}-microusd=${value.micros}`);
+  };
+  evidence("reported", m.streamPartial.evidence.reported);
+  evidence("estimated", m.streamPartial.evidence.estimated);
   // Detail-only accepted-failure telemetry. It lets us measure whether a more elaborate reconciliation
   // architecture is warranted without creating per-request state or changing the primary req identity.
   if (m.failure.streamTimeout) routine.push(`failure:stream-timeout=${m.failure.streamTimeout}`);
@@ -339,6 +384,9 @@ export function reset(nowMs: number): void {
   failure.streamRefunded = 0;
   failure.streamTimeout = 0;
   failure.bufferedInputFloor.count = failure.bufferedInputFloor.micros = 0;
+  streamPartial.cause.client_cancel = streamPartial.cause.deadline = streamPartial.cause.shutdown_drain = streamPartial.cause.upstream_error = streamPartial.cause.upstream_timeout = 0;
+  streamPartial.evidence.reported.count = streamPartial.evidence.reported.micros = 0;
+  streamPartial.evidence.estimated.count = streamPartial.evidence.estimated.micros = 0;
   requests = 0;
   served = 0;
   servedPartial = 0;

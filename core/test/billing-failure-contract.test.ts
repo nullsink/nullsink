@@ -276,8 +276,11 @@ test("SSE contract · Anthropic reports cumulative usage then transport breaks �
     const expected = contractCost(model, reported);
     expect(debit(balances, token)).toBe(expected);
     expect(holdsCount(balances)).toBe(0);
-    expect(metrics.snapshot().failure.streamReported).toEqual({ count: 1, micros: expected });
-    expect(reconciledOutcomeCount()).toBe(metrics.snapshot().requests);
+    const snapshot = metrics.snapshot();
+    expect(snapshot.failure.streamReported).toEqual({ count: 1, micros: expected });
+    expect(snapshot.streamPartial.cause.upstream_error).toBe(1);
+    expect(snapshot.streamPartial.evidence.reported).toEqual({ count: 1, micros: expected });
+    expect(reconciledOutcomeCount()).toBe(snapshot.requests);
   } finally {
     logSpy.mockRestore();
   }
@@ -314,6 +317,8 @@ test("SSE observability · timeout after reported usage is concise, private, and
     expect(snapshot.failure.streamReported).toEqual({ count: 1, micros: expected });
     expect(snapshot.failure.streamTimeout).toBe(1);
     expect(snapshot.upstream.timeout).toBe(0); // secondary annotation: the request is already stream:partial
+    expect(snapshot.streamPartial.cause.upstream_timeout).toBe(1);
+    expect(snapshot.streamPartial.evidence.reported).toEqual({ count: 1, micros: expected });
     expect(reconciledOutcomeCount()).toBe(snapshot.requests);
     expect(String(downstreamReason)).not.toContain(rawReason);
 
@@ -352,6 +357,8 @@ test("SSE observability · timeout with visible OpenAI output identifies estimat
     expect(debit(balances, token)).toBe(expected);
     expect(snapshot.failure.streamEstimated).toEqual({ count: 1, micros: expected });
     expect(snapshot.failure.streamTimeout).toBe(1);
+    expect(snapshot.streamPartial.cause.upstream_timeout).toBe(1);
+    expect(snapshot.streamPartial.evidence.estimated).toEqual({ count: 1, micros: expected });
     expect(reconciledOutcomeCount()).toBe(snapshot.requests);
     expect(logSpy.mock.calls.map((call) => String(call[0])).join("\n"))
       .toContain("stream timed out after 600s (provider=openai path=/v1/chat/completions) — billed estimated partial");
@@ -547,9 +554,12 @@ test("Metrics contract · failure charge dollars equal the hold-clamped ledger d
 
     const raw = JSON.stringify(body);
     const hold = byteBoundHold({ model: body.model, raw, body, maxTokens: body.max_completion_tokens }).micros;
+    const snapshot = metrics.snapshot();
     expect(debit(balances, token)).toBe(hold);
-    expect(metrics.snapshot().failure.streamReported).toEqual({ count: 1, micros: hold });
-    expect(metrics.snapshot().bill.holdExceeded).toBe(1);
+    expect(snapshot.failure.streamReported).toEqual({ count: 1, micros: hold });
+    expect(snapshot.streamPartial.cause.upstream_error).toBe(1);
+    expect(snapshot.streamPartial.evidence.reported).toEqual({ count: 1, micros: hold });
+    expect(snapshot.bill.holdExceeded).toBe(1);
     expect(holdsCount(balances)).toBe(0);
   } finally {
     logSpy.mockRestore();

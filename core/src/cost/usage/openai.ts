@@ -115,7 +115,7 @@ export function openaiChatScanner(ctx: ScannerCtx): UsageScanner {
     },
 
     result(mode?: "evidenced_only"): Metered {
-      if (finalUsage) return { model: model ?? ctx.model, usage: finalUsage, evidence: "reported" }; // clean close → exact
+      if (finalUsage) return { model: model ?? ctx.model, usage: finalUsage, evidence: "reported" }; // compatible hosts may report cumulative usage
       if (!sawAny) return null;
       // OpenAI reports usage only in the terminal chunk. If the upstream fails after visible text, bill a
       // conservative estimate of work the caller actually received: counted/discounted input plus visible output.
@@ -207,7 +207,7 @@ export function openaiResponsesScanner(ctx: ScannerCtx): UsageScanner {
     },
 
     result(mode?: "evidenced_only"): Metered {
-      if (finalUsage) return { model: model ?? ctx.model, usage: finalUsage, evidence: "reported" }; // clean close → exact
+      if (finalUsage) return { model: model ?? ctx.model, usage: finalUsage, evidence: "reported" };
       if (!sawAny) return null;
       if (mode === "evidenced_only") {
         if (contentChars === 0) return null;
