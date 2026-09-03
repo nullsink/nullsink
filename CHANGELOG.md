@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.16.0](https://gitlab.com/c99e/nullsink/-/compare/v1.15.4...v1.16.0) (2026-09-03)
+
+### Features
+
+* **observability:** classify partial streams ([f35b438](https://gitlab.com/c99e/nullsink/-/commit/f35b4385650eaa132e110dd4eb553d9cbfeaf0f2))
+
+### Bug Fixes
+
+* **site:** separate footer socials and term highlights ([c2b7f68](https://gitlab.com/c99e/nullsink/-/commit/c2b7f6819fb6851725b6d2805cadb3be66061212))
+* **deploy:** bound release downloads ([a79bdc8](https://gitlab.com/c99e/nullsink/-/commit/a79bdc8815c5dc2be3ce2a4cd8029b77b48d1dcb))
+
 ## [1.15.4](https://gitlab.com/c99e/nullsink/-/compare/v1.15.3...v1.15.4) (2026-09-01)
 
 ### Bug Fixes
