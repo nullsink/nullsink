@@ -19,6 +19,8 @@ SERVICE_ISOLATION_FINALIZED_MARKER="${SERVICE_ISOLATION_FINALIZED_MARKER:-/etc/n
 # for tags published before the forge migration; new releases are published only on GitLab.
 RELEASE_BASE_URL="${RELEASE_BASE_URL:-https://gitlab.com/c99e/nullsink/-/releases}"
 LEGACY_RELEASE_BASE_URL="${LEGACY_RELEASE_BASE_URL:-https://github.com/nullsink/nullsink/releases/download}"
+RELEASE_FETCH_CONNECT_TIMEOUT_SECONDS=10
+RELEASE_FETCH_MAX_TIME_SECONDS=600
 
 artifact_source_contract_for_tag() {  # $1=release tag — immutable forge boundary
   # Only releases actually published on the retired forge may use it as a compatibility source. v1.14.2
@@ -47,24 +49,52 @@ artifact_source_contract_for_tag() {  # $1=release tag — immutable forge bound
   return 1
 }
 
+# Download one release asset with bounded waits and useful interactive progress. Non-interactive deploys keep
+# curl quiet so their logs contain only the stable per-asset line and any actionable error. A failed curl may
+# leave partial bytes at -o, so always remove the destination before returning failure.
+fetch_release_asset_url() {  # $1=source label $2=asset $3=url $4=destination
+  local source_label="$1" asset="$2" url="$3" dest="$4"
+  local -a curl_args=(
+    --fail
+    --location
+    --show-error
+    --connect-timeout "$RELEASE_FETCH_CONNECT_TIMEOUT_SECONDS"
+    --max-time "$RELEASE_FETCH_MAX_TIME_SECONDS"
+  )
+  if [ -t 2 ]; then
+    curl_args+=(--progress-bar)
+  else
+    curl_args+=(--silent)
+  fi
+
+  printf '    -> fetching %s from %s\n' "$asset" "$source_label" >&2
+  if curl "${curl_args[@]}" "$url" -o "$dest"; then
+    return 0
+  fi
+  rm -f -- "$dest"
+  return 1
+}
+
 # Fetch one PUBLIC Release asset $2 for tag $1 into dir $3. GitLab's direct asset links are backed by its
 # Generic Package registry and need no auth. Only releases through v1.14.1 may fall back to GitHub; every
 # GitLab-era release is GitLab-only and a GitLab miss fails closed. Callers still `test -f` + `verify_sums`.
 fetch_asset() {
   local tag="$1" asset="$2" dest="$3/$2" contract
   contract="$(artifact_source_contract_for_tag "$tag")" || {
+    rm -f -- "$dest"
     echo "    !! release $tag has no supported artifact-source contract" >&2
     return 1
   }
-  if curl -fsSL "$RELEASE_BASE_URL/$tag/downloads/$asset" -o "$dest"; then
+  if fetch_release_asset_url \
+    GitLab "$asset" "$RELEASE_BASE_URL/$tag/downloads/$asset" "$dest"; then
     return 0
   fi
-  rm -f -- "$dest"
   if [ "$contract" = gitlab-only ]; then
     echo "    !! GitLab-only release $tag is unavailable; retired GitHub fallback is disabled" >&2
     return 1
   fi
-  curl -fsSL "$LEGACY_RELEASE_BASE_URL/$tag/$asset" -o "$dest"
+  fetch_release_asset_url \
+    'retired GitHub' "$asset" "$LEGACY_RELEASE_BASE_URL/$tag/$asset" "$dest"
 }
 
 # Verify downloaded assets against a SHA256SUMS in $1, running from that dir. The checksum is the ONLY thing
