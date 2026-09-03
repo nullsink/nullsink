@@ -75,7 +75,7 @@ describe("funding API boundary", () => {
     expect(getRails()).rejects.toMatchObject({ kind: "invalid_response" });
   });
 
-  test("quote and status requests carry only the derived hash plus order-scoping data", async () => {
+  test("quote and zero-confirmation status requests carry only the derived hash plus order-scoping data", async () => {
     const requests: Array<{ path: string; init?: RequestInit }> = [];
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ path: String(input), init });
@@ -88,12 +88,12 @@ describe("funding API boundary", () => {
         confirmations_required: 3,
         expires_at: Date.now() + 60_000,
       }));
-      return Promise.resolve(json({ state: "confirming", confirmations: 1, required: 3, received: "0.00010000", expected: "0.00010000", unit: "BTC" }));
+      return Promise.resolve(json({ state: "confirming", confirmations: 0, required: 3, received: "0.00010000", expected: "0.00010000", unit: "BTC" }));
     }) as typeof fetch;
 
     const hash = "a".repeat(64);
     await requestQuote(hash, 10, "bitcoin");
-    await getOrderStatus(hash, "bc1q-test-address");
+    expect(await getOrderStatus(hash, "bc1q-test-address")).toMatchObject({ state: "confirming", confirmations: 0 });
 
     expect(JSON.parse(String(requests[0]?.init?.body))).toEqual({ hash, credit_usd: 10, rail: "bitcoin" });
     expect(JSON.parse(String(requests[1]?.init?.body))).toEqual({ hash, address: "bc1q-test-address" });
