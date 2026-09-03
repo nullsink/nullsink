@@ -10,6 +10,9 @@ test.describe("Fund primary paths", () => {
     const preset10 = page.getByRole("button", { name: "$10", exact: true });
     const preset25 = page.getByRole("button", { name: "$25", exact: true });
     const preset100 = page.getByRole("button", { name: "$100", exact: true });
+    await expect(page.locator(".rule-highlight")).toHaveCount(2);
+    await expect(page.locator(".rule-highlight").first()).toHaveCSS("background-color", "rgb(51, 71, 245)");
+    await expect(page.locator(".rule-highlight").first()).toHaveCSS("color", "rgb(236, 236, 230)");
     await expect(page.locator(".fund-field__optional")).toHaveCSS("background-color", "rgb(229, 255, 0)");
     await expect(page.locator(".fund-field__limit > span")).toHaveText(["MIN", "MAX"]);
     await expect(amountPresets).toHaveText(["$10", "$25", "$50", "$100"]);
