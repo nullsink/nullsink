@@ -7,6 +7,7 @@ import { priceUsage } from "../src/cost";
 import { byteBoundHold } from "../src/hold";
 import { hashToken, openDb } from "../src/ledger/db";
 import { localMeteringLedger, type MeteringLedgerPort } from "../src/ledger/port";
+import * as metrics from "../src/metrics";
 
 const MODEL = "claude-opus-4-8";
 const INITIAL = 10_000_000_000;
@@ -224,6 +225,8 @@ test("stream terminal races join one settlement promise and stay registered unti
 });
 
 test("a rejected stream settlement stays registered and retries the identical operation", async () => {
+  metrics.reset(0);
+  const emptyPartial = metrics.snapshot().streamPartial;
   const store = openDb(":memory:");
   const local = localMeteringLedger(store);
   const token = "pr_async_stream_retry";
@@ -255,11 +258,23 @@ test("a rejected stream settlement stays registered and retries the identical op
   await expect(settle("drain")).rejects.toThrow("temporary ledger failure");
   expect(inflight.has(settle)).toBe(true);
   expect(holds(store)).toBe(1);
+  expect(metrics.snapshot().servedPartial).toBe(0);
+  expect(metrics.snapshot().streamPartial).toEqual(emptyPartial);
 
   await settle("drain");
   expect(calls).toHaveLength(2);
   expect(calls[1]).toEqual(calls[0]);
   expect(inflight.size).toBe(0);
   expect(holds(store)).toBe(0);
+  const settled = metrics.snapshot();
+  expect(settled.servedPartial).toBe(1);
+  expect(settled.streamPartial).toEqual({
+    cause: { ...emptyPartial.cause, shutdown_drain: 1 },
+    evidence: {
+      reported: { count: 1, micros: INITIAL - store.getBalance(hash)! },
+      estimated: { count: 0, micros: 0 },
+    },
+  });
   await reader.cancel().catch(() => {});
+  expect(metrics.snapshot()).toEqual(settled);
 });

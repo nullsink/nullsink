@@ -11,7 +11,7 @@ import { openOrderStore } from "../src/ledger/orders";
 import * as metrics from "../src/metrics";
 
 type Terminal = "cancel" | "drain" | "deadline";
-type Evidence = "none" | "estimated" | "reported";
+type Evidence = "frameless" | "none" | "estimated" | "reported";
 const INITIAL = 10_000_000_000;
 const enc = new TextEncoder();
 
@@ -66,7 +66,7 @@ function makeHandler(
   return { handler: createHandler(deps), balances };
 }
 
-function eventFor(evidence: Evidence): string {
+function eventFor(evidence: Exclude<Evidence, "frameless">): string {
   const event = evidence === "none"
     ? { model: "gpt-5", choices: [{ delta: { role: "assistant", content: "" } }] }
     : evidence === "estimated"
@@ -77,7 +77,7 @@ function eventFor(evidence: Evidence): string {
 
 test("property · first terminal event wins across real handler cancel/drain/deadline permutations", async () => {
   await fc.assert(fc.asyncProperty(
-    fc.constantFrom<Evidence>("none", "estimated", "reported"),
+    fc.constantFrom<Evidence>("frameless", "none", "estimated", "reported"),
     async (evidence) => {
       for (const order of terminalOrders) {
         metrics.reset(0);
@@ -86,7 +86,7 @@ test("property · first terminal event wins across real handler cancel/drain/dea
         const upstreamFetch = (async () => new Response(new ReadableStream<Uint8Array>({
           start(controller) { (controller as any)._sent = false; },
           pull(controller) {
-            if (!(controller as any)._sent) {
+            if (evidence !== "frameless" && !(controller as any)._sent) {
               (controller as any)._sent = true;
               controller.enqueue(enc.encode(eventFor(evidence)));
             }
@@ -107,7 +107,7 @@ test("property · first terminal event wins across real handler cancel/drain/dea
           body: JSON.stringify(body),
         }));
         const reader = response.body!.getReader();
-        await reader.read(); // make the chosen evidence visible to the production scanner
+        if (evidence !== "frameless") await reader.read(); // make the chosen evidence visible to the scanner
 
         for (const terminal of order) {
           if (terminal === "cancel") await reader.cancel("property cancel").catch(() => {});
@@ -126,6 +126,8 @@ test("property · first terminal event wins across real handler cancel/drain/dea
         const snapshot = metrics.snapshot();
         const primaryOutcomes = snapshot.served + snapshot.servedPartial + snapshot.streamAborted
           + snapshot.bill.refundedInFull + Object.values(snapshot.upstream).reduce((sum, n) => sum + n, 0);
+        const partialCauses = Object.values(snapshot.streamPartial.cause).reduce((sum, n) => sum + n, 0);
+        const partialEvidence = Object.values(snapshot.streamPartial.evidence).reduce((sum, v) => sum + v.count, 0);
         const holds = (balances.db.query("SELECT COUNT(*) AS n FROM holds").get() as { n: number }).n;
 
         expect(debit).toBe(expected);
@@ -138,7 +140,16 @@ test("property · first terminal event wins across real handler cancel/drain/dea
         expect(holds).toBe(0);
         expect(primaryOutcomes).toBe(1);
         expect(snapshot.requests).toBe(1);
+        expect(partialCauses).toBe(snapshot.servedPartial);
+        expect(partialEvidence).toBe(snapshot.servedPartial);
+        if (snapshot.servedPartial === 1) {
+          const cause = order[0] === "cancel" ? "client_cancel" : order[0] === "deadline" ? "deadline" : "shutdown_drain";
+          // Both metadata-only and frameless input floors are local estimates.
+          const evidenceKind = evidence === "reported" ? "reported" : "estimated";
+          expect(snapshot.streamPartial.cause[cause]).toBe(1);
+          expect(snapshot.streamPartial.evidence[evidenceKind]).toEqual({ count: 1, micros: expected });
+        }
       }
     },
-  ), { examples: [["none"], ["estimated"], ["reported"]], numRuns: 12 });
+  ), { examples: [["frameless"], ["none"], ["estimated"], ["reported"]], numRuns: 12 });
 });

@@ -26,6 +26,12 @@ test("record / observe / snapshot / reset track every counter and high-water mar
       streamTimeout: 0,
       bufferedInputFloor: { count: 0, micros: 0 },
     },
+    streamPartial: {
+      cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+      evidence: {
+        reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 },
+      },
+    },
     requests: 0,
     served: 0,
     servedPartial: 0,
@@ -73,7 +79,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
   metrics.recordRequest();
   metrics.recordRequest();
   metrics.recordServed();
-  metrics.recordServedPartial();
+  metrics.recordServedPartial("client_cancel", "estimated", 80);
   metrics.recordStreamAborted();
   metrics.recordRecoveredHolds(5); // adds a count (boot refunds N at once), not a +1
   metrics.observeStreams(3);
@@ -95,6 +101,12 @@ test("record / observe / snapshot / reset track every counter and high-water mar
       streamRefunded: 1,
       streamTimeout: 1,
       bufferedInputFloor: { count: 1, micros: 45 },
+    },
+    streamPartial: {
+      cause: { client_cancel: 1, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+      evidence: {
+        reported: { count: 0, micros: 0 }, estimated: { count: 1, micros: 80 },
+      },
     },
     requests: 2,
     served: 1,
@@ -121,6 +133,12 @@ test("record / observe / snapshot / reset track every counter and high-water mar
       streamRefunded: 0,
       streamTimeout: 0,
       bufferedInputFloor: { count: 0, micros: 0 },
+    },
+    streamPartial: {
+      cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+      evidence: {
+        reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 },
+      },
     },
     requests: 0,
     served: 0,
@@ -505,6 +523,12 @@ const EMPTY = {
     streamTimeout: 0,
     bufferedInputFloor: { count: 0, micros: 0 },
   },
+  streamPartial: {
+    cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+    evidence: {
+      reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 },
+    },
+  },
   requests: 0,
   served: 0,
   servedPartial: 0,
@@ -628,6 +652,19 @@ test("formatMetricsLine: streamed partial/abort outcomes ride the routine heartb
   expect(
     metrics.formatMetricsLine({ ...EMPTY, served: 94, requests: 100, servedPartial: 2, streamAborted: 3 }, 60 * 60_000),
   ).toEqual({ level: "info", line: "served=94 req=100 stream:partial=2 stream:aborted=3 (last 60m)" });
+});
+
+test("formatMetricsLine: partial cause and billing-evidence marginals stay fixed-cardinality and routine", () => {
+  const streamPartial = {
+    cause: { client_cancel: 2, deadline: 1, shutdown_drain: 1, upstream_error: 1, upstream_timeout: 1 },
+    evidence: {
+      reported: { count: 3, micros: 30 }, estimated: { count: 3, micros: 70 },
+    },
+  };
+  expect(metrics.formatMetricsLine({ ...EMPTY, requests: 6, servedPartial: 6, streamPartial }, 60 * 60_000)).toEqual({
+    level: "info",
+    line: "served=0 req=6 stream:partial=6 partial:cause-client=2 partial:cause-deadline=1 partial:cause-drain=1 partial:cause-upstream=1 partial:cause-timeout=1 partial:evidence-reported=3 partial:evidence-reported-microusd=30 partial:evidence-estimated=3 partial:evidence-estimated-microusd=70 (last 60m)",
+  });
 });
 
 test("formatMetricsLine: accepted-failure detail is visible but does not create another primary request outcome", () => {
