@@ -441,12 +441,9 @@
   padding: 0.04em 0.4ch;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+  background: var(--cobalt);
+  color: var(--paper);
   font-weight: 900;
-}
-
-.rule-highlight--danger {
-  background: var(--fund-danger-highlight);
-  color: var(--ink);
 }
 
 .rule-emphasis {
