@@ -62,6 +62,7 @@
       "label": "Tinfoil",
       "models": [
         "kimi-k3",
+        "glm-5-3-flash",
         "glm-5-2",
         "gpt-oss-120b",
         "llama3-3-70b",
