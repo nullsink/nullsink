@@ -10,29 +10,27 @@ const estimateHold = (() => ({ micros: 0, inputTokens: 0 })) as unknown as HoldE
 const anthropic = makeAnthropicProvider({ apiKey: "k", baseUrl: "https://up", version: "2023-06-01", estimateHold });
 const { chat, responses } = makeOpenAIProviders({ apiKey: "k", baseUrl: "https://up", estimateHold });
 
-// providers/anthropic.ts:93 + providers/openai.ts:82/136 — `m > 0` survived `m >= 0`, so `max_tokens: 0` is
-// accepted as a valid 0-cap (an input-only hold) instead of being rejected as max_tokens_required.
-test("outputCap rejects max_tokens === 0 (m > 0, not m >= 0) on every provider", () => {
-  expect(anthropic.outputCap({ max_tokens: 0 })).toBeNull();
-  expect(anthropic.outputCap({ max_tokens: 5 })).toBe(5);
-  expect(chat.outputCap({ max_completion_tokens: 0 })).toBeNull();
-  expect(chat.outputCap({ max_tokens: 0 })).toBeNull();
-  expect(responses.outputCap({ max_output_tokens: 0 })).toBeNull();
-  expect(responses.outputCap({ max_output_tokens: 5 })).toBe(5);
+test("outputCap distinguishes an invalid zero cap from omission", () => {
+  expect(anthropic.outputCap({ max_tokens: 0 })).toEqual({ kind: "invalid" });
+  expect(anthropic.outputCap({ max_tokens: 5 })).toEqual({ kind: "valid", value: 5 });
+  expect(chat.outputCap({ max_completion_tokens: 0 })).toEqual({ kind: "invalid" });
+  expect(chat.outputCap({ max_tokens: 0 })).toEqual({ kind: "invalid" });
+  expect(responses.outputCap({ max_output_tokens: 0 })).toEqual({ kind: "invalid" });
+  expect(responses.outputCap({ max_output_tokens: 5 })).toEqual({ kind: "valid", value: 5 });
 });
 
-// Positive control for the OpenAI chat precedence (max_completion_tokens wins over legacy max_tokens).
-test("openai chat outputCap prefers max_completion_tokens over max_tokens", () => {
-  expect(chat.outputCap({ max_completion_tokens: 5, max_tokens: 9 })).toBe(5);
-  expect(chat.outputCap({ max_tokens: 7 })).toBe(7);
+test("openai chat outputCap accepts equal aliases and rejects conflicting ones", () => {
+  expect(chat.outputCap({ max_completion_tokens: 5, max_tokens: 9 })).toEqual({ kind: "invalid" });
+  expect(chat.outputCap({ max_completion_tokens: 5, max_tokens: 5 })).toEqual({ kind: "valid", value: 5 });
+  expect(chat.outputCap({ max_tokens: 7 })).toEqual({ kind: "valid", value: 7 });
 });
 
 // outputCap / premiumReject must tolerate a null body and a malformed tools array (the gate runs on
 // upstream-adjacent parsed input) — pins the `body?.`/`t?.type` optional-chaining + the non-string type coercion.
 test("the gate functions don't crash on a null body or malformed tool entries", () => {
-  expect(anthropic.outputCap(null)).toBeNull();
-  expect(chat.outputCap(null)).toBeNull();
-  expect(responses.outputCap(null)).toBeNull();
+  expect(anthropic.outputCap(null)).toEqual({ kind: "missing" });
+  expect(chat.outputCap(null)).toEqual({ kind: "missing" });
+  expect(responses.outputCap(null)).toEqual({ kind: "missing" });
   expect(anthropic.premiumReject({ tools: [null, { type: 123 }] })).toBeNull(); // non-server / non-string types → not rejected, no throw
   expect(responses.premiumReject({ tools: [null, { type: 123 }] })).toBeNull();
 });

@@ -59,6 +59,7 @@ export const INTENTIONAL_PROXY_ONLY_RUNTIME = new Set([
   "providers/anthropic.ts",
   "providers/index.ts",
   "providers/openai.ts",
+  "providers/output-cap.ts",
   "providers/tinfoil.ts",
   "proxy.ts",
   "shutdown.ts",

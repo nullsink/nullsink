@@ -192,6 +192,17 @@ describe("Inference API documentation projection", () => {
     expect(tinfoil.premiumReject({ code_execution_options: {} })).toEqual({ status: 400, error: "unsupported_option" });
   });
 
+  test("request validation and asynchronous-generation limits are documented", () => {
+    expect(api.billing.outputCapPolicy).toContain("positive integer");
+    expect(api.billing.outputCapPolicy).toContain("must be equal");
+    expect(api.billing.outputCapPolicy).toContain("only when the field is omitted");
+    expect(api.runtimeBehavior.find((item) => item.label === "Stream flag")?.detail).toContain("JSON boolean");
+    expect(api.restrictions.find((item) => item.scope === "OpenAI Responses")?.detail).toContain("background must be omitted or false");
+    const codes = api.errors.codes.map((entry) => entry.code);
+    expect(codes).toContain("invalid_max_tokens");
+    expect(codes).toContain("invalid_stream");
+  });
+
   test("the public edge and runtime agree on paths and the 32 MiB body cap", async () => {
     expect(MAX_INFERENCE_BODY_BYTES).toBe(32 * 1024 * 1024);
     const caddy = await readFile(new URL("../../core/deploy/Caddyfile", import.meta.url), "utf8");

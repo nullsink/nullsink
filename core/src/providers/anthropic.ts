@@ -5,6 +5,7 @@ import { providerOf, extractUsage, streamUsageScanner } from "../cost";
 import type { HoldEstimator } from "../hold";
 import { readProxyToken } from "../http/proxy-token";
 import type { Provider } from "./types";
+import { readOutputCap } from "./output-cap";
 
 // Anthropic betas that bill at standard per-token rates (no premium tier / per-call fee) and are therefore
 // safe to forward under the flat rate card. The handler strips `anthropic-beta` wholesale (blocking premium
@@ -74,10 +75,7 @@ export function makeAnthropicProvider(cfg: {
       if (hasServerTool(body?.tools)) return { status: 400, error: "unsupported_tool" };
       return null;
     },
-    outputCap: (body) => {
-      const m = body?.max_tokens;
-      return typeof m === "number" && m > 0 ? m : null;
-    },
+    outputCap: (body) => readOutputCap(body, ["max_tokens"]),
     // Priced AND tagged anthropic — a gpt-* model (priced, but provider openai) is rejected here with
     // unsupported_model, not forwarded to Anthropic for a 404.
     ownsModel: (model) => providerOf(model) === "anthropic",
@@ -90,7 +88,7 @@ export function makeAnthropicProvider(cfg: {
     },
     // Forward the exact bytes — no mutation — UNLESS the global default had to supply a missing max_tokens
     // (rare: Anthropic's API requires it, so real clients always send one), in which case inject it.
-    prepareBody: (raw, body, _streaming, injectCap) => (injectCap != null ? JSON.stringify({ ...body, max_tokens: injectCap }) : raw),
+    prepareBody: (raw, body, _streaming, outputCap) => (body.max_tokens === outputCap ? raw : JSON.stringify({ ...body, max_tokens: outputCap })),
     extractUsage,
     makeScanner: streamUsageScanner,
   };

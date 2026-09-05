@@ -7,6 +7,7 @@ import { providerOf, isOffCardModel, extractOpenAIChatUsage, openaiChatScanner, 
 import type { HoldEstimator } from "../hold";
 import { readProxyToken } from "../http/proxy-token";
 import type { Provider } from "./types";
+import { readOutputCap } from "./output-cap";
 
 // --- OpenAI Chat Completions provider pieces (the shape passed to makeBase below) ---
 
@@ -71,10 +72,9 @@ function openaiChatPremiumReject(body: any): { status: number; error: string } |
 }
 
 // OpenAI's output ceiling: max_completion_tokens (current) or the legacy max_tokens. REQUIRED here — the
-// API lets you omit it (run to context), but the hold needs a sound output bound. null → max_tokens_required.
-function openaiChatOutputCap(body: any): number | null {
-  const m = body?.max_completion_tokens ?? body?.max_tokens;
-  return typeof m === "number" && m > 0 ? m : null;
+// API lets you omit it (run to context), but the hold needs a sound output bound.
+function openaiChatOutputCap(body: any) {
+  return readOutputCap(body, ["max_completion_tokens", "max_tokens"]);
 }
 
 // Outbound mutations, both privacy- and billing-driven:
@@ -86,9 +86,15 @@ function openaiChatOutputCap(body: any): number | null {
 //   • stream_options.include_usage (streaming only) — OpenAI omits usage from streams unless asked, and
 //     without it a streamed response carries NO usage → we'd refund in full (free usage). This makes the
 //     final chunk carry exact usage; the scanner's content fallback covers a mid-stream disconnect.
-function openaiChatPrepareBody(_raw: string, body: any, streaming: boolean, injectCap?: number): string {
+function openaiChatPrepareBody(_raw: string, body: any, streaming: boolean, outputCap: number): string {
   const out: Record<string, unknown> = { ...(body ?? {}), store: false, service_tier: "default" };
-  if (injectCap != null) out.max_completion_tokens = injectCap; // client omitted a cap → bound the output to what we held
+  // Keep legacy-only requests compatible; equal aliases and defaults use the current field.
+  if (Object.hasOwn(body, "max_tokens") && !Object.hasOwn(body, "max_completion_tokens")) {
+    out.max_tokens = outputCap;
+  } else {
+    out.max_completion_tokens = outputCap;
+    delete out.max_tokens;
+  }
   if (streaming) out.stream_options = { ...(body?.stream_options ?? {}), include_usage: true };
   return JSON.stringify(out);
 }
@@ -112,6 +118,8 @@ function hasResponsesBuiltinTool(tools: unknown): boolean {
 }
 
 function openaiResponsesPremiumReject(body: any): { status: number; error: string } | null {
+  // Async work has no terminal usage in this POST response and no later settlement path here.
+  if (Object.hasOwn(body ?? {}, "background") && body.background !== false) return { status: 400, error: "unsupported_option" };
   if (hasUnsupportedServiceTier(body)) return { status: 400, error: "unsupported_option" };
   if (hasResponsesBuiltinTool(body?.tools)) return { status: 400, error: "unsupported_tool" };
   // Audio INPUT parts bill at off-card rates — same body-level backstop as the chat audio rules (id gate
@@ -127,16 +135,15 @@ function openaiResponsesPremiumReject(body: any): { status: number; error: strin
 }
 
 // Responses output ceiling: max_output_tokens. REQUIRED (the API allows omitting it) so the hold has a bound.
-function openaiResponsesOutputCap(body: any): number | null {
-  const m = body?.max_output_tokens;
-  return typeof m === "number" && m > 0 ? m : null;
+function openaiResponsesOutputCap(body: any) {
+  return readOutputCap(body, ["max_output_tokens"]);
 }
 
 // store:false for privacy and service_tier:default for Standard-card billing (as with chat). NO
 // include_usage needed — Responses streams usage by default in its terminal event.
-function openaiResponsesPrepareBody(_raw: string, body: any, _streaming: boolean, injectCap?: number): string {
+function openaiResponsesPrepareBody(_raw: string, body: any, _streaming: boolean, outputCap: number): string {
   const out: Record<string, unknown> = { ...(body ?? {}), store: false, service_tier: "default" };
-  if (injectCap != null) out.max_output_tokens = injectCap; // client omitted a cap → bound the output to what we held
+  out.max_output_tokens = outputCap;
   return JSON.stringify(out);
 }
 
