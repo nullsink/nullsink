@@ -72,6 +72,16 @@ for (const adapter of adapters) {
     });
   }
 
+  test(`${adapter.name} rejects malformed cache containers even with valid base counts`, () => {
+    const field = adapter.name === "Anthropic" ? "cache_creation"
+      : adapter.name === "Chat" ? "prompt_tokens_details" : "input_tokens_details";
+    for (const bad of [[], [{}], "", "cache", true, false, 0, 1]) {
+      const usage = withField(adapter.usage, field, bad);
+      expect(adapter.extract(JSON.stringify({ model: adapter.model, usage })), `${field}=${JSON.stringify(bad)}`).toBeNull();
+      expect(adapter.stream(usage).result("evidenced_only")).toBeNull();
+    }
+  });
+
   test(`${adapter.name} overflowing JSON numbers are rejected rather than sanitized to zero`, () => {
     for (const field of [adapter.input, adapter.output]) {
       const usage = withField(adapter.usage, field, "OVERFLOW");
@@ -111,6 +121,29 @@ for (const adapter of adapters) {
     }
   });
 }
+
+test("Chat equal cumulative output still updates the billed input and cache split", () => {
+  const scanner = openaiChatScanner(context);
+  send(scanner, { model: context.model, choices: [{ delta: {} }], usage: {
+    prompt_tokens: 100, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 20, cache_write_tokens: 10 },
+  } });
+  const previous = scanner.result("evidenced_only");
+  expect(previous).toEqual({ model: context.model, evidence: "reported", usage: {
+    input_tokens: 70, output_tokens: 4, cache_read_input_tokens: 20, cache_creation_input_tokens: 10,
+  } });
+  expect(costOf(rate, previous!.usage)).toBe(238);
+
+  send(scanner, { choices: [{ delta: {} }], usage: {
+    prompt_tokens: 120, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 40, cache_write_tokens: 20 },
+  } });
+  const updated = scanner.result("evidenced_only");
+  expect(updated).toEqual({ model: context.model, evidence: "reported", usage: {
+    input_tokens: 60, output_tokens: 4, cache_read_input_tokens: 40, cache_creation_input_tokens: 20,
+  } });
+  expect(costOf(rate, updated!.usage)).toBe(288);
+  expect(previous!.usage.input_tokens).toBe(70);
+  expect(costOf(rate, previous!.usage)).toBe(238);
+});
 
 for (const adapter of adapters.filter((adapter) => adapter.name !== "Anthropic")) {
   test(`${adapter.name} inclusive cache splits conserve input, including oversized slices`, () => {

@@ -112,6 +112,29 @@ test("Chat cumulative usage cannot hide later output, and final usage replaces t
   expect(scanner.result()).toMatchObject({ evidence: "reported", usage: { input_tokens: 100, output_tokens: 1 } });
 });
 
+for (const { name, output, final, evidence, expectedOutput } of [
+  { name: "final usage", output: 1, final: true, evidence: "reported", expectedOutput: 1 },
+  { name: "cumulative reported usage", output: 3, final: false, evidence: "reported", expectedOutput: 3 },
+  { name: "cumulative estimated usage", output: 1, final: false, evidence: "estimated", expectedOutput: 2 },
+  { name: "partial output without usage", output: undefined, final: false, evidence: "estimated", expectedOutput: 2 },
+]) {
+  test(`Chat ${name} keeps the resolved model instead of the requested alias`, () => {
+    const scanner = openaiChatScanner(ctx);
+    const resolvedModel = "gpt-4o-2024-08-06";
+    feed(scanner, { model: resolvedModel, choices: [{ delta: { content: "abcdefgh" } }] });
+    for (const model of ["", " ", 1, true, {}]) {
+      feed(scanner, { model, choices: [{ delta: {} }] });
+      expect(scanner.result()!.model).toBe(resolvedModel);
+    }
+    if (output !== undefined) {
+      feed(scanner, { choices: final ? [] : [{ delta: {} }], usage: { prompt_tokens: 100, completion_tokens: output } });
+    }
+    const expected = { model: resolvedModel, evidence, usage: { input_tokens: output === undefined ? 10 : 100, output_tokens: expectedOutput } };
+    expect(scanner.result()).toMatchObject(expected);
+    expect(scanner.result("evidenced_only")).toMatchObject(expected);
+  });
+}
+
 for (const type of [
   "response.output_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
   "response.refusal.delta", "response.reasoning_text.delta",
@@ -142,12 +165,27 @@ test("Responses does not treat a nonterminal response usage object as final", ()
   expect(scanner.result()).toMatchObject({ evidence: "estimated", usage: { output_tokens: 2 } });
 });
 
+test("Responses partial output keeps the resolved model instead of the requested alias", () => {
+  const scanner = openaiResponsesScanner(ctx);
+  const resolvedModel = "gpt-4o-2024-08-06";
+  feed(scanner, { type: "response.created", response: { model: resolvedModel } });
+  feed(scanner, { type: "response.output_text.delta", delta: "abcdefgh" });
+  for (const model of ["", " ", 1, true, {}]) {
+    feed(scanner, { type: "response.in_progress", response: { model } });
+    expect(scanner.result()).toMatchObject({ model: resolvedModel, evidence: "estimated", usage: { input_tokens: 10, output_tokens: 2 } });
+    expect(scanner.result("evidenced_only")).toEqual(scanner.result());
+  }
+});
+
 for (const type of ["response.completed", "response.incomplete", "response.failed"]) {
   test(`Responses accepts valid ${type} usage over the output estimate`, () => {
     const scanner = openaiResponsesScanner(ctx);
     feed(scanner, { type: "response.output_text.delta", delta: "abcdefgh" });
+    expect(scanner.errored()).toBe(false);
     feed(scanner, { type, response: { model: ctx.model, usage: { input_tokens: 100, output_tokens: 1 } } });
     expect(scanner.result("evidenced_only")).toMatchObject({ evidence: "reported", usage: { input_tokens: 100, output_tokens: 1 } });
+    expect(scanner.result()).toEqual(scanner.result("evidenced_only"));
+    expect(scanner.errored()).toBe(type === "response.failed");
   });
 }
 

@@ -77,7 +77,8 @@ This installs both pinned tools together without changing project dependencies
 or the lockfile. Dependency lifecycle scripts are disabled.
 
 The configuration mutates only `src/cost/usage/{anthropic,openai,types}.ts` and
-runs the six explicit usage regression suites, with two workers and a 10-second
+runs eight explicit usage suites, including the existing scanner and reasoning
+disconnect controls, with two workers and a 10-second
 timeout allowance beyond the baseline-derived timeout. Typechecking is deliberately
 outside the mutation command so type errors do not masquerade as assertion kills.
 Use `--concurrency 1` on a busy machine or when investigating instability.
@@ -120,3 +121,33 @@ Reports are written to:
    then run the normal full suite and CI on the resulting code.
 
 Tool semantics: [Stryker configuration](https://stryker-mutator.io/docs/stryker-js/configuration/).
+
+## First campaign and assertion follow-up
+
+The user-run campaign against `ba5be69` selected 580 mutants: 464 killed,
+15 timed out and 101 survived (82.59% score, including timeouts). The report's
+embedded production sources match that revision. The timeout mutations change
+SSE loop conditions or buffer advancement; they are not assertion kills.
+
+The follow-up adds 13 tests and strengthens terminal-state assertions for:
+
+- Malformed optional cache containers with otherwise valid token counts.
+- Equal cumulative output counts with updated input/cache usage and cost.
+- Resolved model attribution across reported and estimated usage paths.
+- Responses failure classification independently of its valid usage result.
+- Anthropic output without a final usage delta, malformed start recovery,
+  ignored SSE metadata and ignored content deltas.
+
+The focused command now also includes existing `usage-scanner` and
+`reasoning-disconnect` tests rather than duplicating their model and fallback
+coverage. Some remaining survivors are equivalent: for example, removing a
+`typeof` check before `Number.isSafeInteger` does not admit non-numbers.
+
+These are behavioral guards for meaningful survivors, not a claim of measured
+mutant kills. Re-run the campaign to measure the effect. A passing normal suite
+or dry run does not establish a new mutation score, and this test-only follow-up
+does not resolve the native MCP/shell accounting gaps described above.
+
+Follow-up validation on Bun 1.4.2: 189 focused tests, 850 full core tests and core
+typechecking passed. The dry run selected the same 580 mutants and passed with
+none activated. Socket integration tests require local socket-listen permissions.

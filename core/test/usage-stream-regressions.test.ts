@@ -180,6 +180,59 @@ test("Anthropic cumulative reports remain independent of content blocks and save
   expect(reported!.usage.output_tokens).toBe(9);
 });
 
+test("Anthropic message_stop without any usage delta keeps delivered output estimated", () => {
+  const scanner = streamUsageScanner();
+  scanner.feed(wire([
+    start,
+    { type: "content_block_delta", delta: { type: "text_delta", text: "abcdefgh" } },
+    { type: "message_stop" },
+  ]));
+  expect(scanner.result()).toMatchObject({
+    evidence: "estimated",
+    usage: { input_tokens: 13, output_tokens: 2, cache_read_input_tokens: 5, cache_creation_input_tokens: 7 },
+  });
+});
+
+test("Anthropic malformed start envelopes leave the scanner ready for a valid start", () => {
+  const malformedMessages = [
+    undefined, null, 4, {},
+    { model: "claude-opus-4-8" },
+    ...[undefined, null, "", " ", 4, true, {}].map((model) => ({ model, usage: anthropicUsage })),
+  ];
+  for (const message of malformedMessages) {
+    const scanner = streamUsageScanner();
+    expect(() => scanner.feed(wire([{ type: "message_start", message }]))).not.toThrow();
+    expect(scanner.result("evidenced_only")).toBeNull();
+    scanner.feed(wire([start]));
+    expect(scanner.result()).toMatchObject({ model: "claude-opus-4-8", ...expectedFinal });
+  }
+});
+
+test("Anthropic JSON-looking SSE metadata and comments cannot change billing or error state", () => {
+  const scanner = streamUsageScanner();
+  scanner.feed(wire([start]));
+  const before = scanner.result();
+  const report = { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 99 } };
+  scanner.feed(`id:  ${JSON.stringify(report)}\n:    ${JSON.stringify({ type: "error" })}\n\n`);
+  expect(scanner.result()).toEqual(before);
+  expect(scanner.errored()).toBe(false);
+});
+
+test("Anthropic missing or unknown content deltas neither add output nor discard terminal usage", () => {
+  const scanner = streamUsageScanner();
+  scanner.feed(wire([
+    start,
+    { type: "content_block_delta", delta: { type: "text_delta", text: "abcdefgh" } },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+  ]));
+  const before = scanner.result();
+  expect(before).toMatchObject({ evidence: "reported", usage: { output_tokens: 1 } });
+  for (const delta of [undefined, null, {}, { type: "future_delta", partial_json: "abcdefgh" }]) {
+    expect(() => scanner.feed(wire([{ type: "content_block_delta", delta }]))).not.toThrow();
+    expect(scanner.result()).toEqual(before);
+  }
+});
+
 for (const stopReason of ["end_turn", "max_tokens", "tool_use", "future-stop-reason"]) {
   test(`Anthropic ${stopReason} usage is final before the separate message_stop frame`, () => {
     const scanner = streamUsageScanner();

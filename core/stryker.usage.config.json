@@ -3,7 +3,7 @@
   "packageManager": "npm",
   "testRunner": "command",
   "commandRunner": {
-    "command": "bun test --bail ./test/usage-evidence.test.ts ./test/usage-settlement.test.ts ./test/usage-stream-regressions.test.ts ./test/usage-settlement-regressions.test.ts ./test/usage-cache-conformance.test.ts ./test/usage-event-contract.test.ts"
+    "command": "bun test --bail ./test/usage-evidence.test.ts ./test/usage-settlement.test.ts ./test/usage-stream-regressions.test.ts ./test/usage-settlement-regressions.test.ts ./test/usage-cache-conformance.test.ts ./test/usage-event-contract.test.ts ./test/usage-scanner.test.ts ./test/reasoning-disconnect.test.ts"
   },
   "mutate": [
     "src/cost/usage/anthropic.ts",
