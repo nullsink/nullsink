@@ -1,0 +1,26 @@
+{
+  "$schema": "https://unpkg.com/@stryker-mutator/core@9.6.1/schema/stryker-schema.json",
+  "packageManager": "npm",
+  "testRunner": "command",
+  "commandRunner": {
+    "command": "bun test --bail ./test/usage-evidence.test.ts ./test/usage-settlement.test.ts ./test/usage-stream-regressions.test.ts ./test/usage-settlement-regressions.test.ts ./test/usage-cache-conformance.test.ts ./test/usage-event-contract.test.ts"
+  },
+  "mutate": [
+    "src/cost/usage/anthropic.ts",
+    "src/cost/usage/openai.ts",
+    "src/cost/usage/types.ts"
+  ],
+  "coverageAnalysis": "off",
+  "concurrency": 2,
+  "timeoutMS": 10000,
+  "disableTypeChecks": true,
+  "inPlace": false,
+  "reporters": ["clear-text", "progress", "json", "html"],
+  "jsonReporter": { "fileName": "reports/mutation-usage/mutation.json" },
+  "htmlReporter": { "fileName": "reports/mutation-usage/mutation.html" },
+  "ignorePatterns": [
+    "**/.env*", "**/*.db*", "**/*.sock",
+    "/nullsink-*-linux-x64", "/nsk-linux-x64", "/*.metafile.json",
+    "/reports", "/memory", "/.state"
+  ]
+}
