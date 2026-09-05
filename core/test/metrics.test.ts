@@ -477,10 +477,10 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
     expect((await handler(msg("pr_zero"))).status).toBe(402); }
   gateOnly("funds");
 
-  // funds: funded a hair, but the byte-bound hold dwarfs it → openHold's atomic debit loses (402, race-loss / funds leg)
+  // funds: a positive balance cannot cover even the output reservation → pre-estimator 402
   metrics.reset(0);
   { const { handler, balances } = makeHandler(never);
-    balances.credit(hashToken("pr_race"), 1); // 1 micro passes the >0 pre-check; openHold then fails on the real hold
+    balances.credit(hashToken("pr_race"), 1);
     expect((await handler(msg("pr_race"))).status).toBe(402); }
   gateOnly("funds");
 
@@ -499,7 +499,7 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
   // A stateful balances stub: positive until openHold runs, null after — the only way to reach the gone=true branch.
   metrics.reset(0);
   { let held = false;
-    const balances = { getBalance: () => (held ? null : 5), openHold: () => { held = true; return false; }, settleHold: () => true } as any;
+    const balances = { getBalance: () => (held ? null : 5_000_000), openHold: () => { held = true; return false; }, settleHold: () => true } as any;
     const { handler } = makeHandler(never, { balances });
     expect((await handler(msg("pr_gone"))).status).toBe(401); } // gone → 401 invalid_token (matches the recorded auth kind)
   gateOnly("auth");

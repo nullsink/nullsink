@@ -165,8 +165,9 @@ export function createApiReference(origin: string) {
         { code: "unsupported_tool", status: "400", envelope: "native", meaning: "A fee-bearing server-side tool is not supported on this wire.", retry: "Change request", creditEffect: "No spend" },
         { code: "payload_too_large", status: "413", envelope: "native", meaning: `The request exceeds ${formatBytes(MAX_INFERENCE_BODY_BYTES)}.`, retry: "Reduce request", creditEffect: "No spend" },
         { code: "rate_limited", status: "429", envelope: "own", meaning: "A nullsink public-read throttle is busy.", retry: "Yes, back off", creditEffect: "No hold" },
+        { code: "invalid_max_tokens", status: "400", envelope: "native", meaning: "The output cap cannot be safely used to reserve credit.", retry: "Change request", creditEffect: "No spend" },
         { code: "upstream_unreachable", status: "502", envelope: "native", meaning: "The upstream connection failed, or a buffered 2xx response body broke.", retry: "Yes", creditEffect: "Full refund before 2xx; input-only charge after 2xx" },
-        { code: "service_unavailable", status: "503", envelope: "native", meaning: "Operator credentials or billing were masked, or the public edge could not reach the proxy.", retry: "Use header", creditEffect: "Full refund if a hold exists" },
+        { code: "service_unavailable", status: "503", envelope: "native", meaning: "Cost estimation was unavailable, operator credentials or billing were masked, or the public edge could not reach the proxy.", retry: "Use header", creditEffect: "No debit before reservation; full refund if a hold exists" },
         { code: "upstream_timeout", status: "504", envelope: "native", meaning: "The upstream call or buffered 2xx response body exceeded its time limit.", retry: "Yes", creditEffect: "Full refund before 2xx; input-only charge after 2xx" },
       ],
       relayedStatuses: [
