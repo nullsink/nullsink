@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.17.1](https://gitlab.com/c99e/nullsink/-/compare/v1.17.0...v1.17.1) (2026-09-05)
+
+### Bug Fixes
+
+* **deploy:** preserve security headers on error responses ([40615d8](https://gitlab.com/c99e/nullsink/-/commit/40615d87c0e0bcf50b5ee172545da01984be77c1))
+
 ## [1.17.0](https://gitlab.com/c99e/nullsink/-/compare/v1.16.0...v1.17.0) (2026-09-05)
 
 ### Features
