@@ -62,6 +62,7 @@ code { font:inherit; overflow-wrap:anywhere; }
 .product-label { min-width:0; font-family:inherit; font-size:11px; font-weight:900; letter-spacing:.08em; line-height:1; text-transform:uppercase; white-space:nowrap; }
 .build-version { flex:none; padding:2px 5px; background:var(--ink); color:var(--signal); font-size:11px; font-weight:900; letter-spacing:.08em; }
 .masthead-main { padding:26px 18px 31px; background:var(--cobalt); }
+.masthead-main-ink { background:var(--ink); }
 .masthead h1 { max-width:900px; margin:0; font:900 clamp(62px,10.7vw,110px)/.8 var(--font-display); letter-spacing:-.075em; }
 .masthead .deck { max-width:780px; margin:25px 0 0; font-size:15px; line-height:1.55; }
 
@@ -78,8 +79,8 @@ code { font:inherit; overflow-wrap:anywhere; }
   .nav-wordmark { font-size:11px; }
   .product-label { font-size:10px; }
   .build-version { padding:3px 5px; font-size:9px; }
-  .site-nav { gap:0 26px; }
-  .site-nav ul { gap:0 16px; }
+  .site-nav { flex-wrap:wrap; gap:0; }
+  .site-nav ul { flex:1 0 100%; justify-content:space-between; gap:0 8px; margin-left:0; }
   .masthead-main { padding:22px 14px 25px; }
   .masthead h1 { font-size:clamp(52px,18vw,72px); }
   .masthead .deck { margin-top:20px; font-size:13px; }

@@ -10,27 +10,35 @@ import "../styles/terminal-shell.css";
 
 interface Props {
   title: string;
+  socialTitle?: string;
   description: string;
   productLabel: string;
   headingId: string;
   currentPrimary?: LaunchRouteId;
   currentFooter?: LaunchRouteId;
   noindex?: boolean;
+  ogType?: "website" | "article";
+  ogImage?: { src: string; width: number; height: number; alt: string; type: string };
+  heroTone?: "cobalt" | "ink";
 }
 
 const {
   title,
+  socialTitle = title,
   description,
   productLabel,
   headingId,
   currentPrimary,
   currentFooter,
   noindex = false,
+  ogType = "website",
+  ogImage = { src: "/og.png", width: 1200, height: 630, alt: "nullsink — prepaid model API", type: "image/png" },
+  heroTone = "cobalt",
 } = Astro.props;
 
 const pageUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site) : undefined;
 const canonical = !noindex ? pageUrl : undefined;
-const socialImage = Astro.site ? new URL("/og.png", Astro.site) : undefined;
+const socialImage = Astro.site ? new URL(ogImage.src, Astro.site) : undefined;
 const version = `v${corePackage.version}`;
 const primaryRoutes = launchRoutes.filter((route) => route.placement === "primary");
 const footerRoutes = launchRoutes.filter((route) => route.placement === "footer");
@@ -44,27 +52,27 @@ const footerRoutes = launchRoutes.filter((route) => route.placement === "footer"
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#09090a" />
     <meta name="description" content={description} />
-    <meta name="robots" content={noindex ? "noindex,nofollow" : "index,follow"} />
+    <meta name="robots" content={noindex ? "noindex,nofollow" : "index,follow,max-image-preview:large"} />
     {canonical && <link rel="canonical" href={canonical} />}
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <meta property="og:title" content={title} />
+    <meta property="og:title" content={socialTitle} />
     <meta property="og:description" content={description} />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={ogType} />
     <meta property="og:site_name" content="nullsink" />
     <meta property="og:locale" content="en_US" />
     {pageUrl && <meta property="og:url" content={pageUrl} />}
     {socialImage && <meta property="og:image" content={socialImage} />}
-    <meta property="og:image:type" content="image/png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="nullsink — prepaid model API" />
+    <meta property="og:image:type" content={ogImage.type} />
+    <meta property="og:image:width" content={String(ogImage.width)} />
+    <meta property="og:image:height" content={String(ogImage.height)} />
+    <meta property="og:image:alt" content={ogImage.alt} />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={title} />
+    <meta name="twitter:title" content={socialTitle} />
     <meta name="twitter:description" content={description} />
     {socialImage && <meta name="twitter:image" content={socialImage} />}
-    <meta name="twitter:image:alt" content="nullsink — prepaid model API" />
+    <meta name="twitter:image:alt" content={ogImage.alt} />
     <title>{title}</title>
     <slot name="head" />
   </head>
@@ -96,7 +104,7 @@ const footerRoutes = launchRoutes.filter((route) => route.placement === "footer"
             <span class="product-label">{productLabel}</span>
             <span class="build-version">{version}</span>
           </div>
-          <div class="masthead-main"><slot name="hero" /></div>
+          <div class:list={["masthead-main", { "masthead-main-ink": heroTone === "ink" }]}><slot name="hero" /></div>
           <slot name="mastheadAfter" />
         </header>
 

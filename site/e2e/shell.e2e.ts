@@ -1,11 +1,14 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures";
+import { publishedGuidePaths } from "./guide-helpers";
 
 const canonicalPages = [
   { path: "/", current: "Home" },
   { path: "/fund/", current: "Fund" },
   { path: "/models/", current: "Models" },
   { path: "/api/", current: "Docs" },
+  { path: "/guides/", current: "Guides" },
+  ...publishedGuidePaths.map((path) => ({ path, current: "Guides" })),
   { path: "/privacy/", current: "Privacy" },
   { path: "/terms/", current: "Terms" },
 ] as const;
@@ -41,6 +44,7 @@ test.describe("canonical shell", () => {
       page.getByRole("link", { name: "Fund", exact: true }),
       page.getByRole("link", { name: "Models", exact: true }),
       page.getByRole("link", { name: "Docs", exact: true }),
+      page.getByRole("link", { name: "Guides", exact: true }),
     ];
     for (const link of expected) {
       await page.keyboard.press("Tab");
@@ -58,7 +62,7 @@ test.describe("canonical shell", () => {
 });
 
 test.describe("reflow and user preferences", () => {
-  for (const path of ["/", "/fund/", "/models/", "/api/", "/privacy/", "/terms/"] as const) {
+  for (const { path } of canonicalPages) {
     test(`${path} reflows without page-level overflow at 320px`, async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 780 });
       await page.goto(path);
@@ -97,7 +101,7 @@ test.describe("reflow and user preferences", () => {
 });
 
 test.describe("accessibility smoke", () => {
-  for (const path of ["/", "/models/", "/api/", "/fund/", "/privacy/", "/terms/", "/definitely-missing-e2e/"] as const) {
+  for (const path of [...canonicalPages.map(({ path }) => path), "/definitely-missing-e2e/"]) {
     test(`${path} has no automated WCAG A/AA violations`, async ({ page }) => {
       await page.goto(path);
       if (path === "/fund/") {

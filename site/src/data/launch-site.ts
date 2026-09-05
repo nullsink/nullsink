@@ -1,4 +1,4 @@
-export type LaunchRouteId = "home" | "fund" | "models" | "docs" | "privacy" | "terms";
+export type LaunchRouteId = "home" | "fund" | "models" | "docs" | "guides" | "privacy" | "terms";
 
 export interface LaunchRoute {
   id: LaunchRouteId;
@@ -12,6 +12,7 @@ export const launchRoutes = [
   { id:"fund", label:"Fund", canonicalHref:"/fund/", placement:"primary" },
   { id:"models", label:"Models", canonicalHref:"/models/", placement:"primary" },
   { id:"docs", label:"Docs", canonicalHref:"/api/", placement:"primary" },
+  { id:"guides", label:"Guides", canonicalHref:"/guides/", placement:"primary" },
   { id:"privacy", label:"Privacy", canonicalHref:"/privacy/", placement:"footer" },
   { id:"terms", label:"Terms", canonicalHref:"/terms/", placement:"footer" },
 ] as const satisfies readonly LaunchRoute[];
