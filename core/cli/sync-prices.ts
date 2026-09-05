@@ -152,6 +152,8 @@ for (const provider of PROVIDERS) {
   const models = data[name]?.models ?? {};
   for (const [id, m] of Object.entries<any>(models)) {
     if (retired.has(id)) continue; // retired upstream — see note above
+    // Catalog policy: no OpenAI o-series models, including variants and dated snapshots.
+    if (name === "openai" && /^o\d+(?:-|$)/.test(id)) continue;
     if (!billableTextModel(m)) continue;
     if (OFF_CARD_MODEL_MARKERS.some((s) => id.includes(s))) continue; // off-card billing (fee tools / audio) — see note
     // prices.json is id-keyed across ALL providers, so a shared id would silently clobber here. Throw — the

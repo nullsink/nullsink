@@ -18,7 +18,11 @@ import {
   type Metered,
   type UsageScanner,
 } from "../src/cost";
-import { priceUsage, type Usage } from "../src/cost";
+import { costOf, type Rate, type Usage } from "../src/cost";
+
+// Synthetic micro-dollar rates keep historical parser captures billable in this test after their model
+// leaves the served catalog. Actual model lookup and current-card math are covered by pricing.property.
+const REPLAY_RATE: Rate = { input: 1_000_000, output: 5_000_000, cache_read: 250_000, cache_write: 1_250_000, cache_write_1h: 2_000_000 };
 
 type Meta = { name: string; provider: "anthropic" | "openai"; endpoint: string; model: string; stream: boolean; expectReasoning: boolean };
 
@@ -105,17 +109,17 @@ if (files.length === 0) {
       expect(metered, "parser returned null on a real 200 response").not.toBeNull();
       const u = metered!.usage;
 
-      // Sound shape: a real completion has output + some input, and is billable at our rates.
+      // Sound shape: a real completion has output + some input, and is billable at the test rates.
       expect(metered!.model.length).toBeGreaterThan(0);
       expect(num(u.output_tokens)).toBeGreaterThan(0);
       expect(num(u.input_tokens) + num(u.cache_read_input_tokens)).toBeGreaterThan(0);
-      expect(priceUsage(metered!.model, u)).toBeGreaterThan(0);
+      expect(costOf(REPLAY_RATE, u)).toBeGreaterThan(0);
 
       // Strong cross-check: our mapped usage must match what the upstream itself reported (independently
       // mapped here) — catches a renamed field, a cached double-count, or a stream scanner that misses the
       // terminal usage chunk. Compare the BILLING-RELEVANT counts + the resulting charge, NOT the whole
       // object: the Anthropic buffered extractor passes usage through verbatim, so it can carry extra
-      // informational fields (e.g. service_tier, inference_geo) that priceUsage ignores.
+      // informational fields (e.g. service_tier, inference_geo) that costOf ignores.
       const ru = rawUsage(meta, raw);
       expect(ru, "could not locate the upstream usage in the fixture").not.toBeNull();
       const exp = expectedUsage(meta, ru);
@@ -124,7 +128,7 @@ if (files.length === 0) {
       expect(num(u.cache_read_input_tokens), "cache_read mismatch vs upstream").toBe(exp.cache_read_input_tokens);
       expect(num(u.cache_creation_input_tokens), "cache_creation mismatch vs upstream").toBe(exp.cache_creation_input_tokens);
       expect(num(u.cache_creation_1h_input_tokens), "cache_creation_1h mismatch vs upstream").toBe(exp.cache_creation_1h_input_tokens);
-      expect(priceUsage(metered!.model, u), "charge mismatch vs upstream").toBe(priceUsage(metered!.model, exp));
+      expect(costOf(REPLAY_RATE, u), "charge mismatch vs upstream").toBe(costOf(REPLAY_RATE, exp));
 
       // Reasoning fixtures: output must INCLUDE the reasoning tokens (not dropped, not added on top).
       if (meta.expectReasoning) {

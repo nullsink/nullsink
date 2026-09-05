@@ -264,8 +264,8 @@ test("missing cache-read prices fall back to the selected input rate, while expl
   expect(priceUsage("gpt-5.5-pro", above)).toBe(oracleCostAtRate(long, above));
 });
 
-test("gpt-5.6 Sol uses base rates through 272K input and reprices the whole request above it", () => {
-  const card = PRICES["gpt-5.6-sol"]!;
+test.each(["gpt-5.6-sol", "gpt-6-astra"])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
+  const card = PRICES[model]!;
   expect(card.tiers).toHaveLength(1);
   const long = card.tiers![0]!;
   expect(long.min_total_input_tokens).toBe(272_001); // OpenAI says strictly over 272K
@@ -279,10 +279,10 @@ test("gpt-5.6 Sol uses base rates through 272K input and reprices the whole requ
   };
   const aboveBoundary: Usage = { ...atBoundary, input_tokens: 100_001 };
 
-  expect(priceUsage("gpt-5.6-sol", atBoundary)).toBe(oracleCostAtRate(card, atBoundary));
-  expect(priceUsage("gpt-5.6-sol", aboveBoundary)).toBe(oracleCostAtRate(long, aboveBoundary));
-  expect(priceUsage("gpt-5.6-sol", aboveBoundary)).toBe(oracleCost(card, aboveBoundary));
-  expect(priceUsage("gpt-5.6-sol", aboveBoundary)).toBeGreaterThan(oracleCostAtRate(card, aboveBoundary)); // output changed cards too
+  expect(priceUsage(model, atBoundary)).toBe(oracleCostAtRate(card, atBoundary));
+  expect(priceUsage(model, aboveBoundary)).toBe(oracleCostAtRate(long, aboveBoundary));
+  expect(priceUsage(model, aboveBoundary)).toBe(oracleCost(card, aboveBoundary));
+  expect(priceUsage(model, aboveBoundary)).toBeGreaterThan(oracleCostAtRate(card, aboveBoundary)); // output changed cards too
 });
 
 test("the synced OpenAI context tiers are exactly the provider-verified model/threshold rules", () => {
@@ -304,6 +304,9 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     ["gpt-5.6-luna", [272_001]],
     ["gpt-5.6-sol", [272_001]],
     ["gpt-5.6-terra", [272_001]],
+    // Verified 2026-09-05: full-request long-context pricing starts strictly above 272K input.
+    // https://developers.openai.com/api/docs/models/gpt-6-astra#pricing-notes
+    ["gpt-6-astra", [272_001]],
   ]);
 });
 
