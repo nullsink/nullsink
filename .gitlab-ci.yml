@@ -149,10 +149,12 @@ sync-prices:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
     - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
 
-# Notify-only without a broad API token: a stale pin fails the scheduled job and leaves its report in the log.
+# Notify-only without a broad API token: stale pins or failed lookups fail the job and leave a report in the log.
 check-pins:
   stage: automation
-  before_script: []
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl
   script:
     - cd core
     - scripts/check-pins.sh

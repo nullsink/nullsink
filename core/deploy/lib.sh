@@ -122,8 +122,8 @@ MONERO_SHA256_X64="22a7dda7b0cb699fdd6b7674c3b4a4465b337cc98a54983523b759e1e7cc9
 # weaker than the Bitcoin/Monero pins: its SHA256SUMS is an unsigned CI artifact, so this is trust-on-first-use
 # (checked once at authoring) then pinned by SHA. The enclave measurement still floats with Tinfoil's latest
 # Sigstore-gated release; the proxy CLI offers no measurement pin.
-TINFOIL_PROXY_VERSION="v0.2.1"
-TINFOIL_PROXY_SHA256_X64="e80a30deb71babe8bdf8e6fe05e9ec1fad656d7a63d746728d59be7caaa1f688"
+TINFOIL_PROXY_VERSION="v0.2.3"
+TINFOIL_PROXY_SHA256_X64="eb219044e46b65a11096a063de0a01acab562a42f7941e7aba5bc8150577c16d"
 
 fetch_verified() {  # $1=url $2=sha256 $3=dest — download + checksum-check; refuses on mismatch
   # Explicit `|| return 1` on the checksum, not a bare `set -e` gate: install_verified_tinfoil_proxy is called

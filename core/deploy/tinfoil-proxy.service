@@ -1,10 +1,11 @@
 [Unit]
 Description=tinfoil-proxy — local verifying proxy for the Tinfoil confidential-compute provider (enclave attestation)
 # Attests the remote SEV-SNP enclave (hardware report + code measurement vs Tinfoil's Sigstore-logged
-# release + enclave-bound TLS key), then transparently reverse-proxies /v1 to inference.tinfoil.sh. The app
-# (nullsink-proxy.service) points TINFOIL_BASE_URL at this loopback proxy, so every Tinfoil request is verified
-# before it leaves the box. FAILS CLOSED: if attestation fails it exits before binding :3301, so the app's
-# Tinfoil requests get connection-refused rather than an unverified forward (other providers are unaffected).
+# release + attested HPKE key), then reverse-proxies /v1 to inference.tinfoil.sh with EHBP encryption of
+# request/response bodies. The app (nullsink-proxy.service) points TINFOIL_BASE_URL at this loopback proxy,
+# so every Tinfoil request is verified before it leaves the box. FAILS CLOSED: if attestation fails it exits
+# before binding :3301. Tinfoil requests then get connection-refused rather than an unverified forward;
+# other providers are unaffected.
 # Needs the network up first; talks to the internet DIRECTLY (no Tor), unlike the Monero watcher.
 After=network-online.target
 Wants=network-online.target
@@ -25,7 +26,8 @@ UMask=0077
 # Writable cache for the Sigstore/TUF verifier under ProtectSystem=strict (it refreshes the expected
 # measurements from Tinfoil's latest release on each start). HOME + WorkingDirectory point here so any
 # cache the verifier resolves via $HOME/.cache or the cwd lands in a service-owned dir; persistent so the
-# metadata survives restarts. Non-sensitive (public transparency-log data) — nothing here needs backup.
+# metadata survives restarts. This directory also holds the proxy's persistent cache-partition secret;
+# keep it private to the service user.
 StateDirectory=tinfoil-proxy
 StateDirectoryMode=0700
 WorkingDirectory=%S/tinfoil-proxy
