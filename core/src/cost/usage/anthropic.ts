@@ -4,17 +4,18 @@
 import type { Usage } from "../pricing";
 import { estimateTokensFromChars, isUsageCount, type Metered, type UsageScanner } from "./types";
 
-// message_delta may omit input/cache fields already supplied by message_start. Its output count is
-// always required. Validate the complete snapshot before replacing any previously observed evidence.
+// message_delta may omit or null input/cache fields already supplied by message_start. Cache totals
+// are nullable in either shape; initial input and every output count are required numbers. Validate the
+// complete snapshot before replacing any previously observed evidence.
 function parseAnthropicUsage(u: any, previous?: Usage): Usage | null {
   if (!u || typeof u !== "object" || Array.isArray(u)) return null;
   if (u.cache_creation != null && (typeof u.cache_creation !== "object" || Array.isArray(u.cache_creation))) return null;
   const usage = {
-    input_tokens: u.input_tokens === undefined ? previous?.input_tokens : u.input_tokens,
+    input_tokens: u.input_tokens ?? previous?.input_tokens,
     output_tokens: u.output_tokens,
-    cache_creation_input_tokens: u.cache_creation_input_tokens === undefined ? previous?.cache_creation_input_tokens ?? 0 : u.cache_creation_input_tokens,
+    cache_creation_input_tokens: u.cache_creation_input_tokens ?? previous?.cache_creation_input_tokens ?? 0,
     cache_creation_1h_input_tokens: u.cache_creation?.ephemeral_1h_input_tokens === undefined ? previous?.cache_creation_1h_input_tokens ?? 0 : u.cache_creation.ephemeral_1h_input_tokens,
-    cache_read_input_tokens: u.cache_read_input_tokens === undefined ? previous?.cache_read_input_tokens ?? 0 : u.cache_read_input_tokens,
+    cache_read_input_tokens: u.cache_read_input_tokens ?? previous?.cache_read_input_tokens ?? 0,
   };
   return Object.values(usage).every(isUsageCount) ? usage : null;
 }

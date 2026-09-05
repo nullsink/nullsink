@@ -46,8 +46,10 @@ function mapOpenAIResponsesUsage(u: any): Usage | null {
 function parseOpenAIUsage(input: unknown, output: unknown, details: any): Usage | null {
   if (!isUsageCount(input) || !isUsageCount(output)) return null;
   if (details != null && (typeof details !== "object" || Array.isArray(details))) return null;
-  const cached = details?.cached_tokens === undefined ? 0 : details.cached_tokens;
-  const written = details?.cache_write_tokens === undefined ? 0 : details.cache_write_tokens;
+  // Compatible responses may use null for absent optional cache detail. Required totals above still
+  // reject null, and any supplied numeric detail must pass the same count validation.
+  const cached = details?.cached_tokens ?? 0;
+  const written = details?.cache_write_tokens ?? 0;
   if (!isUsageCount(cached) || !isUsageCount(written)) return null;
   return { ...splitOpenAIInput(input, cached, written), output_tokens: output };
 }
@@ -238,7 +240,6 @@ export function openaiResponsesScanner(ctx: ScannerCtx): UsageScanner {
           case "response.custom_tool_call_input.delta":
           case "response.refusal.delta":
           case "response.reasoning_text.delta":
-          case "response.reasoning_summary_text.delta":
             if (typeof evt.delta === "string") contentChars += evt.delta.length;
         }
       }

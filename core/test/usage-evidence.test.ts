@@ -57,6 +57,29 @@ test("Anthropic ignores decreasing or invalid cumulative usage without losing th
   expect(scanner.result()).toEqual(before);
 });
 
+test("Anthropic accepts nullable cache fields in buffered and initial stream usage", () => {
+  const usage = { input_tokens: 10, output_tokens: 4, cache_creation_input_tokens: null, cache_read_input_tokens: null, cache_creation: null };
+  const expected = { evidence: "reported", usage: { input_tokens: 10, output_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation_1h_input_tokens: 0 } };
+  expect(extractUsage(JSON.stringify({ model: "claude-opus-4-8", usage }))).toMatchObject(expected);
+  const scanner = streamUsageScanner();
+  feed(scanner, { type: "message_start", message: { model: "claude-opus-4-8", usage } });
+  expect(scanner.result()).toMatchObject(expected);
+});
+
+test("Anthropic nullable delta input and cache fields preserve the previous counts", () => {
+  const scanner = streamUsageScanner();
+  feed(scanner, { type: "message_start", message: { model: "claude-opus-4-8", usage: {
+    input_tokens: 10, output_tokens: 0, cache_creation_input_tokens: 30, cache_read_input_tokens: 20,
+    cache_creation: { ephemeral_1h_input_tokens: 10 },
+  } } });
+  feed(scanner, { type: "content_block_delta", delta: { type: "text_delta", text: "abcdefgh" } });
+  feed(scanner, { type: "message_delta", usage: { input_tokens: null, output_tokens: 7, cache_creation_input_tokens: null, cache_read_input_tokens: null, cache_creation: null } });
+  feed(scanner, { type: "message_stop" });
+  expect(scanner.result()).toMatchObject({ evidence: "reported", usage: {
+    input_tokens: 10, output_tokens: 7, cache_creation_input_tokens: 30, cache_read_input_tokens: 20, cache_creation_1h_input_tokens: 10,
+  } });
+});
+
 for (const { name, delta } of [
   { name: "legacy function arguments", delta: { function_call: { name: "not-counted", arguments: "abcdefgh" } } },
   { name: "all tool arguments", delta: { tool_calls: [{ function: { arguments: "abcd" } }, { function: { arguments: "efgh" } }] } },
@@ -91,7 +114,7 @@ test("Chat cumulative usage cannot hide later output, and final usage replaces t
 
 for (const type of [
   "response.output_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
-  "response.refusal.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta",
+  "response.refusal.delta", "response.reasoning_text.delta",
 ]) {
   test(`Responses includes ${type} without counting its done event twice`, () => {
     const scanner = openaiResponsesScanner(ctx);
@@ -103,6 +126,14 @@ for (const type of [
     });
   });
 }
+
+test("Responses summaries do not add a second charge alongside raw reasoning", () => {
+  const scanner = openaiResponsesScanner(ctx);
+  feed(scanner, { type: "response.reasoning_summary_text.delta", delta: "abcdefgh" });
+  expect(scanner.result("evidenced_only")).toBeNull();
+  feed(scanner, { type: "response.reasoning_text.delta", delta: "abcdefgh" });
+  expect(scanner.result("evidenced_only")!.usage.output_tokens).toBe(2);
+});
 
 test("Responses does not treat a nonterminal response usage object as final", () => {
   const scanner = openaiResponsesScanner(ctx);
@@ -164,6 +195,20 @@ for (const adapter of adapters) {
     const zero = { [adapter.input]: 0, [adapter.output]: 0 };
     expect(adapter.extract(JSON.stringify({ model: adapter.model, usage: zero }))).toMatchObject({ evidence: "reported", usage: { input_tokens: 0, output_tokens: 0 } });
   });
+
+  if (adapter.name !== "Anthropic") {
+    test(`${adapter.name} accepts null optional cache details as absent`, () => {
+      const detailsKey = adapter.name === "Chat" ? "prompt_tokens_details" : "input_tokens_details";
+      for (const details of [null, {}, { cached_tokens: null, cache_write_tokens: null }]) {
+        const nullableUsage = { ...usage, [detailsKey]: details };
+        const expected = { evidence: "reported", usage: { input_tokens: 10, output_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } };
+        expect(adapter.extract(JSON.stringify({ model: adapter.model, usage: nullableUsage }))).toMatchObject(expected);
+        const scanner = adapter.scanner();
+        feed(scanner, adapter.event(adapter.model, nullableUsage));
+        expect(scanner.result("evidenced_only")).toMatchObject(expected);
+      }
+    });
+  }
 
   test(`${adapter.name} malformed later frame cannot replace valid evidence`, () => {
     const scanner = adapter.scanner();
