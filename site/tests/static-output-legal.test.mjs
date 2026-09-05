@@ -7,7 +7,7 @@ test("legal pages are canonical publishable documents", async () => {
   const terms = await readSiteText("dist/terms/index.html");
 
   for (const [html, path] of [[privacy, "privacy"], [terms, "terms"]]) {
-    assert.match(html, /name="robots" content="index,follow"/);
+    assert.match(html, /name="robots" content="index,follow,max-image-preview:large"/);
     assert.ok(html.includes(`<link rel="canonical" href="https://nullsink.is/${path}/">`));
     assert.doesNotMatch(html, /\bDraft\b|Not ready for publication|Counsel review|Operator and counsel review/i);
     assert.doesNotMatch(html, /class="review-(?:note|inline)"/);

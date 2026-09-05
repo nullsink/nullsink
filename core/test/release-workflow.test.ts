@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,6 +19,7 @@ const canonicalSiteDocuments = [
   "dist/fund/index.html",
   "dist/models/index.html",
   "dist/api/index.html",
+  "dist/guides/index.html",
   "dist/privacy/index.html",
   "dist/terms/index.html",
   "dist/404.html",
@@ -180,6 +181,11 @@ describe("GitLab release pipeline", () => {
       });
       expect(build.exitCode, build.stderr.toString()).toBe(0);
 
+      const guideDocuments = readdirSync(join(dist, "guides"), { recursive: true, encoding: "utf8" })
+        .filter((file) => file !== "index.html" && file.endsWith("/index.html"))
+        .map((file) => `dist/guides/${file}`);
+      const documents = [...canonicalSiteDocuments, ...guideDocuments];
+
       const pack = Bun.spawnSync(
         ["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", archive, "-C", temporaryRoot, "dist"],
         { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
@@ -191,29 +197,46 @@ describe("GitLab release pipeline", () => {
       const entries = new Set(list.stdout.toString().trim().split("\n"));
 
       expect(entries.has("dist/.nullsink-site-contract-v1")).toBe(true);
-      for (const document of canonicalSiteDocuments) expect(entries.has(document), document).toBe(true);
+      for (const document of documents) expect(entries.has(document), document).toBe(true);
       expect(entries.has("dist/.well-known/security.txt")).toBe(true);
       for (const asset of canonicalBrandAssets) expect(entries.has(asset), asset).toBe(true);
 
       const referencedAssets = new Set<string>();
-      for (const document of canonicalSiteDocuments) {
+      for (const document of documents) {
         const extract = Bun.spawnSync(["tar", "-xOf", archive, document], { stdout: "pipe", stderr: "pipe" });
         expect(extract.exitCode, extract.stderr.toString()).toBe(0);
         const html = extract.stdout.toString();
         for (const match of html.matchAll(/(?:href|src)="(\/_assets\/[^"?#]+)"/g)) {
           referencedAssets.add(match[1]);
         }
+        for (const match of html.matchAll(/\bsrcset="([^"]+)"/g)) {
+          for (const candidate of match[1].split(",")) {
+            const asset = candidate.trim().split(/\s+/)[0];
+            expect(asset).toMatch(/^\/_assets\//);
+            referencedAssets.add(asset);
+          }
+        }
+        for (const match of html.matchAll(/<meta\b[^>]*(?:property|name)="(?:og|twitter):image"[^>]*content="([^"]+)"/g)) {
+          const image = new URL(match[1]);
+          expect(image.origin).toBe("https://nullsink.is");
+          if (image.pathname.startsWith("/_assets/")) referencedAssets.add(image.pathname);
+        }
       }
 
       expect(referencedAssets.size).toBeGreaterThan(0);
       for (const asset of referencedAssets) {
-        expect(asset).toMatch(/^\/_assets\/.+\.[A-Za-z0-9_-]{6,}\.(?:css|js)$/);
+        if (/\.(?:css|js)$/.test(asset)) {
+          expect(asset).toMatch(/^\/_assets\/.+\.[A-Za-z0-9_-]{6,}\.(?:css|js)$/);
+        } else {
+          // Astro's image transform hash uses a variable-length alphabetic representation.
+          expect(asset).toMatch(/^\/_assets\/.+(?:\.[A-Za-z0-9_-]{6,}|_[A-Za-z0-9]+)\.(?:avif|gif|jpe?g|png|svg|webp)$/);
+        }
         expect(entries.has(`dist${asset}`), asset).toBe(true);
       }
     } finally {
       rmSync(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   test("keeps dependency and chore entries under Maintenance", () => {
     const preparer = readFileSync(releasePreparer, "utf8");

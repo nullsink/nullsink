@@ -12,7 +12,7 @@ import {
   siteFile,
 } from "./helpers/static-output.mjs";
 
-const primaryHrefs = ["/", "/fund/", "/models/", "/api/"];
+const primaryHrefs = ["/", "/fund/", "/models/", "/api/", "/guides/"];
 const deferredOutput = [
   "trust/index.html",
   "socials/index.html",
@@ -31,7 +31,7 @@ const canonicalAssetDigests = {
   ".well-known/security-pgp.asc": "98bbb3c9783af49199df624e5b0153c5df7e78c9ae4c26a7d0ea3ea05398a77c",
 };
 
-test("the terminal launch routes are the complete static document surface", async () => {
+test("the site routes and published guides share the canonical document shell", async () => {
   assert.equal(
     await readSiteText("dist/.nullsink-site-contract-v1"),
     "canonical-static-site-v1\n",
@@ -78,7 +78,7 @@ test("the terminal launch routes are the complete static document surface", asyn
     const otherLandmark = route.current === "primary" ? footer : primary;
     if (route.current) {
       assert.equal([...currentLandmark.matchAll(/aria-current="page"/g)].length, 1);
-      assert.match(currentLandmark, new RegExp(`href="${route.href.replaceAll("/", "\\/")}" aria-current="page"`));
+      assert.match(currentLandmark, new RegExp(`href="${(route.currentHref ?? route.href).replaceAll("/", "\\/")}" aria-current="page"`));
       assert.doesNotMatch(otherLandmark, /aria-current="page"/);
     } else {
       assert.doesNotMatch(primary + footer, /aria-current="page"/);
@@ -86,7 +86,7 @@ test("the terminal launch routes are the complete static document surface", asyn
 
     if (route.indexable) {
       const canonical = route.href === "/" ? "https://nullsink.is/" : `https://nullsink.is${route.href}`;
-      assert.match(html, /name="robots" content="index,follow"/);
+      assert.match(html, /name="robots" content="index,follow,max-image-preview:large"/);
       assert.ok(html.includes(`<link rel="canonical" href="${canonical}">`), `${route.file} has the wrong canonical URL`);
     } else {
       assert.match(html, /name="robots" content="noindex,nofollow"/);
@@ -100,13 +100,19 @@ test("the terminal launch routes are the complete static document surface", asyn
     } else {
       assert.deepEqual(sources, [], `${route.file} should be zero-script`);
     }
-    assert.doesNotMatch(html, /<script(?!\b[^>]*\bsrc=)[^>]*>/i);
+    const inlineScripts = [...html.matchAll(/<script\b(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/gi)];
+    assert.equal(inlineScripts.length, route.id.startsWith("guide-") ? 1 : 0, `${route.file} has unexpected inline scripts`);
+    for (const [, attributes, json] of inlineScripts) {
+      assert.equal(attributes.trim(), 'type="application/ld+json"', "only non-executable structured data may be inline");
+      assert.doesNotMatch(json, /</, "structured data must escape HTML tag boundaries");
+      assert.equal(JSON.parse(json)["@type"], "Article");
+    }
     assert.doesNotMatch(html, /<style\b|\sstyle=/i);
     assert.doesNotMatch(html, /<script\b[^>]*\bsrc="(?:https?:)?\/\//i);
     assert.doesNotMatch(html, /\sdata-theme(?:=|\s)/i);
     assert.doesNotMatch(html, developmentRoutePattern);
     assert.doesNotMatch(html, developmentCopyPattern);
-    assert.doesNotMatch(html, /react|__next|onClick=/i);
+    assert.doesNotMatch(html, /<[^>]+\sonclick=|(?:href|src)="\/_next\//i);
 
     if (route.href === "/") {
       assert.match(html, /<h1 id="home-title">Anonymous<br>AI API Access<\/h1>/);
@@ -133,7 +139,7 @@ test("deferred and development instruments never enter static output", async () 
   }
 });
 
-test("the sitemap contains only the indexable terminal launch routes", async () => {
+test("the sitemap contains every indexable site route and published guide", async () => {
   const files = await filesUnder(siteFile("dist/"));
   const pageMaps = files.filter((candidate) => /sitemap-\d+\.xml$/.test(candidate.pathname));
   assert.ok(pageMaps.length > 0, "no page sitemap was emitted");
@@ -143,14 +149,10 @@ test("the sitemap contains only the indexable terminal launch routes", async () 
     locations.push(...[...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]));
     assert.doesNotMatch(xml, /\/__|\/404(?:\/|\.html)|\/trust\/|\/socials\/|\/blog\//);
   }
-  assert.deepEqual(locations.sort(), [
-    "https://nullsink.is/",
-    "https://nullsink.is/api/",
-    "https://nullsink.is/fund/",
-    "https://nullsink.is/models/",
-    "https://nullsink.is/privacy/",
-    "https://nullsink.is/terms/",
-  ]);
+  assert.deepEqual(locations.sort(), builtDocuments
+    .filter((route) => route.indexable)
+    .map((route) => `https://nullsink.is${route.href}`)
+    .sort());
 });
 
 test("robots.txt publishes the canonical sitemap and crawler policy", async () => {
@@ -183,8 +185,35 @@ test("the canonical site carries the official browser and social artwork", async
     assert.match(html, /<link rel="icon" href="\/favicon\.ico" sizes="48x48">/);
     assert.match(html, /<link rel="icon" href="\/favicon\.svg" type="image\/svg\+xml">/);
     assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png">/);
-    assert.match(html, /<meta property="og:image" content="https:\/\/nullsink\.is\/og\.png">/);
     assert.match(html, /<meta name="twitter:card" content="summary_large_image">/);
+
+    const meta = (key) => {
+      const matches = [...html.matchAll(new RegExp(`<meta\\b[^>]*(?:property|name)="${key}"[^>]*content="([^"]*)"`, "g"))];
+      assert.equal(matches.length, 1, `${route.file} must declare ${key} exactly once`);
+      return matches[0][1];
+    };
+    const image = new URL(meta("og:image"));
+    assert.equal(image.origin, "https://nullsink.is");
+    assert.equal(meta("twitter:image"), image.href);
+    assert.equal(meta("twitter:image:alt"), meta("og:image:alt"));
+
+    const cover = html.match(/<img\b[^>]*class="[^"]*\bguide-cover-image\b[^"]*"[^>]*>/)?.[0];
+    if (cover) {
+      assert.match(image.pathname, /^\/_assets\/.+\.jpe?g$/);
+      assert.equal(meta("og:image:type"), "image/jpeg");
+      assert.match(meta("og:image:width"), /^[1-9]\d*$/);
+      assert.match(meta("og:image:height"), /^[1-9]\d*$/);
+      assert.ok(Number(meta("og:image:width")) <= 1200, "social images should remain bounded for link previews");
+      assert.equal(meta("og:image:alt"), cover.match(/\balt="([^"]+)"/)?.[1]);
+      const bytes = await readFile(siteFile(`dist${image.pathname}`));
+      assert.equal(bytes.readUInt16BE(0), 0xffd8, "the declared JPEG social image must exist and contain JPEG data");
+    } else {
+      assert.equal(image.pathname, "/og.png", `${route.file} must retain the default social artwork`);
+      assert.equal(meta("og:image:type"), "image/png");
+      assert.equal(meta("og:image:width"), "1200");
+      assert.equal(meta("og:image:height"), "630");
+      assert.equal(meta("og:image:alt"), "nullsink — prepaid model API");
+    }
   }
 });
 
