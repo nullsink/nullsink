@@ -10,10 +10,11 @@ import { openDb, hashToken } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import { priceUsage, type Usage } from "../src/cost";
+import { requiredPricedModel } from "./support/priced-model";
 
 type Upstream = (url: string, init: any) => Promise<Response>;
 const INITIAL = 10_000_000_000; // $10k — covers any hold here
-const TF = "glm-5-2"; // priced under tinfoil (prices.json)
+const TF = requiredPricedModel("tinfoil");
 
 const anthropic = { apiKey: "real-anthropic-key", baseUrl: "https://anthropic.example", version: "2023-06-01", estimateHold: byteBoundHold };
 
@@ -88,7 +89,8 @@ test("a bare Tinfoil model routes to Tinfoil and bills source-declared cached-in
   const token = "pr_tf_bare";
   const { handler, balances } = makeHandler(fetchImpl);
   fund(balances, token);
-  const res = await handler(chatReq(token, { model: TF, max_completion_tokens: 1000, messages: [{ role: "user", content: "hi" }] }));
+  // Cover the reported 1000 prompt tokens in the byte-bound hold, independent of this model's rates.
+  const res = await handler(chatReq(token, { model: TF, max_completion_tokens: 1000, messages: [{ role: "user", content: "x".repeat(1000) }] }));
   expect(res.status).toBe(200);
   expect(calls[0]!.url).toBe("https://tinfoil.example/v1/chat/completions"); // routed to Tinfoil, not OpenAI
   expect("store" in calls[0]!.body).toBe(false); // OpenAI-specific; never sent to Tinfoil (buffered path)

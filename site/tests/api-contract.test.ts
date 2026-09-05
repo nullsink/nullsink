@@ -11,7 +11,7 @@ import { makeAnthropicProvider } from "../../core/src/providers/anthropic";
 import { makeOpenAIProviders } from "../../core/src/providers/openai";
 import { makeTinfoilProvider } from "../../core/src/providers/tinfoil";
 import priceSnapshot from "../../core/src/cost/prices.json";
-import { createApiReference } from "../src/lib/contracts/api";
+import { createApiReference, selectApiExampleModels } from "../src/lib/contracts/api";
 
 const estimateHold = async () => ({ micros: 1, inputTokens: 1, inputTokensSource: "counted" as const });
 const api = createApiReference("https://nullsink.is");
@@ -61,6 +61,30 @@ describe("Inference API documentation projection", () => {
     for (const [provider, model] of Object.entries(api.examples)) {
       expect(priceSnapshot[model as keyof typeof priceSnapshot]?.provider).toBe(provider);
     }
+  });
+
+  test("API examples keep preferred models while present and follow each provider's catalog after retirement", () => {
+    const providers = [
+      { id: "anthropic", models: [{ id: "claude-new" }, { id: "claude-opus-4-8" }] },
+      { id: "openai", models: [{ id: "gpt-new" }, { id: "gpt-5.6" }] },
+      { id: "tinfoil", models: [{ id: "tinfoil-new" }, { id: "glm-5-2" }] },
+    ];
+    expect(selectApiExampleModels(providers)).toEqual({
+      anthropic: "claude-opus-4-8", openai: "gpt-5.6", tinfoil: "glm-5-2",
+    });
+    expect(selectApiExampleModels(providers.map((provider) => ({ ...provider, models: provider.models.slice(0, 1) })))).toEqual({
+      anthropic: "claude-new", openai: "gpt-new", tinfoil: "tinfoil-new",
+    });
+  });
+
+  test("API examples require a model from every documented provider", () => {
+    const providers = [
+      { id: "anthropic", models: [{ id: "claude-new" }] },
+      { id: "openai", models: [{ id: "gpt-new" }] },
+    ];
+    const expectedError = "api docs: no canonical tinfoil model is available for an example";
+    expect(() => selectApiExampleModels(providers)).toThrow(expectedError);
+    expect(() => selectApiExampleModels([...providers, { id: "tinfoil", models: [] }])).toThrow(expectedError);
   });
 
   test("rendered error examples come from the runtime envelope helper", () => {

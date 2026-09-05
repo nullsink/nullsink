@@ -8,6 +8,7 @@ import fc from "fast-check";
 import { byteBoundHold, makeCountTokensHold, HOLD_INPUT_MARGIN, HOLD_INPUT_PAD, ANTHROPIC_COUNT_OMIT } from "../src/hold";
 import { pricedModels, priceUsage, priceHoldBound } from "../src/cost";
 import { hasOneHourCacheControl } from "../src/providers/anthropic";
+import { requiredPricedModel } from "./support/priced-model";
 
 // Exercise every live rate shape in prices.json, including Anthropic's 1-hour cache-write tier and
 // OpenAI's cache-write fee models. Derive the ids from the generated table: provider retirements are a
@@ -209,6 +210,7 @@ test("count_tokens body forwards unknown/new fields (denylist) but strips contro
 });
 
 test("Tinfoil input-token counting sends the full Chat body with Bearer auth", async () => {
+  const model = requiredPricedModel("tinfoil");
   let sentUrl = "";
   let sentHeaders: Headers | null = null;
   let sentBody: any = null;
@@ -222,7 +224,7 @@ test("Tinfoil input-token counting sends the full Chat body with Bearer auth", a
     });
   }) as unknown as typeof fetch;
   const body = {
-    model: "glm-5-2",
+    model,
     max_completion_tokens: 100,
     stream: true,
     messages: [{ role: "user", content: "hi" }],
@@ -234,7 +236,7 @@ test("Tinfoil input-token counting sends the full Chat body with Bearer auth", a
     omit: new Set(),
     timeoutMs: 1000,
     fetchImpl: capture,
-  })({ model: "glm-5-2", raw: JSON.stringify(body), body, maxTokens: 100 });
+  })({ model, raw: JSON.stringify(body), body, maxTokens: 100 });
 
   expect(sentUrl).toBe("https://tinfoil.example/v1/chat/completions/input_tokens");
   expect(sentHeaders!.get("authorization")).toBe("Bearer tinfoil-key");

@@ -127,14 +127,6 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
-  "glm-5-2": {
-    "provider": "tinfoil",
-    "input": 1.5,
-    "output": 5.25,
-    "cache_read": 0.375,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
   "glm-5-3-flash": {
     "provider": "tinfoil",
     "input": 0.4,
@@ -471,6 +463,24 @@
       }
     ]
   },
+  "gpt-6-astra": {
+    "provider": "openai",
+    "input": 10,
+    "output": 50,
+    "cache_read": 1,
+    "cache_write": 12.5,
+    "cache_write_1h": 12.5,
+    "tiers": [
+      {
+        "min_total_input_tokens": 272001,
+        "input": 20,
+        "output": 75,
+        "cache_read": 2,
+        "cache_write": 25,
+        "cache_write_1h": 25
+      }
+    ]
+  },
   "gpt-oss-120b": {
     "provider": "tinfoil",
     "input": 0.15,
@@ -500,46 +510,6 @@
     "input": 1.75,
     "output": 2.75,
     "cache_read": 1.75,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "o1": {
-    "provider": "openai",
-    "input": 15,
-    "output": 60,
-    "cache_read": 7.5,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "o1-pro": {
-    "provider": "openai",
-    "input": 150,
-    "output": 600,
-    "cache_read": 150,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "o3": {
-    "provider": "openai",
-    "input": 2,
-    "output": 8,
-    "cache_read": 0.5,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "o3-mini": {
-    "provider": "openai",
-    "input": 1.1,
-    "output": 4.4,
-    "cache_read": 0.55,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "o4-mini": {
-    "provider": "openai",
-    "input": 1.1,
-    "output": 4.4,
-    "cache_read": 0.275,
     "cache_write": 0,
     "cache_write_1h": 0
   }
