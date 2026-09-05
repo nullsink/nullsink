@@ -1,7 +1,7 @@
 // OpenAI usage adapter: maps OpenAI's two response shapes (Chat Completions + the newer Responses API)
 // into the canonical Usage.
-import { sanitizeCount, type Usage } from "../pricing";
-import type { Metered, UsageScanner, ScannerCtx } from "./types";
+import type { Usage } from "../pricing";
+import { estimateTokensFromChars, isUsageCount, type Metered, type UsageScanner, type ScannerCtx } from "./types";
 
 // --- OpenAI Chat Completions shape ---------------------------------------------------------------
 // Different from Anthropic in two ways that matter for billing:
@@ -33,32 +33,34 @@ function splitOpenAIInput(totalInput: number, cached: number, written: number): 
 
 // Chat Completions usage: prompt_tokens / completion_tokens, detail slices under prompt_tokens_details.
 // completion_tokens already includes reasoning_tokens.
-function mapOpenAIChatUsage(u: any): Usage {
-  const d = u?.prompt_tokens_details;
-  return { ...splitOpenAIInput(sanitizeCount(u?.prompt_tokens), sanitizeCount(d?.cached_tokens), sanitizeCount(d?.cache_write_tokens)), output_tokens: sanitizeCount(u?.completion_tokens) };
+function mapOpenAIChatUsage(u: any): Usage | null {
+  return parseOpenAIUsage(u?.prompt_tokens, u?.completion_tokens, u?.prompt_tokens_details);
 }
 
 // Responses usage: input_tokens / output_tokens, detail slices under input_tokens_details. output_tokens
 // already includes output_tokens_details.reasoning_tokens.
-function mapOpenAIResponsesUsage(u: any): Usage {
-  const d = u?.input_tokens_details;
-  return { ...splitOpenAIInput(sanitizeCount(u?.input_tokens), sanitizeCount(d?.cached_tokens), sanitizeCount(d?.cache_write_tokens)), output_tokens: sanitizeCount(u?.output_tokens) };
+function mapOpenAIResponsesUsage(u: any): Usage | null {
+  return parseOpenAIUsage(u?.input_tokens, u?.output_tokens, u?.input_tokens_details);
+}
+
+function parseOpenAIUsage(input: unknown, output: unknown, details: any): Usage | null {
+  if (!isUsageCount(input) || !isUsageCount(output)) return null;
+  if (details != null && (typeof details !== "object" || Array.isArray(details))) return null;
+  const cached = details?.cached_tokens === undefined ? 0 : details.cached_tokens;
+  const written = details?.cache_write_tokens === undefined ? 0 : details.cache_write_tokens;
+  if (!isUsageCount(cached) || !isUsageCount(written)) return null;
+  return { ...splitOpenAIInput(input, cached, written), output_tokens: output };
 }
 
 // Non-streaming path: one chat.completion JSON with top-level model + usage.
 export function extractOpenAIChatUsage(text: string): Metered {
   try {
     const obj = JSON.parse(text);
-    if (obj?.model && obj?.usage) return { model: obj.model, usage: mapOpenAIChatUsage(obj.usage), evidence: "reported" };
+    const usage = mapOpenAIChatUsage(obj?.usage);
+    if (typeof obj?.model === "string" && obj.model.trim() && usage) return { model: obj.model, usage, evidence: "reported" };
   } catch {}
   return null;
 }
-
-// Chars-per-token rule of thumb for the disconnect fallback ONLY (~4 for English).
-// A deliberate approximation: the clean-completion path bills EXACT usage from the final chunk, so this is
-// reached only on a mid-stream disconnect, where it closes the free-output exploit. The clamp keeps it ≤
-// the hold. Tighten later with a real tokenizer if it proves too loose.
-const CHARS_PER_TOKEN = 4;
 
 // Streaming path. Each SSE `data:` is a chat.completion.chunk: `choices[].delta.content` carries text, and
 // with stream_options.include_usage a FINAL chunk arrives with `choices:[]` + a `usage` object. A clean
@@ -72,6 +74,7 @@ export function openaiChatScanner(ctx: ScannerCtx): UsageScanner {
   let buf = "";
   let model: string | null = null;
   let finalUsage: Usage | null = null; // exact, from the include_usage final chunk
+  let partialUsage: Usage | null = null; // compatible hosts can include cumulative usage on ordinary chunks
   let contentChars = 0; // accumulated streamed output text (content + reasoning/reasoning_content), for the disconnect estimate
   let sawAny = false; // any parseable event → generation started (bill the partial, not a full refund)
   let failed = false; // upstream signalled an error mid-stream (not a client disconnect)
@@ -92,12 +95,18 @@ export function openaiChatScanner(ctx: ScannerCtx): UsageScanner {
         } catch {
           continue; // ignore an unparseable frame rather than abort billing
         }
+        if (!evt || typeof evt !== "object" || Array.isArray(evt)) continue;
         sawAny = true;
         if (evt.error || evt.type === "error") failed = true; // upstream error frame (e.g. quota/content) mid-stream
-        if (typeof evt.model === "string") model = evt.model;
-        if (evt.usage) finalUsage = mapOpenAIChatUsage(evt.usage); // the include_usage final chunk
+        if (finalUsage) continue;
+        if (typeof evt.model === "string" && evt.model.trim()) model = evt.model;
         const choices = evt.choices;
         if (Array.isArray(choices)) {
+          const usage = mapOpenAIChatUsage(evt.usage);
+          if (usage) {
+            if (choices.length === 0) finalUsage = usage;
+            else if (!partialUsage || usage.output_tokens! >= partialUsage.output_tokens!) partialUsage = usage;
+          }
           for (const ch of choices) {
             const d = ch?.delta;
             const c = d?.content;
@@ -109,13 +118,26 @@ export function openaiChatScanner(ctx: ScannerCtx): UsageScanner {
             // a reservation maximum is not evidence and must never become the disconnect charge.
             const r = d?.reasoning ?? d?.reasoning_content;
             if (typeof r === "string") contentChars += r.length;
+            if (typeof d?.refusal === "string") contentChars += d.refusal.length;
+            if (typeof d?.function_call?.arguments === "string") contentChars += d.function_call.arguments.length;
+            if (Array.isArray(d?.tool_calls)) {
+              for (const call of d.tool_calls) {
+                if (typeof call?.function?.arguments === "string") contentChars += call.function.arguments.length;
+              }
+            }
           }
         }
       }
     },
 
     result(mode?: "evidenced_only"): Metered {
-      if (finalUsage) return { model: model ?? ctx.model, usage: finalUsage, evidence: "reported" }; // compatible hosts may report cumulative usage
+      if (finalUsage) return { model: model ?? ctx.model, usage: finalUsage, evidence: "reported" };
+      if (partialUsage) {
+        const estimatedOutput = estimateTokensFromChars(contentChars);
+        return estimatedOutput > partialUsage.output_tokens!
+          ? { model: model ?? ctx.model, usage: { ...partialUsage, output_tokens: estimatedOutput }, evidence: "estimated" }
+          : { model: model ?? ctx.model, usage: partialUsage, evidence: "reported" };
+      }
       if (!sawAny) return null;
       // OpenAI reports usage only in the terminal chunk. If the upstream fails after visible text, bill a
       // conservative estimate of work the caller actually received: counted/discounted input plus visible output.
@@ -130,7 +152,7 @@ export function openaiChatScanner(ctx: ScannerCtx): UsageScanner {
             input_tokens: ctx.inputTokens,
             cache_read_input_tokens: 0,
             cache_creation_input_tokens: 0,
-            output_tokens: Math.ceil(contentChars / CHARS_PER_TOKEN),
+            output_tokens: estimateTokensFromChars(contentChars),
           },
         };
       }
@@ -143,7 +165,7 @@ export function openaiChatScanner(ctx: ScannerCtx): UsageScanner {
           input_tokens: ctx.inputTokens,
           cache_read_input_tokens: 0,
           cache_creation_input_tokens: 0,
-          output_tokens: Math.ceil(contentChars / CHARS_PER_TOKEN),
+          output_tokens: estimateTokensFromChars(contentChars),
         },
       };
     },
@@ -162,7 +184,8 @@ export function openaiChatScanner(ctx: ScannerCtx): UsageScanner {
 export function extractOpenAIResponsesUsage(text: string): Metered {
   try {
     const obj = JSON.parse(text);
-    if (obj?.model && obj?.usage) return { model: obj.model, usage: mapOpenAIResponsesUsage(obj.usage), evidence: "reported" };
+    const usage = mapOpenAIResponsesUsage(obj?.usage);
+    if (typeof obj?.model === "string" && obj.model.trim() && usage) return { model: obj.model, usage, evidence: "reported" };
   } catch {}
   return null;
 }
@@ -196,13 +219,28 @@ export function openaiResponsesScanner(ctx: ScannerCtx): UsageScanner {
         } catch {
           continue;
         }
+        if (!evt || typeof evt !== "object" || Array.isArray(evt)) continue;
         sawAny = true;
         // response.failed / a top-level error = upstream failure (no usable completion); response.incomplete
         // (hit the output cap) is NOT a failure — it carries usage and is handled by finalUsage below.
         if (evt.type === "response.failed" || evt.type === "error" || evt.error) failed = true;
-        if (typeof evt.response?.model === "string") model = evt.response.model;
-        if (evt.response?.usage) finalUsage = mapOpenAIResponsesUsage(evt.response.usage);
-        if (evt.type === "response.output_text.delta" && typeof evt.delta === "string") contentChars += evt.delta.length;
+        if (finalUsage) continue;
+        if (typeof evt.response?.model === "string" && evt.response.model.trim()) model = evt.response.model;
+        if (evt.type === "response.completed" || evt.type === "response.failed" || evt.type === "response.incomplete") {
+          const usage = mapOpenAIResponsesUsage(evt.response?.usage);
+          if (usage) finalUsage = usage;
+        }
+        // Only incremental output fields count. Item snapshots, done events, IDs and obfuscation may
+        // repeat or accompany those strings but do not represent additional generated output.
+        switch (evt.type) {
+          case "response.output_text.delta":
+          case "response.function_call_arguments.delta":
+          case "response.custom_tool_call_input.delta":
+          case "response.refusal.delta":
+          case "response.reasoning_text.delta":
+          case "response.reasoning_summary_text.delta":
+            if (typeof evt.delta === "string") contentChars += evt.delta.length;
+        }
       }
     },
 
@@ -218,7 +256,7 @@ export function openaiResponsesScanner(ctx: ScannerCtx): UsageScanner {
             input_tokens: ctx.inputTokens,
             cache_read_input_tokens: 0,
             cache_creation_input_tokens: 0,
-            output_tokens: Math.ceil(contentChars / CHARS_PER_TOKEN),
+            output_tokens: estimateTokensFromChars(contentChars),
           },
         };
       }
@@ -230,7 +268,7 @@ export function openaiResponsesScanner(ctx: ScannerCtx): UsageScanner {
           input_tokens: ctx.inputTokens,
           cache_read_input_tokens: 0,
           cache_creation_input_tokens: 0,
-          output_tokens: Math.ceil(contentChars / CHARS_PER_TOKEN),
+          output_tokens: estimateTokensFromChars(contentChars),
         },
       };
     },
