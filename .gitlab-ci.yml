@@ -91,7 +91,7 @@ e2e:
       - .cache/ms-playwright
   before_script:
     - !reference [.code-job, before_script]
-    - bunx playwright install --with-deps chromium
+    - bun run --cwd site playwright install --with-deps chromium
   script:
     - bun --filter './site' test:e2e
   artifacts:

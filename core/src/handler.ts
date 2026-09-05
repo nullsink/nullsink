@@ -8,14 +8,14 @@
 // tree-shaking hope. The combined trust-domain router lives in test/support/handler-combined.ts, which only
 // the tests import; neither composition root does.
 import { hashToken } from "./ledger/hash";
-import { priceUsage, pricedModels, type Metered, type UsageEvidence } from "./cost";
+import { priceUsage, priceHoldBound, pricedModels, type Metered, type UsageEvidence } from "./cost";
 import { BUILD_VERSION } from "./version";
 import * as log from "./log";
 import * as metrics from "./metrics";
 import { selectProviders, resolveProvider, type Provider } from "./providers";
 import { makeProxyEndpoints } from "./endpoints/proxy";
 import { deny, denyApi, apiErrorBody, NO_API_KEY, scrubRespHeaders, buildUpstreamHeaders } from "./http";
-import type { HoldEstimator } from "./hold";
+import { isValidHoldResult, type HoldEstimator, type HoldResult } from "./hold";
 import type { MeteringLedgerPort } from "./ledger/port";
 import type { TokenBucket } from "./ratelimit";
 
@@ -397,19 +397,42 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     if (preBalance === null) { metrics.recordGate("auth"); return denyApi(provider, 401, "invalid_token"); }
     if (preBalance <= 0) { metrics.recordGate("funds"); return denyApi(provider, 402, "insufficient_balance"); }
 
+    // Output alone is a minimum reservation, not an estimate of the final bill. Skip the provider's
+    // counting request when even this reservation cannot fit in the ledger or the available balance.
+    const outputReservation = priceHoldBound(model, 0, maxTokens);
+    if (!Number.isSafeInteger(outputReservation) || outputReservation < 0) {
+      metrics.recordGate("request");
+      return denyApi(provider, 400, "invalid_max_tokens");
+    }
+    if (outputReservation > preBalance) {
+      metrics.recordGate("funds");
+      return denyApi(provider, 402, "insufficient_balance");
+    }
+
     // Hold the maximum this request could cost (upper bound). The atomic openHold debit gates admission AND
     // reserves funds, so concurrent requests can't overdraft; billActual (below) reconciles to actual cost.
     // Forward client anthropic-beta to the FREE count call so it accepts beta-gated body fields instead of
     // 400ing to the byte bound; count-only, so it can't enable premium pricing (the billed relay keeps its
     // strict beta filter). Absent for OpenAI.
     const clientBeta = req.headers.get("anthropic-beta");
-    const { micros: holdAmount, inputTokens, inputTokensSource } = await provider.estimateHold({
-      model,
-      raw: effectiveRaw,
-      body,
-      maxTokens,
-      countHeaders: clientBeta ? { "anthropic-beta": clientBeta } : undefined,
-    });
+    let hold: HoldResult;
+    try {
+      hold = await provider.estimateHold({
+        model,
+        raw: effectiveRaw,
+        body,
+        maxTokens,
+        countHeaders: clientBeta ? { "anthropic-beta": clientBeta } : undefined,
+      });
+      if (!isValidHoldResult(hold)) throw new Error("invalid hold estimate");
+    } catch {
+      log.error("bill", "hold estimation failed before reservation");
+      return new Response(apiErrorBody(provider.id, 503, "service_unavailable"), {
+        status: 503,
+        headers: { "content-type": "application/json", "x-should-retry": "true" },
+      });
+    }
+    const { micros: holdAmount, inputTokens, inputTokensSource } = hold;
     // Admission and settlement deliberately use different quantities. The hold keeps the estimator's sound
     // byte upper bound; every fallback charge uses a count result or bytes/4 estimate. A reservation ceiling
     // is never allowed to cross into usage accounting.

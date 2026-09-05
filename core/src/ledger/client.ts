@@ -8,6 +8,7 @@ import {
   LEDGER_START_SESSION_PATH,
   LEDGER_WIRE_HEADER,
   LEDGER_WIRE_VERSION,
+  safeMicros,
   type LedgerErrorCode,
 } from "./wire";
 
@@ -168,6 +169,7 @@ export function makeLedgerSocketClient(opts: LedgerClientOpts): LedgerSocketClie
   }
 
   async function openHold(hash: string, micros: number, holdId: string): Promise<boolean> {
+    if (!safeMicros(micros)) throw new RangeError("hold amount must be a nonnegative safe integer");
     const result = await call(
       LEDGER_OPEN_HOLD_PATH,
       { session_id: opts.sessionId, hold_id: holdId, hash, micros },
@@ -182,6 +184,7 @@ export function makeLedgerSocketClient(opts: LedgerClientOpts): LedgerSocketClie
   }
 
   async function settleHold(holdId: string, chargedMicros: number): Promise<boolean> {
+    if (!safeMicros(chargedMicros)) throw new RangeError("hold charge must be a nonnegative safe integer");
     const result = await call(
       LEDGER_SETTLE_HOLD_PATH,
       { session_id: opts.sessionId, hold_id: holdId, charged_micros: chargedMicros },
