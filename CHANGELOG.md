@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.17.0](https://gitlab.com/c99e/nullsink/-/compare/v1.16.0...v1.17.0) (2026-09-05)
+
+### Features
+
+* **site:** add Markdown guides and Claude Code walkthrough ([3f1bd11](https://gitlab.com/c99e/nullsink/-/commit/3f1bd115b5b560a6c95821fe6cf12edeb219c499))
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([2c5888b](https://gitlab.com/c99e/nullsink/-/commit/2c5888b3b5e8cd2429b643d547c736e8b6662e70))
+* **pricing:** refresh model catalog and repair sync ([be658c5](https://gitlab.com/c99e/nullsink/-/commit/be658c5b596823e6470cec7e0113b17eec62abc7))
+* **metering:** validate amounts before reserving credit ([b1e275f](https://gitlab.com/c99e/nullsink/-/commit/b1e275fc05d851784a2442eb897936b038fddd65))
+* **metering:** validate request caps and execution modes ([439498c](https://gitlab.com/c99e/nullsink/-/commit/439498c0367295da2518c0b6b6a8c6f8abaf7459))
+* **deploy:** repair pin checks and update Tinfoil proxy ([fe1af84](https://gitlab.com/c99e/nullsink/-/commit/fe1af846ab5d297168462cdc0c59ce599de9d4ac))
+
+### Maintenance
+
+* upgrade Bun to 1.4.2 and regenerate lockfile ([ca99fee](https://gitlab.com/c99e/nullsink/-/commit/ca99fee0f80373cf8a032d669909fba412a99c88))
+
 ## [1.16.0](https://gitlab.com/c99e/nullsink/-/compare/v1.15.4...v1.16.0) (2026-09-03)
 
 ### Features
