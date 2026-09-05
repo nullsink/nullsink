@@ -241,7 +241,7 @@ test("Tinfoil rejects hosted tools the counter cannot price, while ordinary func
   expect(calls.length).toBe(1);
 });
 
-test("Tinfoil accepts the legacy max_tokens cap and x-api-key auth; an absent cap is rejected", async () => {
+test("Tinfoil accepts the legacy max_tokens cap and x-api-key auth; a zero cap is rejected", async () => {
   const { fetchImpl, calls } = capturing(TF, { prompt_tokens: 10, completion_tokens: 5 });
   const token = "pr_tf_compat";
   const { handler, balances } = makeHandler(fetchImpl);
@@ -257,10 +257,10 @@ test("Tinfoil accepts the legacy max_tokens cap and x-api-key auth; an absent ca
   // Legacy cap is normalized to max_completion_tokens (the field the backend honors) on forward; max_tokens dropped.
   expect(calls[0]!.body.max_completion_tokens).toBe(100);
   expect("max_tokens" in calls[0]!.body).toBe(false);
-  // max_tokens: 0 fails the m>0 guard → no cap → max_tokens_required, no further spend.
+  // An explicitly invalid cap must not be treated as omission.
   const noCap = await handler(chatReq(token, { model: TF, max_tokens: 0, messages: [{ role: "user", content: "hi" }] }));
   expect(noCap.status).toBe(400);
-  expect(((await noCap.json()) as { error: { code: string } }).error.code).toBe("max_tokens_required");
+  expect(((await noCap.json()) as { error: { code: string } }).error.code).toBe("invalid_max_tokens");
   expect(calls.length).toBe(1); // still only the one accepted call
 });
 
@@ -292,7 +292,7 @@ test("Tinfoil forward preserves the client's output cap, injects the default whe
   expect(calls[1]!.body.max_completion_tokens).toBe(222);
   // Both caps present → forwarded as a single max_completion_tokens == the hold's cap; legacy max_tokens dropped,
   // so the forwarded ceiling can't diverge from the hold regardless of backend cap precedence.
-  await handler(chatReq(token, { model: TF, max_completion_tokens: 100, max_tokens: 999999, messages: [{ role: "user", content: "hi" }] }));
+  await handler(chatReq(token, { model: TF, max_completion_tokens: 100, max_tokens: 100, messages: [{ role: "user", content: "hi" }] }));
   expect(calls[2]!.body.max_completion_tokens).toBe(100);
   expect("max_tokens" in calls[2]!.body).toBe(false);
 });

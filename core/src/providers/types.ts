@@ -5,6 +5,7 @@
 // closing over its own creds/estimator; selectProviders (providers/index.ts) assembles the active set.
 import type { HoldEstimator } from "../hold";
 import type { Metered, UsageScanner, ScannerCtx } from "../cost";
+import type { OutputCap } from "./output-cap";
 
 export type Provider = {
   id: string;
@@ -15,7 +16,7 @@ export type Provider = {
   readToken: (req: Request) => string | null; // Anthropic: x-api-key, falling back to Authorization: Bearer. OpenAI: Bearer, falling back to x-api-key.
   // Reject anything the flat rate card can't bill (premium tiers / fee-bearing tools), before forwarding.
   premiumReject: (body: any) => { status: number; error: string } | null;
-  outputCap: (body: any) => number | null; // the request's output ceiling (max_tokens / max_*); null → max_tokens_required
+  outputCap: (body: any) => OutputCap; // invalid explicit values must never select the configured default
   ownsModel: (model: string) => boolean; // model is priced AND belongs to this provider (cross-provider gate)
   // --- forward ---
   extraStrip?: Set<string>; // headers to strip beyond the shared STRIP set (e.g. openai-organization)
@@ -23,10 +24,8 @@ export type Provider = {
   // forward, or null to drop it. Only the Anthropic provider sets this (see safeAnthropicBeta).
   forwardBeta?: (clientBeta: string) => string | null;
   injectAuth: (headers: Headers) => void; // inject our upstream key (+ version) after stripping the client's
-  // mutate the forwarded body (OpenAI: store:false + include_usage; Anthropic = identity). injectCap, when
-  // set, is the effective output cap to write into the body (its provider-specific field) — used when the
-  // client omitted one and the global default applied, so the forwarded request is bounded to what we held.
-  prepareBody: (raw: string, body: any, streaming: boolean, injectCap?: number) => string;
+  // Forward the same effective output cap used to size the hold, in the provider's native field.
+  prepareBody: (raw: string, body: any, streaming: boolean, outputCap: number) => string;
   // --- settle ---
   extractUsage: (text: string) => Metered; // buffered response → {model, usage}
   makeScanner: (ctx: ScannerCtx) => UsageScanner; // streaming meter (provider-shaped SSE); ctx feeds the disconnect bill

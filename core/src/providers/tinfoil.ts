@@ -7,12 +7,12 @@ import { providerOf, isOffCardModel, extractOpenAIChatUsage, openaiChatScanner }
 import type { HoldEstimator } from "../hold";
 import { readProxyToken } from "../http/proxy-token";
 import type { Provider } from "./types";
+import { readOutputCap } from "./output-cap";
 
 // Output ceiling: max_completion_tokens (current) or the legacy max_tokens. REQUIRED — the hold needs a sound
-// output bound. null → max_tokens_required.
-function tinfoilOutputCap(body: any): number | null {
-  const m = body?.max_completion_tokens ?? body?.max_tokens;
-  return typeof m === "number" && m > 0 ? m : null;
+// output bound.
+function tinfoilOutputCap(body: any) {
+  return readOutputCap(body, ["max_completion_tokens", "max_tokens"]);
 }
 
 // The minimum SOUND reject set for the flat per-token card:
@@ -41,13 +41,12 @@ function tinfoilPremiumReject(body: any): { status: number; error: string } | nu
 //     with the legacy max_tokens dropped, so the forwarded ceiling can't diverge from the hold no matter how
 //     the backend prioritizes the two fields. (vLLM honors max_completion_tokens and, with both present,
 //     ignores max_tokens — verified live — but normalizing removes the dependency on that behavior.) When the
-//     client omitted a cap, injectCap supplies the held default.
+//     client omitted a cap, outputCap supplies the held default.
 // Unlike OpenAI we do NOT send store:false — it's an OpenAI-specific retention flag; Tinfoil's no-retention
 // rests on enclave ephemerality, and sending an unknown field risks a strict-server 400.
-function tinfoilPrepareBody(_raw: string, body: any, streaming: boolean, injectCap?: number): string {
+function tinfoilPrepareBody(_raw: string, body: any, streaming: boolean, outputCap: number): string {
   const out: Record<string, unknown> = { ...(body ?? {}) };
-  const cap = injectCap ?? body?.max_completion_tokens ?? body?.max_tokens; // mirrors tinfoilOutputCap (the hold)
-  if (cap != null) out.max_completion_tokens = cap;
+  out.max_completion_tokens = outputCap;
   delete out.max_tokens; // forward one unambiguous ceiling; the legacy field can't out-rank the hold
   if (streaming) out.stream_options = { ...(body?.stream_options ?? {}), include_usage: true };
   return JSON.stringify(out);

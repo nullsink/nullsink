@@ -285,6 +285,9 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
   } = d;
   const { getBalance, openHold, settleHold } = balances;
   const defaultMaxOutput = d.defaultMaxOutputTokens ?? 0; // 0 = require an explicit output cap (strict)
+  if (!Number.isSafeInteger(defaultMaxOutput) || defaultMaxOutput < 0) {
+    throw new Error("defaultMaxOutputTokens must be zero or a positive safe integer");
+  }
 
   // Active upstream providers, resolved into an exact-path → Provider[] registry (providers/index.ts). Each is
   // registered iff its config was given (d.anthropic / d.openai / d.tinfoil), so a disabled provider's endpoints 404;
@@ -357,6 +360,10 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     }
     // Streaming: pass SSE bytes through untouched, metering usage off the same stream (below). The
     // up-front hold gates admission either way, so this only affects how the response is reconciled.
+    if (Object.hasOwn(body ?? {}, "stream") && typeof body.stream !== "boolean") {
+      metrics.recordGate("request");
+      return denyApi(representative, 400, "invalid_stream");
+    }
     const streaming = body?.stream === true;
 
     // Resolve which provider on this path serves the request, by model. A model may be namespaced
@@ -386,7 +393,8 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // The request's output cap, or the global default if it omitted one (then injected into the forward
     // below so the bound is real). defaultMaxOutput=0 keeps the strict requirement (max_tokens_required).
     const clientCap = provider.outputCap(body);
-    const maxTokens = clientCap ?? (defaultMaxOutput > 0 ? defaultMaxOutput : null);
+    if (clientCap.kind === "invalid") { metrics.recordGate("request"); return denyApi(provider, 400, "invalid_max_tokens"); }
+    const maxTokens = clientCap.kind === "valid" ? clientCap.value : (defaultMaxOutput > 0 ? defaultMaxOutput : null);
     if (maxTokens == null) { metrics.recordGate("request"); return denyApi(provider, 400, "max_tokens_required"); }
 
     // Pre-estimator balance gate: estimateHold may make an unmetered upstream count_tokens call, so reject a
@@ -475,8 +483,8 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     let upstreamSignal: AbortSignal | undefined;
     try {
       const headers = buildUpstreamHeaders(provider, req);
-      // Inject the cap only when the client omitted one (clientCap == null) — i.e. the default supplied it.
-      const sendBody = provider.prepareBody(effectiveRaw, body, streaming, clientCap == null ? maxTokens : undefined);
+      // Give each provider the exact cap used for this hold, including a configured default.
+      const sendBody = provider.prepareBody(effectiveRaw, body, streaming, maxTokens);
 
       metrics.recordRequest(); // a metered request we're forwarding upstream (post-gates); served counts the 2xx below
       upstreamSignal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
