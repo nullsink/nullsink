@@ -9,7 +9,7 @@ changes in an issue before implementation.
 
 ## Develop
 
-Requires [Bun](https://bun.sh) 1.3.14.
+Requires [Bun](https://bun.sh) 1.4.2.
 
 ```sh
 bun install
