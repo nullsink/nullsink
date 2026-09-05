@@ -18,11 +18,14 @@ test.describe("Models catalogue", () => {
     await expect(page.locator("[data-provider-rack]:visible")).toHaveCount(1);
     await expect(page.locator("[data-provider-rack]:visible")).toHaveAttribute("data-provider-rack", "tinfoil");
 
-    const modelId = await page.locator("[data-model-row]:visible [data-model-code]").first().innerText();
+    const providerModelIds = await page.locator("[data-model-row]:visible [data-model-code]").allTextContents();
+    const modelId = providerModelIds[0];
+    // Model search matches substrings: a base ID can also match variants such as GLM-5.3 Flash.
+    const matchingModelIds = providerModelIds.filter((id) => id.includes(modelId));
     await query.fill(modelId);
     await apply.click();
-    await expect(page.locator("[data-model-row]:visible")).toHaveCount(1);
-    await expect(page.locator("[data-result-count]")).toContainText(`1 of ${total}`);
+    await expect(page.locator("[data-model-row]:visible [data-model-code]")).toHaveText(matchingModelIds);
+    await expect(page.locator("[data-result-count]")).toContainText(`${matchingModelIds.length} of ${total}`);
 
     await query.fill("no-model-can-have-this-id");
     await apply.click();
@@ -31,14 +34,14 @@ test.describe("Models catalogue", () => {
 
     await page.goBack();
     await expect(query).toHaveValue(modelId);
-    await expect(page.locator("[data-model-row]:visible")).toHaveCount(1);
+    await expect(page.locator("[data-model-row]:visible [data-model-code]")).toHaveText(matchingModelIds);
     await page.goBack();
     await expect(query).toHaveValue("");
     await expect(provider).toHaveValue("tinfoil");
 
     await page.goForward();
     await expect(query).toHaveValue(modelId);
-    await expect(page.locator("[data-model-row]:visible")).toHaveCount(1);
+    await expect(page.locator("[data-model-row]:visible [data-model-code]")).toHaveText(matchingModelIds);
     await page.goForward();
     await expect(query).toHaveValue("no-model-can-have-this-id");
     await expect(page.locator("[data-catalogue-empty]")).toBeVisible();

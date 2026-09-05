@@ -180,8 +180,8 @@ export type ModelListing = {
 // Powers GET /v1/models: the handler filters this to the ids an ACTIVE provider owns. Request matching also
 // accepts a syntactically dated suffix by resolving it to an explicit base id; those open-ended aliases are
 // deliberately not invented or enumerated here. Sorted by id for a stable, deterministic listing.
-// (An upstream's own /v1/models can't stand in: none return prices, and each returns its FULL catalog, not
-// our curated served subset.)
+// An upstream's own /v1/models cannot replace this curated snapshot: its catalog can include non-token
+// products or models we do not yet have a reviewed rate card for.
 export function pricedModels(): ModelListing[] {
   return RAW_PRICES
     .map(([id, c]) => ({

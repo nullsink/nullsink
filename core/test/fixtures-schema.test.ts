@@ -1,13 +1,12 @@
 // PROTOTYPE — a new test TYPE: contract / schema-drift guard for the recorded golden fixtures.
 //
 // fixtures.replay.test.ts checks the parsed VALUES match the upstream's own numbers. This guards the SHAPE
-// the parsers depend on, and fails EARLY with a precise message if a fixture is hand-edited, a regenerate
-// drops a field, or a model is pruned from the price card while a fixture still references it (which would
-// otherwise surface downstream as a confusing "no price for model" throw inside replay). Cheap structural
-// validation, no upstream key needed.
+// the parsers depend on, and fails EARLY with a precise message if a fixture is hand-edited or a regenerate
+// drops a field. Historical captures remain useful after their model leaves the served catalog; replay
+// uses a fixed test rate card. Cheap structural validation, no upstream key needed.
 import { test, expect } from "bun:test";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
-import { isPriced, extractUsage, extractOpenAIChatUsage, extractOpenAIResponsesUsage } from "../src/cost";
+import { extractUsage, extractOpenAIChatUsage, extractOpenAIResponsesUsage } from "../src/cost";
 
 const DIR = new URL("./fixtures/", import.meta.url);
 const files = existsSync(DIR) ? readdirSync(DIR).filter((f) => f.endsWith(".json")).sort() : [];
@@ -44,12 +43,9 @@ if (files.length === 0) {
       expect(["anthropic", "openai"], "meta.provider").toContain(meta.provider);
       expect(typeof meta.endpoint).toBe("string");
       expect(typeof meta.model).toBe("string");
+      expect(meta.model.length, "fixture model must be non-empty").toBeGreaterThan(0);
       expect(typeof meta.stream).toBe("boolean");
       expect(typeof meta.expectReasoning).toBe("boolean");
-
-      // The fixture's model must still be on the price card — else the live gate would reject it and replay
-      // would throw deep in priceUsage. Catch the drift here with a clear message.
-      expect(isPriced(meta.model), `fixture model "${meta.model}" is no longer priced — re-capture or prune this fixture`).toBe(true);
 
       // Payload shape the parser reads, per buffered/stream.
       if (!meta.stream) {

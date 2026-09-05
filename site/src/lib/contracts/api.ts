@@ -9,18 +9,27 @@ import { modelProviders } from "../models/catalog";
 
 type ProviderId = "anthropic" | "openai" | "tinfoil";
 
-const exampleModels: Record<ProviderId, string> = {
+const preferredExampleModels: Record<ProviderId, string> = {
   anthropic: "claude-opus-4-8",
   openai: "gpt-5.6",
   tinfoil: "glm-5-2",
 };
 
-for (const [providerId, modelId] of Object.entries(exampleModels)) {
-  const provider = modelProviders.find((candidate) => candidate.id === providerId);
-  if (!provider?.models.some((model) => model.id === modelId)) {
-    throw new Error(`api docs: example ${modelId} is not in the canonical ${providerId} model snapshot`);
+export function selectApiExampleModels(
+  providers: readonly { id: string; models: readonly { id: string }[] }[],
+): Record<ProviderId, string> {
+  const examples = {} as Record<ProviderId, string>;
+  for (const providerId of Object.keys(preferredExampleModels) as ProviderId[]) {
+    const models = providers.find((provider) => provider.id === providerId)?.models;
+    // Preserve familiar examples while available, then follow the canonical catalog when retired.
+    const model = models?.find((candidate) => candidate.id === preferredExampleModels[providerId]) ?? models?.[0];
+    if (!model) throw new Error(`api docs: no canonical ${providerId} model is available for an example`);
+    examples[providerId] = model.id;
   }
+  return examples;
 }
+
+const exampleModels = selectApiExampleModels(modelProviders);
 
 const endpointCopy: Record<InferenceEndpointId, { label: string; summary: string; sdkBasePath: string }> = {
   anthropicMessages: {
