@@ -93,7 +93,7 @@ describe("GitLab release pipeline", () => {
     const e2eJob = workflow.slice(e2eStart, e2eEnd);
     expect(e2eJob).toContain('PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"');
     expect(e2eJob).toContain(".cache/ms-playwright");
-    expect(e2eJob).toContain("bunx playwright install --with-deps chromium");
+    expect(e2eJob).toContain("bun run --cwd site playwright install --with-deps chromium");
     expect(e2eJob).toContain("bun --filter './site' test:e2e");
     expect(e2eJob).toContain("site/playwright-report/");
     expect(e2eJob).toContain("site/test-results/");
