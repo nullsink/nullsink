@@ -33,8 +33,8 @@ export function extractUsage(text: string): Metered {
 // Streaming path: usage is split across SSE events. `message_start` carries the model and input/cache
 // tokens (plus an initial output_tokens); each `message_delta` restates the running cumulative
 // output_tokens, final value in the last delta before `message_stop`. Feed raw decoded chunks as they
-// pass to the client, then read result() at the end (clean close → exact) or at a client disconnect
-// (partial — uses the greater of reported output and delivered-output estimate). Every event's `data:`
+// pass to the client, then read result() at termination. Final usage is exact even before message_stop;
+// otherwise use the greater of reported output and delivered-output estimate. Every event's `data:`
 // payload self-identifies via `.type`, so we dispatch on that and ignore SSE `event:` lines entirely.
 export function streamUsageScanner(): UsageScanner {
   let buf = "";
@@ -42,6 +42,7 @@ export function streamUsageScanner(): UsageScanner {
   let usage: Usage | null = null;
   let contentChars = 0;
   let finalDelta = false;
+  let terminalUsage = false;
   let complete = false;
   // saw an `error` event → upstream failed. Any provider-reported usage already observed remains billable;
   // the handler classifies it as a partial rather than a clean serve.
@@ -75,13 +76,18 @@ export function streamUsageScanner(): UsageScanner {
         } else if (evt?.type === "message_delta" && usage) {
           const parsed = parseAnthropicUsage(evt.usage, usage);
           finalDelta = !!parsed && parsed.output_tokens! >= usage.output_tokens!;
-          if (finalDelta) usage = parsed;
+          if (finalDelta) {
+            usage = parsed;
+            // A stop reason makes this usage final even if transport ends before message_stop.
+            terminalUsage ||= typeof evt.delta?.stop_reason === "string" && evt.delta.stop_reason.trim().length > 0;
+          }
         } else if (evt?.type === "content_block_delta" && usage) {
           const d = evt.delta;
           const text = d?.type === "text_delta" ? d.text : d?.type === "thinking_delta" ? d.thinking : d?.type === "input_json_delta" ? d.partial_json : undefined;
-          if (typeof text === "string") {
+          if (typeof text === "string" && text.length > 0) {
             contentChars += text.length;
             finalDelta = false;
+            terminalUsage = false;
           }
         } else if (evt?.type === "message_stop" && finalDelta && !errored) {
           complete = true;
@@ -94,7 +100,7 @@ export function streamUsageScanner(): UsageScanner {
     result(): Metered {
       if (!model || !usage) return null;
       const estimatedOutput = estimateTokensFromChars(contentChars);
-      if (!complete && estimatedOutput > usage.output_tokens!) {
+      if (!complete && !terminalUsage && estimatedOutput > usage.output_tokens!) {
         return { model, usage: { ...usage, output_tokens: estimatedOutput }, evidence: "estimated" };
       }
       return { model, usage: { ...usage }, evidence: "reported" };
