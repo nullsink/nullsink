@@ -6,6 +6,8 @@
 import { test, expect } from "bun:test";
 import { buildUpstreamHeaders, scrubRespHeaders } from "../src/http/headers";
 import type { Provider } from "../src/providers";
+import { makeAnthropicProvider } from "../src/providers/anthropic";
+import { byteBoundHold } from "../src/hold";
 
 // buildUpstreamHeaders only reads extraStrip, forwardBeta, and injectAuth off the provider — stub the rest.
 function fakeProvider(over: Partial<Provider> = {}): Provider {
@@ -17,6 +19,17 @@ function fakeProvider(over: Partial<Provider> = {}): Provider {
 function reqWith(h: Record<string, string>): Request {
   return { headers: new Headers(h) } as unknown as Request;
 }
+
+test.each([
+  "thinking-binding-controls-",
+  "thinking-binding-controls-2099-01-01",
+  "thinking-binding-controls-2026-08-01-premium",
+  "x-thinking-binding-controls-2026-08-01",
+  "context-1m-2025-08-07, fast-mode-2026-02-01",
+])("Anthropic beta allowlist rejects unreviewed markers: %s", (beta) => {
+  const provider = makeAnthropicProvider({ apiKey: "OUR_KEY", baseUrl: "https://upstream.example", version: "2023-06-01", estimateHold: byteBoundHold });
+  expect(buildUpstreamHeaders(provider, reqWith({ "anthropic-beta": beta })).has("anthropic-beta")).toBe(false);
+});
 
 test("forward path strips the client SDK fingerprint and normalizes user-agent", () => {
   const out = buildUpstreamHeaders(

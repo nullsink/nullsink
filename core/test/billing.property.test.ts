@@ -721,7 +721,7 @@ test("streaming: draining the inflight registry cancels upstream and bills the m
 
 test("upstream request strips client auth/non-allowlisted-beta/org, injects our key, keeps the rest; response hides our org", async () => {
   const safeVal = fc.stringMatching(/^[A-Za-z0-9._-]+$/);
-  const betaArb = safeVal.filter((b) => !b.startsWith("context-management-")); // premium/unknown betas are stripped (the safe subset has its own test below)
+  const betaArb = safeVal.filter((b) => !b.startsWith("context-management-") && b !== "thinking-binding-controls-2026-08-01"); // the safe subset has its own tests below
   await fc.assert(
     fc.asyncProperty(tokenArb, betaArb, safeVal, safeVal, async (token, beta, auth, custom) => {
       let captured: Headers | undefined;
@@ -796,6 +796,64 @@ test("the flat-rate-safe beta (context editing) is forwarded; premium betas in t
   // Only the safe marker survives — premium context-1m is dropped.
   expect(captured!.get("anthropic-beta")).toBe("context-management-2025-06-27");
 });
+
+for (const streaming of [false, true]) {
+  test(`thinking binding beta preserves request/response bodies and normal billing (${streaming ? "streaming" : "buffered"})`, async () => {
+    const token = "pr_thinking_binding";
+    const model = "claude-fable-5-1";
+    const usage = {
+      input_tokens: 100,
+      output_tokens: 30,
+      cache_creation_input_tokens: 80,
+      cache_creation: { ephemeral_5m_input_tokens: 60, ephemeral_1h_input_tokens: 20 },
+      cache_read_input_tokens: 10,
+    };
+    const transformations = [{ type: "thinking_dropped", path: "messages.1.content.0", reason: "prefix_binding_mismatch" }];
+    const body = JSON.stringify({
+      model,
+      max_tokens: 4096,
+      stream: streaming,
+      thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+      messages: [
+        { role: "user", content: "Earlier question" },
+        { role: "assistant", content: [{ type: "thinking", thinking: "Earlier reasoning", signature: "test-signature" }, { type: "text", text: "Earlier answer" }] },
+        { role: "user", content: [{ type: "text", text: "Follow up", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+      ],
+    });
+    const payload = streaming
+      ? [
+        { type: "message_start", message: { model, usage: { ...usage, output_tokens: 0 }, input_transformations: transformations } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: usage.output_tokens } },
+        { type: "message_stop" },
+      ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
+      : JSON.stringify({ model, usage, input_transformations: transformations });
+    let forwarded = false;
+    const { handler, balances } = makeHandler(async (_url, init) => {
+      forwarded = true;
+      expect(new Headers(init.headers).get("anthropic-beta")).toBe("thinking-binding-controls-2026-08-01, context-management-2025-06-27");
+      expect(init.body).toBe(body);
+      return new Response(payload, { headers: { "content-type": streaming ? "text/event-stream" : "application/json" } });
+    });
+    const initial = 1_000_000;
+    balances.credit(hashToken(token), initial);
+    const response = await handler(new Request("https://proxy.local/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": token,
+        "anthropic-beta": " fast-mode-2026-02-01, thinking-binding-controls-2026-08-01, context-1m-2025-08-07, context-management-2025-06-27, thinking-binding-controls-2099-01-01, unknown-beta ",
+      },
+      body,
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(payload);
+    expect(forwarded).toBe(true);
+    // Only reported usage is charged: dropped input has no extra fee, cache rebuilds include the 1h tier,
+    // and thinking is already part of output_tokens. Response transformation metadata adds no charge.
+    expect(initial - balances.getBalance(hashToken(token))!).toBe(priceUsage(model, { ...usage, cache_creation_1h_input_tokens: 20 }));
+    expect(holdsCount(balances)).toBe(0);
+  });
+}
 
 test("a request with ONLY premium betas forwards no anthropic-beta at all", async () => {
   const token = "pr_beta2";
