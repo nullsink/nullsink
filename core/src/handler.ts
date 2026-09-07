@@ -223,7 +223,7 @@ class LedgerSettlementError extends Error {
 
 type StreamTerminalCause = "complete" | "upstream_error" | "upstream_timeout" | "client_cancel" | "deadline" | "shutdown_drain";
 type StreamSettlementDecision =
-  | { outcome: "served"; cost: number }
+  | { outcome: "served"; cost: number; evidence: UsageEvidence }
   | { outcome: "partial"; cost: number; cause: metrics.StreamPartialCause; evidence: UsageEvidence }
   | { outcome: "upstream_partial"; cost: number; cause: metrics.StreamPartialCause; evidence: UsageEvidence }
   | { outcome: "upstream_aborted"; cost: 0 }
@@ -249,7 +249,7 @@ function decideStreamSettlement(input: {
       const partialCause = cause === "upstream_timeout" ? "upstream_timeout" : "upstream_error";
       return { outcome: "upstream_partial", cost, cause: partialCause, evidence: metered.evidence };
     }
-    if (cause === "complete") return { outcome: "served", cost };
+    if (cause === "complete") return { outcome: "served", cost, evidence: metered.evidence };
     return { outcome: "partial", cost, cause, evidence: metered.evidence };
   }
   if (upstreamFailed) return { outcome: "upstream_aborted", cost: 0 };
@@ -465,7 +465,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // another ledger operation. A rejected ledger call is tagged separately below: the surrounding upstream
     // catch must surface it, never reinterpret it as a refund with a different payload.
     let completedCharge: number | undefined;
-    const billActual = async (actual: number): Promise<number> => {
+    const billActual = async (actual: number, evidence?: UsageEvidence): Promise<number> => {
       if (actual > holdAmount) {
         log.error("bill", `actual cost ${actual} exceeded hold ${holdAmount} — refund clamped to 0 (no overdraft)`);
         metrics.recordBill("holdExceeded"); // trend behind the per-event ERROR (hold mis-sized if it spikes)
@@ -487,6 +487,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
         throw new LedgerSettlementError(err);
       }
       completedCharge = effectiveDebit;
+      if (evidence) metrics.recordBillingEvidence(evidence, effectiveDebit);
       return effectiveDebit;
     };
 
@@ -587,15 +588,15 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
             let charged: number;
             switch (decision.outcome) {
               case "served":
-                charged = await billActual(decision.cost);
+                charged = await billActual(decision.cost, decision.evidence);
                 metrics.recordServed();
                 break;
               case "partial":
-                charged = await billActual(decision.cost);
+                charged = await billActual(decision.cost, decision.evidence);
                 metrics.recordServedPartial(decision.cause, decision.evidence, charged);
                 break;
               case "upstream_partial":
-                charged = await billActual(decision.cost);
+                charged = await billActual(decision.cost, decision.evidence);
                 log.warn("upstream", `${failureLabel} (provider=${provider.id} path=${provider.upstreamPath}) — billed ${decision.evidence} partial`);
                 metrics.recordServedPartial(decision.cause, decision.evidence, charged);
                 if (terminalCause === "upstream_timeout") metrics.recordFailure("streamTimeout");
@@ -718,7 +719,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       if (upstream.ok) {
         const metered = provider.extractUsage(text);
         if (metered) {
-          await billActual(priceUsage(metered.model, metered.usage, model));
+          await billActual(priceUsage(metered.model, metered.usage, model), metered.evidence);
           metrics.recordServed(); // a 2xx we metered actual usage on — billed clean (the success outcome)
         } else {
           await billActual(0);
@@ -743,7 +744,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       const timedOut = isTimeoutError(err) || isTimeoutError(upstreamSignal?.reason);
       if (bufferedReadFailedAfterOk) {
         const inputFloor = acceptedInputFloor();
-        metrics.recordFailure("bufferedInputFloor", await billActual(inputFloor));
+        metrics.recordFailure("bufferedInputFloor", await billActual(inputFloor, "estimated"));
       } else {
         await billActual(0); // no accepted buffered work to substantiate — refund in full
       }

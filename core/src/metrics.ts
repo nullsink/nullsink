@@ -42,6 +42,11 @@
 //     Cause and evidence are separate totals: they cannot attribute estimated charges to a specific cause.
 //     client_cancel observes downstream cancellation, not intent. Evidence is reported usage or a local
 //     estimate (including input-only floors); microdollars are effective user charges, not provider losses.
+//   billingEvidence.* — confirmed settlements with reported or estimated usage, on EVERY buffered/stream
+//     termination path (including clean EOF). Counts include valid zero-cost usage; evidence-free refunds
+//     are excluded. Microdollars are effective charges after the hold clamp, not provider cost or loss.
+//     This overlaps the partial/failure details above and never adds a primary request outcome. Like all
+//     counters here it is windowed and in-memory, not a durable financial reconciliation record.
 //   reject.*   — LOCAL shedding WE did, before/without an upstream call (our own limits, not the vendor):
 //       buy       /buy global rate-limit 429
 //       read      /balance + /order-status + /rails read-throttle 429
@@ -68,7 +73,7 @@
 //                       carved out of `request` because the demand for unsupported features is an operator/product signal
 //       funds     402 — insufficient_balance (pre-check or openHold race-loss)
 //   requests / served — metered traffic volume: `requests` = requests we FORWARDED upstream (post-gates);
-//     `served` = those we forwarded AND billed cleanly (a 2xx we metered actual usage on). served ≤ requests
+//     `served` = those we forwarded AND billed on clean completion (with reported OR estimated usage). served ≤ requests
 //     always; the gap is the forwarded requests that did NOT bill clean — upstream.* failures, relayed 4xx,
 //     and the streaming-success outcomes below (servedPartial + streamAborted + the bill.refundedInFull leak).
 //     Every forwarded request lands in exactly one of these, so they reconcile:
@@ -101,17 +106,17 @@ export type BalanceKind = "ok" | "unknown" | "throttled" | "error";
 export type CreditKind = "enqueued" | "acked" | "alreadyApplied" | "blocked";
 export type FailureKind = "streamReported" | "streamEstimated" | "streamRefunded" | "streamTimeout" | "bufferedInputFloor";
 export type StreamPartialCause = "client_cancel" | "deadline" | "shutdown_drain" | "upstream_error" | "upstream_timeout";
-type ChargedFailure = { count: number; micros: number };
+type ChargedUsage = { count: number; micros: number };
 type FailureMetrics = {
-  streamReported: ChargedFailure;
-  streamEstimated: ChargedFailure;
+  streamReported: ChargedUsage;
+  streamEstimated: ChargedUsage;
   streamRefunded: number;
   streamTimeout: number;
-  bufferedInputFloor: ChargedFailure;
+  bufferedInputFloor: ChargedUsage;
 };
 type StreamPartialMetrics = {
   cause: Record<StreamPartialCause, number>;
-  evidence: Record<UsageEvidence, ChargedFailure>;
+  evidence: Record<UsageEvidence, ChargedUsage>;
 };
 
 const upstream = { throttle: 0, server: 0, auth: 0, billing: 0, timeout: 0, unreachable: 0, relayed4xx: 0, notfound: 0, other: 0 };
@@ -134,8 +139,12 @@ const streamPartial: StreamPartialMetrics = {
     estimated: { count: 0, micros: 0 },
   },
 };
+const billingEvidence: Record<UsageEvidence, ChargedUsage> = {
+  reported: { count: 0, micros: 0 },
+  estimated: { count: 0, micros: 0 },
+};
 let requests = 0; // metered requests forwarded upstream (post-gates)
-let served = 0; // of those, the ones we billed cleanly (a 2xx we metered actual usage on)
+let served = 0; // of those, clean completions billed with reported or estimated usage
 let servedPartial = 0; // streamed, non-clean termination → billed evidenced usage/estimate or input floor
 let streamAborted = 0; // streamed 2xx failed upstream with no usage evidence, or drained before usage → refunded
 let peakStreams = 0;
@@ -159,6 +168,13 @@ export function recordReject(kind: RejectKind): void {
 // stays the immediate pager; this is the trend.
 export function recordBill(kind: BillKind): void {
   bill[kind] += 1;
+}
+
+// Called once after the ledger confirms settlement, with the actual hold-clamped debit. A zero-cost
+// usage report/estimate remains evidence; a refund without usage does not call this function.
+export function recordBillingEvidence(evidence: UsageEvidence, micros: number): void {
+  billingEvidence[evidence].count += 1;
+  billingEvidence[evidence].micros += Math.max(0, micros);
 }
 
 // One metered request REJECTED at a pre-forward gate (handler.ts denyApi sites). Client-caused + counter-only.
@@ -191,7 +207,7 @@ export function recordRequest(): void {
   requests += 1;
 }
 
-// One forwarded request we billed cleanly: a 2xx we metered actual usage on (handler.ts, buffered + streaming).
+// One clean completion with billable usage, whether reported or estimated (handler.ts, buffered + streaming).
 export function recordServed(): void {
   served += 1;
 }
@@ -240,6 +256,7 @@ export type MetricsSnapshot = {
   credit: { enqueued: number; acked: number; alreadyApplied: number; blocked: number };
   failure: FailureMetrics;
   streamPartial: StreamPartialMetrics;
+  billingEvidence: Record<UsageEvidence, ChargedUsage>;
   requests: number;
   served: number;
   servedPartial: number;
@@ -271,6 +288,10 @@ export function snapshot(): MetricsSnapshot {
         reported: { ...streamPartial.evidence.reported },
         estimated: { ...streamPartial.evidence.estimated },
       },
+    },
+    billingEvidence: {
+      reported: { ...billingEvidence.reported },
+      estimated: { ...billingEvidence.estimated },
     },
     requests, served, servedPartial, streamAborted,
     peakStreams, peakOpenOrders, peakOutbox, maxOutboxAgeMs, recoveredHolds, windowStart,
@@ -316,13 +337,17 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   if (m.streamPartial.cause.upstream_timeout) routine.push(`partial:cause-timeout=${m.streamPartial.cause.upstream_timeout}`);
   const evidence = (
     key: UsageEvidence,
-    value: ChargedFailure,
+    value: ChargedUsage,
   ) => {
     if (!value.count) return;
     routine.push(`partial:evidence-${key}=${value.count}`, `partial:evidence-${key}-microusd=${value.micros}`);
   };
   evidence("reported", m.streamPartial.evidence.reported);
   evidence("estimated", m.streamPartial.evidence.estimated);
+  for (const key of ["reported", "estimated"] as const) {
+    const value = m.billingEvidence[key];
+    if (value.count) routine.push(`bill:evidence-${key}=${value.count}`, `bill:evidence-${key}-microusd=${value.micros}`);
+  }
   // Detail-only accepted-failure telemetry. It lets us measure whether a more elaborate reconciliation
   // architecture is warranted without creating per-request state or changing the primary req identity.
   if (m.failure.streamTimeout) routine.push(`failure:stream-timeout=${m.failure.streamTimeout}`);
@@ -387,6 +412,8 @@ export function reset(nowMs: number): void {
   streamPartial.cause.client_cancel = streamPartial.cause.deadline = streamPartial.cause.shutdown_drain = streamPartial.cause.upstream_error = streamPartial.cause.upstream_timeout = 0;
   streamPartial.evidence.reported.count = streamPartial.evidence.reported.micros = 0;
   streamPartial.evidence.estimated.count = streamPartial.evidence.estimated.micros = 0;
+  billingEvidence.reported.count = billingEvidence.reported.micros = 0;
+  billingEvidence.estimated.count = billingEvidence.estimated.micros = 0;
   requests = 0;
   served = 0;
   servedPartial = 0;
