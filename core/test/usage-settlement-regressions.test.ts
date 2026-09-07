@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { priceHoldBound, priceUsage } from "../src/cost";
+import { priceHoldBound, priceUsage, type UsageEvidence } from "../src/cost";
 import { buildProxyRoutes } from "../src/handler";
 import type { HoldEstimator } from "../src/hold";
 import { hashToken, openDb } from "../src/ledger/db";
@@ -76,7 +76,7 @@ for (const stopReason of ["end_turn", null, undefined] as const) {
         await settle("drain");
         const terminal = stopReason === "end_turn";
         const expected = priceUsage(scenario.model, { input_tokens: INPUT, output_tokens: terminal ? 10 : 20 });
-        h.assertSettled(expected);
+        h.assertSettled(expected, terminal ? "reported" : "estimated");
         expect(metrics.snapshot().streamPartial.evidence[terminal ? "reported" : "estimated"]).toEqual({ count: 1, micros: expected });
       } finally {
         try { await h.close(); }
@@ -143,13 +143,17 @@ function harness(s: Scenario) {
       try { await Promise.all([...inflight].map((settle) => settle("drain"))); }
       finally { store.db.close(); }
     },
-    assertSettled(expected: number) {
+    assertSettled(expected: number, evidence: UsageEvidence | null) {
       expect(INITIAL - store.getBalance(hash)!).toBe(expected);
       expect(settlements).toEqual([expected]);
       expect(store.db.query("SELECT COUNT(*) AS n FROM holds").get()).toEqual({ n: 0 });
       expect(inflight.size).toBe(0);
       expect(clearedDeadlines).toBe(1);
       const snapshot = metrics.snapshot();
+      expect(snapshot.billingEvidence).toEqual({
+        reported: { count: evidence === "reported" ? 1 : 0, micros: evidence === "reported" ? expected : 0 },
+        estimated: { count: evidence === "estimated" ? 1 : 0, micros: evidence === "estimated" ? expected : 0 },
+      });
       expect(snapshot.requests).toBe(1);
       expect(snapshot.served + snapshot.servedPartial + snapshot.streamAborted + snapshot.bill.refundedInFull).toBe(1);
       expect(Object.values(snapshot.streamPartial.evidence).reduce((sum, value) => sum + value.count, 0)).toBe(snapshot.servedPartial);
@@ -218,7 +222,7 @@ for (const scenario of scenarios) {
           const expected = hasCharge ? priceUsage(scenario.model, {
             input_tokens: INPUT, output_tokens: evidence === "tool" ? Math.ceil(OUTPUT.length / 4) : 0,
           }) : 0;
-          h.assertSettled(expected);
+          h.assertSettled(expected, hasCharge ? "estimated" : null);
           const snapshot = metrics.snapshot();
           if (hasCharge) {
             const cause = ending === "cancel" ? "client_cancel" : ending === "drain" ? "shutdown_drain"
@@ -264,7 +268,7 @@ for (const scenario of scenarios) {
       h.controller.close();
       expect((await reader.read()).done).toBe(true);
       await settle("drain");
-      h.assertSettled(priceUsage(scenario.model, { input_tokens: INPUT, output_tokens: 1 }));
+      h.assertSettled(priceUsage(scenario.model, { input_tokens: INPUT, output_tokens: 1 }), "reported");
       expect(metrics.snapshot().served).toBe(1);
       expect(metrics.snapshot().bill.holdExceeded).toBe(0);
     } finally {
@@ -291,7 +295,7 @@ for (const scenario of scenarios) {
       await settle("drain");
       const hold = priceHoldBound(scenario.model, INPUT, CAP);
       expect(priceUsage(scenario.model, { input_tokens: INPUT, output_tokens: 10_000 })).toBeGreaterThan(hold);
-      h.assertSettled(hold);
+      h.assertSettled(hold, "reported");
       const snapshot = metrics.snapshot();
       expect(snapshot.bill.holdExceeded).toBe(1);
       expect(snapshot.streamPartial.cause.upstream_error).toBe(1);
@@ -305,4 +309,50 @@ for (const scenario of scenarios) {
       }
     }
   });
+
+  test(`${scenario.name}: clean EOF without final usage is served with estimated billing evidence`, async () => {
+    metrics.reset(0);
+    const h = harness(scenario);
+    try {
+      const response = await h.response();
+      const reader = response.body!.getReader();
+      const settle = [...h.inflight][0]!;
+      await forward(h, reader, encoder.encode(sse(outputEvents(scenario, "tool"))));
+      h.controller.close();
+      expect((await reader.read()).done).toBe(true);
+      await settle("drain");
+      h.assertSettled(priceUsage(scenario.model, { input_tokens: INPUT, output_tokens: Math.ceil(OUTPUT.length / 4) }), "estimated");
+      expect(metrics.snapshot().served).toBe(1);
+      expect(metrics.snapshot().servedPartial).toBe(0);
+    } finally {
+      try { await h.close(); }
+      finally { metrics.reset(0); }
+    }
+  });
 }
+
+test("an estimated clean-EOF charge records the hold-clamped amount", async () => {
+  const logs = spyOn(console, "error").mockImplementation(() => {});
+  metrics.reset(0);
+  const scenario = scenarios[2]!;
+  const h = harness(scenario);
+  try {
+    const response = await h.response();
+    const reader = response.body!.getReader();
+    await forward(h, reader, encoder.encode(sse([
+      { type: "response.output_text.delta", delta: "x".repeat(400) },
+    ])));
+    h.controller.close();
+    expect((await reader.read()).done).toBe(true);
+    const hold = priceHoldBound(scenario.model, INPUT, CAP);
+    expect(priceUsage(scenario.model, { input_tokens: INPUT, output_tokens: 100 })).toBeGreaterThan(hold);
+    h.assertSettled(hold, "estimated");
+    expect(metrics.snapshot().bill.holdExceeded).toBe(1);
+  } finally {
+    try { await h.close(); }
+    finally {
+      logs.mockRestore();
+      metrics.reset(0);
+    }
+  }
+});

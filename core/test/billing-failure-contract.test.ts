@@ -185,6 +185,9 @@ test("HTTP contract · provider sends 200 headers then its buffered body breaks 
     expect(debit(balances, token)).toBe(expected);
     expect(holdsCount(balances)).toBe(0);
     expect(metrics.snapshot().failure.bufferedInputFloor).toEqual({ count: 1, micros: expected });
+    expect(metrics.snapshot().billingEvidence).toEqual({
+      reported: { count: 0, micros: 0 }, estimated: { count: 1, micros: expected },
+    });
     expect(reconciledOutcomeCount()).toBe(metrics.snapshot().requests);
   } finally {
     logSpy.mockRestore();
