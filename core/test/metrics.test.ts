@@ -18,6 +18,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     bill: { refundedInFull: 0, holdExceeded: 0 },
     billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
+    premium: {},
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
     failure: {
@@ -65,7 +66,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
   metrics.recordGate("auth");
   metrics.recordGate("request");
   metrics.recordGate("model");
-  metrics.recordGate("premium");
+  metrics.recordPremiumReject("web_search");
   metrics.recordGate("funds");
   metrics.recordBalance("ok");
   metrics.recordBalance("unknown");
@@ -98,6 +99,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     bill: { refundedInFull: 1, holdExceeded: 1 },
     billingEvidence: { reported: { count: 1, micros: 120 }, estimated: { count: 2, micros: 80 } },
     gate: { auth: 1, request: 1, model: 1, premium: 1, funds: 1 },
+    premium: { web_search: 1 },
     balance: { ok: 1, unknown: 1, throttled: 1, error: 1 },
     credit: { enqueued: 3, acked: 2, alreadyApplied: 1, blocked: 1 },
     failure: {
@@ -131,6 +133,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     bill: { refundedInFull: 0, holdExceeded: 0 },
     billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
+    premium: {},
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
     failure: {
@@ -539,6 +542,7 @@ const EMPTY = {
   bill: { refundedInFull: 0, holdExceeded: 0 },
   billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
   gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
+  premium: {},
   balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
   credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
   failure: {
@@ -568,6 +572,26 @@ const EMPTY = {
 
 test("formatMetricsLine: a clean window logs nothing (no spam)", () => {
   expect(metrics.formatMetricsLine(EMPTY, 60_000)).toBeNull();
+});
+
+test("premium detail counts reconcile, snapshot independently, and reset with the gate total", () => {
+  metrics.reset(0);
+  metrics.recordPremiumReject("web_search");
+  metrics.recordPremiumReject("mcp");
+  metrics.recordPremiumReject("mcp");
+  const saved = metrics.snapshot();
+  expect(saved.gate.premium).toBe(3);
+  expect(saved.premium).toEqual({ web_search: 1, mcp: 2 });
+  expect(Object.values(saved.premium).reduce((sum, count) => sum + count, 0)).toBe(saved.gate.premium);
+  saved.premium.mcp = 99;
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 60_000)).toEqual({
+    level: "info", line: "gate:premium=3 premium:mcp=2 premium:web_search=1 (last 1m)",
+  });
+  metrics.reset(60_000);
+  expect(metrics.snapshot().premium).toEqual({});
+  expect(metrics.snapshot().gate.premium).toBe(0);
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 120_000)).toBeNull();
+  expect(saved.premium).toEqual({ web_search: 1, mcp: 99 });
 });
 
 test("formatMetricsLine: peaks alone are a routine heartbeat → INFO", () => {

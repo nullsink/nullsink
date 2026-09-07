@@ -72,6 +72,9 @@
 //       premium   400 — a premium feature we don't price (inference_geo / server tools / web_search / service_tier / n>1) —
 //                       carved out of `request` because the demand for unsupported features is an operator/product signal
 //       funds     402 — insufficient_balance (pre-check or openHold race-loss)
+//   premium.*  — the first blocking feature of each gate.premium rejection, using fixed provider-authored
+//     labels only. Counts requests, not unique users or every option present; never records raw values.
+//     These detail counts sum to gate.premium and share its window/reset and routine INFO level.
 //   requests / served — metered traffic volume: `requests` = requests we FORWARDED upstream (post-gates);
 //     `served` = those we forwarded AND billed on clean completion (with reported OR estimated usage). served ≤ requests
 //     always; the gap is the forwarded requests that did NOT bill clean — upstream.* failures, relayed 4xx,
@@ -97,6 +100,7 @@
 // All aggregate, no identity. More counters extend this the same way.
 
 import type { UsageEvidence } from "./cost/usage/types";
+import type { PremiumFeature } from "./providers/types";
 
 export type UpstreamKind = "throttle" | "server" | "auth" | "billing" | "timeout" | "unreachable" | "relayed4xx" | "notfound" | "other";
 export type RejectKind = "buy" | "read" | "orders";
@@ -123,6 +127,7 @@ const upstream = { throttle: 0, server: 0, auth: 0, billing: 0, timeout: 0, unre
 const reject = { buy: 0, read: 0, orders: 0 };
 const bill = { refundedInFull: 0, holdExceeded: 0 };
 const gate = { auth: 0, request: 0, model: 0, premium: 0, funds: 0 }; // metered requests shed at a pre-forward gate (NOT in requests/served)
+let premium: Partial<Record<PremiumFeature, number>> = {};
 const balance = { ok: 0, unknown: 0, throttled: 0, error: 0 };
 const credit = { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 };
 const failure: FailureMetrics = {
@@ -178,8 +183,13 @@ export function recordBillingEvidence(evidence: UsageEvidence, micros: number): 
 }
 
 // One metered request REJECTED at a pre-forward gate (handler.ts denyApi sites). Client-caused + counter-only.
-export function recordGate(kind: GateKind): void {
+export function recordGate(kind: Exclude<GateKind, "premium">): void {
   gate[kind] += 1;
+}
+
+export function recordPremiumReject(feature: PremiumFeature): void {
+  gate.premium += 1;
+  premium[feature] = (premium[feature] ?? 0) + 1;
 }
 
 export function recordBalance(kind: BalanceKind): void {
@@ -252,6 +262,7 @@ export type MetricsSnapshot = {
   reject: { buy: number; read: number; orders: number };
   bill: { refundedInFull: number; holdExceeded: number };
   gate: { auth: number; request: number; model: number; premium: number; funds: number };
+  premium: Partial<Record<PremiumFeature, number>>;
   balance: { ok: number; unknown: number; throttled: number; error: number };
   credit: { enqueued: number; acked: number; alreadyApplied: number; blocked: number };
   failure: FailureMetrics;
@@ -273,7 +284,7 @@ export type MetricsSnapshot = {
 // mutate the live counters.
 export function snapshot(): MetricsSnapshot {
   return {
-    upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate },
+    upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate }, premium: { ...premium },
     balance: { ...balance }, credit: { ...credit },
     failure: {
       streamReported: { ...failure.streamReported },
@@ -375,6 +386,9 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   if (m.gate.request) routine.push(`gate:request=${m.gate.request}`);
   if (m.gate.model) routine.push(`gate:model=${m.gate.model}`); // client asked for a model we don't serve
   if (m.gate.premium) routine.push(`gate:premium=${m.gate.premium}`); // demand for a premium feature we don't price
+  for (const [feature, count] of Object.entries(m.premium).sort(([a], [b]) => a.localeCompare(b))) {
+    if (count) routine.push(`premium:${feature}=${count}`);
+  }
   if (m.gate.funds) routine.push(`gate:funds=${m.gate.funds}`);
   if (m.balance.ok) routine.push(`balance:ok=${m.balance.ok}`);
   if (m.balance.unknown) routine.push(`balance:unknown=${m.balance.unknown}`);
@@ -402,6 +416,7 @@ export function reset(nowMs: number): void {
   reject.buy = reject.read = reject.orders = 0;
   bill.refundedInFull = bill.holdExceeded = 0;
   gate.auth = gate.request = gate.model = gate.premium = gate.funds = 0;
+  premium = {};
   balance.ok = balance.unknown = balance.throttled = balance.error = 0;
   credit.enqueued = credit.acked = credit.alreadyApplied = credit.blocked = 0;
   failure.streamReported.count = failure.streamReported.micros = 0;
