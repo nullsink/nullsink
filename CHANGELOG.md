@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.18.0](https://gitlab.com/c99e/nullsink/-/compare/v1.17.1...v1.18.0) (2026-09-07)
+
+### Features
+
+* **metrics:** expose evidence for confirmed usage charges ([7ec368d](https://gitlab.com/c99e/nullsink/-/commit/7ec368df7a3b070a2086fa45340074f9f2f5b1ad))
+
+### Bug Fixes
+
+* **metering:** preserve partial usage evidence ([48f75f9](https://gitlab.com/c99e/nullsink/-/commit/48f75f9b0377bce13e085ab318b3916a51501ca4))
+* **metering:** preserve nullable usage compatibility ([166d7cd](https://gitlab.com/c99e/nullsink/-/commit/166d7cdc864ff070958800330e235074251d0674))
+* **metering:** retain terminal usage across interrupted streams ([9cd6103](https://gitlab.com/c99e/nullsink/-/commit/9cd61038695d22f84f09eed487f65f5d45c31e29))
+* **proxy:** allow Fable thinking binding beta ([b46b3c4](https://gitlab.com/c99e/nullsink/-/commit/b46b3c43166aba47171341a71e60608ff703f163))
+* **metering:** reject unsupported native tool modes ([6c08efc](https://gitlab.com/c99e/nullsink/-/commit/6c08efc483d5e09032d775dd9440ba608f4fb9b0))
+
+### Maintenance
+
+* update metering branch with current main ([df255d3](https://gitlab.com/c99e/nullsink/-/commit/df255d3dc2019c00b7823ead4be5abea2f2d4034))
+* update usage review against merged amount validation ([58d1d2d](https://gitlab.com/c99e/nullsink/-/commit/58d1d2db3b03ab5709faf3634dc5bdcf81764f7a))
+
 ## [1.17.1](https://gitlab.com/c99e/nullsink/-/compare/v1.17.0...v1.17.1) (2026-09-05)
 
 ### Bug Fixes
