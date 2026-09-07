@@ -4,7 +4,7 @@
 import { providerOf, extractUsage, streamUsageScanner } from "../cost";
 import type { HoldEstimator } from "../hold";
 import { readProxyToken } from "../http/proxy-token";
-import type { Provider } from "./types";
+import type { PremiumFeature, Provider } from "./types";
 import { readOutputCap } from "./output-cap";
 
 // Anthropic betas that bill at standard per-token rates (no premium tier / per-call fee) and are therefore
@@ -26,16 +26,17 @@ function safeAnthropicBeta(clientBeta: string): string | null {
   return kept.length ? kept.join(", ") : null;
 }
 
-// Server-side tools (web search, code execution) carry usage-based fees our flat per-token rates don't
-// cover — reject them. Client-side (custom) tools are just tokens, so they're fine. NOTE: this is a
-// 2-prefix denylist, not a general server-tool gate — a future fee-bearing tool (e.g. web_fetch) with a
-// new prefix would slip through and under-bill (a known gap: fail closed + meter server_tool_use).
-function hasServerTool(tools: unknown): boolean {
-  if (!Array.isArray(tools)) return false;
-  return tools.some((t) => {
+// Reject known native tools whose fees or server-side work aren't covered by our billing. This is not a
+// general server-tool gate: new native modes need a billing review. Client-side tools remain allowed.
+function unsupportedServerToolFeature(tools: unknown): PremiumFeature | null {
+  if (!Array.isArray(tools)) return null;
+  for (const t of tools) {
     const type = typeof (t as any)?.type === "string" ? (t as any).type : "";
-    return type.startsWith("web_search") || type.startsWith("code_execution");
-  });
+    if (type.startsWith("web_search")) return "web_search";
+    if (type.startsWith("code_execution")) return "code_execution";
+    if (type === "mcp_toolset") return "mcp";
+  }
+  return null;
 }
 
 // Does the request opt into 1-HOUR cache writes (a cache_control breakpoint with ttl:"1h") anywhere? Those
@@ -71,8 +72,14 @@ export function makeAnthropicProvider(cfg: {
     premiumReject: (body) => {
       // Premium-priced features the flat rate card doesn't cover. inference_geo (regional premium) and
       // server-side tools (web search / code exec) carry usage-based fees beyond per-token rates.
-      if (body?.inference_geo != null) return { status: 400, error: "unsupported_option" };
-      if (hasServerTool(body?.tools)) return { status: 400, error: "unsupported_tool" };
+      if (body?.inference_geo != null) return { status: 400, error: "unsupported_option", feature: "inference_geo" };
+      // MCP definitions/results can add input inside one request, beyond its initial reservation. Reject
+      // native connector configuration explicitly rather than depending on a stripped beta to fail upstream.
+      const mcpServers = body?.mcp_servers;
+      if (mcpServers != null && (!Array.isArray(mcpServers) || mcpServers.length > 0))
+        return { status: 400, error: "unsupported_tool", feature: "mcp" };
+      const feature = unsupportedServerToolFeature(body?.tools);
+      if (feature) return { status: 400, error: "unsupported_tool", feature };
       return null;
     },
     outputCap: (body) => readOutputCap(body, ["max_tokens"]),

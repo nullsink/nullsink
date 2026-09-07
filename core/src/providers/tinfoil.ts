@@ -6,7 +6,7 @@
 import { providerOf, isOffCardModel, extractOpenAIChatUsage, openaiChatScanner } from "../cost";
 import type { HoldEstimator } from "../hold";
 import { readProxyToken } from "../http/proxy-token";
-import type { Provider } from "./types";
+import type { PremiumRejection, Provider } from "./types";
 import { readOutputCap } from "./output-cap";
 
 // Output ceiling: max_completion_tokens (current) or the legacy max_tokens. REQUIRED — the hold needs a sound
@@ -24,11 +24,11 @@ function tinfoilOutputCap(body: any) {
 //     that the input-token endpoint does not count. Function tools remain flat-token-safe and are allowed.
 // Audio/modality backstops aren't needed: the curated price list is text-chat only, so any audio/embedding id
 // is unpriced and ownsModel rejects it before this runs.
-function tinfoilPremiumReject(body: any): { status: number; error: string } | null {
-  if (body?.n != null && body.n !== 1) return { status: 400, error: "unsupported_option" };
-  if (body?.best_of != null && body.best_of !== 1) return { status: 400, error: "unsupported_option" };
-  if (body?.web_search_options != null || body?.code_execution_options != null)
-    return { status: 400, error: "unsupported_option" };
+function tinfoilPremiumReject(body: any): PremiumRejection | null {
+  if (body?.n != null && body.n !== 1) return { status: 400, error: "unsupported_option", feature: "n" };
+  if (body?.best_of != null && body.best_of !== 1) return { status: 400, error: "unsupported_option", feature: "best_of" };
+  if (body?.web_search_options != null) return { status: 400, error: "unsupported_option", feature: "web_search" };
+  if (body?.code_execution_options != null) return { status: 400, error: "unsupported_option", feature: "code_execution" };
   return null;
 }
 

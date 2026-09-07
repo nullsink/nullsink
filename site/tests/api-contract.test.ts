@@ -188,8 +188,8 @@ describe("Inference API documentation projection", () => {
     for (const option of ["n", "best_of", "web_search_options", "code_execution_options"]) {
       expect(documented).toContain(option);
     }
-    expect(tinfoil.premiumReject({ web_search_options: {} })).toEqual({ status: 400, error: "unsupported_option" });
-    expect(tinfoil.premiumReject({ code_execution_options: {} })).toEqual({ status: 400, error: "unsupported_option" });
+    expect(tinfoil.premiumReject({ web_search_options: {} })).toEqual({ status: 400, error: "unsupported_option", feature: "web_search" });
+    expect(tinfoil.premiumReject({ code_execution_options: {} })).toEqual({ status: 400, error: "unsupported_option", feature: "code_execution" });
   });
 
   test("request validation and asynchronous-generation limits are documented", () => {

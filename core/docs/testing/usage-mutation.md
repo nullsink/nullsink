@@ -30,11 +30,11 @@ and [vLLM reasoning fields](https://docs.vllm.ai/en/latest/features/reasoning_ou
 
 - `response.mcp_call_arguments.delta` and `response.shell_call_command.delta` are
   documented incremental output events but are not counted by the current
-  Responses fallback. The local request gate does not explicitly reject `mcp` or
-  `shell` tools. A local scanner/gate probe confirmed this omission; provider
-  acceptance and production use were not tested. It also exists before !52.
-  Decide whether to reject these tool modes or support their accounting with
-  dedicated tests; do not treat a high mutation score as resolving this gap.
+  Responses fallback. The request gate now rejects native `mcp`, `shell`, and
+  `local_shell` tools in both top-level tools and the recognized input-item tool
+  lists; see [tool admission and billing](../tool-support.md). Scanner support
+  remains absent. Supporting these modes needs bounded accounting and dedicated
+  tests; a high mutation score alone does not establish that support.
 - Full thinking can be billed without appearing in the visible stream. If final
   usage never arrives, the character-based estimate cannot recover those exact
   counts. Signatures and encrypted data are not a token-count substitute.
@@ -143,10 +143,16 @@ The focused command now also includes existing `usage-scanner` and
 coverage. Some remaining survivors are equivalent: for example, removing a
 `typeof` check before `Number.isSafeInteger` does not admit non-numbers.
 
-These are behavioral guards for meaningful survivors, not a claim of measured
-mutant kills. Re-run the campaign to measure the effect. A passing normal suite
-or dry run does not establish a new mutation score, and this test-only follow-up
-does not resolve the native MCP/shell accounting gaps described above.
+The measured rerun against `3ab508e` on September 7 selected the same 580 mutants:
+506 killed, 15 timed out and 59 survived (89.83%, including timeouts). All 42
+status changes were previous survivors becoming killed; no previous kill or
+timeout regressed. The 15 timeouts are unchanged SSE-loop mutations, not assertion
+kills. Remaining survivors include equivalent mutations and assertion gaps, so
+this is not a claim of complete coverage or proof that no contract is missing.
+
+These results measure the assertion follow-up only, not the later native-tool
+admission changes. Rejecting unsupported modes is a separate request-gate policy;
+it does not add scanner support for their events.
 
 Follow-up validation on Bun 1.4.2: 189 focused tests, 850 full core tests and core
 typechecking passed. The dry run selected the same 580 mutants and passed with
