@@ -9,8 +9,8 @@ export type Metered = { model: string; usage: Usage; evidence: UsageEvidence } |
 // The streaming-meter seam: feed decoded chunks as they pass to the client, read result() at termination.
 // `evidenced_only` is used for provider failures and shutdown: provider usage is always returned, but
 // an OpenAI fallback exists only after visible output. This prevents a metadata-only frame from becoming a
-// charge when nullsink/provider caused termination. Anthropic ignores the mode because every snapshot is
-// provider-reported.
+// charge when nullsink/provider caused termination. Anthropic requires reported input usage before it
+// estimates any output, so the same snapshot is usable in either mode.
 export type UsageScanner = {
   feed(chunk: string): void;
   result(mode?: "evidenced_only"): Metered;
@@ -23,3 +23,13 @@ export type ScannerCtx = {
   model: string;
   inputTokens: number;
 };
+
+export function isUsageCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// The existing disconnect heuristic, shared by the provider adapters. It is not a tokenizer: only
+// terminal provider usage can give an exact output count, including work absent from the visible stream.
+export function estimateTokensFromChars(chars: number): number {
+  return Math.ceil(chars / 4);
+}
