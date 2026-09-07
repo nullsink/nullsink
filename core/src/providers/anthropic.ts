@@ -8,13 +8,14 @@ import type { Provider } from "./types";
 import { readOutputCap } from "./output-cap";
 
 // Anthropic betas that bill at standard per-token rates (no premium tier / per-call fee) and are therefore
-// safe to forward under the flat rate card. The handler strips `anthropic-beta` wholesale (blocking premium
-// betas — fast mode, 1M context `context-1m-*`) and re-adds only these. Currently just CONTEXT EDITING
-// (`context-management-*`): a server-side prune that REDUCES tokens over long sessions (its only cost is
-// normal prompt-cache churn, which we already meter). Claude Code and other agents send it; without the beta
-// their `context_management` body field is rejected `400 Extra inputs are not permitted`. Prefix-matched for
-// version dates. Add a marker ONLY after confirming no surcharge (`context-1m-` must never be added).
-const ANTHROPIC_SAFE_BETA = ["context-management-"];
+// safe to forward under the rate card. Context editing prunes input; thinking binding controls let agents
+// drop invalid replayed thinking instead of receiving a 400. Dropped blocks aren't billed; cache restarts
+// and generated thinking still use the ordinary input/cache/output usage fields we meter.
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
+// Keep the existing context-management version prefix, but pin new betas to the reviewed version so a
+// future revision needs its own billing review. Premium betas (fast mode, context-1m-*) remain stripped.
+const ANTHROPIC_SAFE_BETA_PREFIXES = ["context-management-"];
+const ANTHROPIC_SAFE_BETAS = new Set(["thinking-binding-controls-2026-08-01"]);
 
 // Filter a client `anthropic-beta` header down to the flat-rate-safe subset (or null if none survive),
 // preserving the markers' comma-joined form so the upstream still parses them.
@@ -22,7 +23,7 @@ function safeAnthropicBeta(clientBeta: string): string | null {
   const kept = clientBeta
     .split(",")
     .map((m) => m.trim())
-    .filter((m) => m && ANTHROPIC_SAFE_BETA.some((p) => m.startsWith(p)));
+    .filter((m) => m && (ANTHROPIC_SAFE_BETAS.has(m) || ANTHROPIC_SAFE_BETA_PREFIXES.some((p) => m.startsWith(p))));
   return kept.length ? kept.join(", ") : null;
 }
 
@@ -80,7 +81,7 @@ export function makeAnthropicProvider(cfg: {
     // unsupported_model, not forwarded to Anthropic for a 404.
     ownsModel: (model) => providerOf(model) === "anthropic",
     // STRIP covers authorization/x-api-key/anthropic-beta/anthropic-organization-id; forwardBeta re-adds the
-    // flat-rate-safe beta subset (context editing) that STRIP dropped — premium betas stay stripped.
+    // reviewed beta subset that STRIP dropped — premium betas stay stripped.
     forwardBeta: safeAnthropicBeta,
     injectAuth: (headers) => {
       headers.set("x-api-key", cfg.apiKey); // we hold the key; the client never sees it

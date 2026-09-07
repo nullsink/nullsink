@@ -5,7 +5,7 @@
 import type { Provider } from "../providers";
 
 // Never forward upstream: the client's auth (we inject our own), `anthropic-beta` (premium betas; a
-// flat-rate-safe subset is re-added by buildUpstreamHeaders — see ANTHROPIC_SAFE_BETA), the client's org id
+// flat-rate-safe subset is re-added by buildUpstreamHeaders — see providers/anthropic.ts), the client's org id
 // (we use our account), host/connection/content-length (connection framing — let fetch set its own), the
 // client SDK fingerprint: `user-agent` and the `x-stainless-*` family (the prefix is handled below), and the
 // caller-page fingerprint `origin`/`referer` — no LLM API gates on them, and the Tinfoil verifying proxy's
@@ -44,7 +44,7 @@ export function buildUpstreamHeaders(provider: Provider, req: Request): Headers 
     if (STRIP.has(lk) || lk.startsWith(STAINLESS_PREFIX) || provider.extraStrip?.has(lk)) continue;
     headers.set(key, value);
   }
-  // `anthropic-beta` was dropped by STRIP; re-add only the flat-rate-safe markers (context editing), so a
+  // `anthropic-beta` was dropped by STRIP; re-add only the reviewed flat-rate-safe markers, so a
   // request carrying both a safe and a premium beta forwards the safe one and still strips the premium.
   const clientBeta = req.headers.get("anthropic-beta");
   if (clientBeta && provider.forwardBeta) {
