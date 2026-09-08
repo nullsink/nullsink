@@ -49,6 +49,8 @@ const rejected = [
   { name: "OpenAI MCP connector", path: "/v1/responses", body: { ...responsesBody, tools: [{ type: "mcp", server_label: "connector", connector_id: "connector_example" }] } },
   { name: "Anthropic MCP server", path: "/v1/messages", body: { ...anthropicBody, mcp_servers: [{ type: "url", name: "remote", url: "https://mcp.example" }] } },
   { name: "Anthropic MCP toolset", path: "/v1/messages", body: { ...anthropicBody, tools: [{ type: "mcp_toolset", mcp_server_name: "remote" }] } },
+  { name: "Anthropic native web fetch", path: "/v1/messages", body: { ...anthropicBody, tools: [{ type: "web_fetch_20250910", name: "web_fetch" }] } },
+  { name: "Anthropic web fetch with dynamic filtering", path: "/v1/messages", body: { ...anthropicBody, tools: [{ type: "web_fetch_20260318", name: "web_fetch" }] } },
 ];
 
 for (const scenario of rejected) {
@@ -130,6 +132,7 @@ const allowed = [
     name: "Anthropic client tools", path: "/v1/messages", model: ANTHROPIC,
     body: { ...anthropicBody, mcp_servers: [], tools: [
       { name: "mcp", input_schema: schema }, { name: "shell", input_schema: schema },
+      { name: "web_fetch", input_schema: schema },
       { type: "bash_20250124", name: "bash" }, { type: "text_editor_20250728", name: "str_replace_based_edit_tool" },
     ] },
     result: { model: ANTHROPIC, content: [{ type: "tool_use", id: "tool_1", name: "mcp", input: {} }], usage: { input_tokens: 1, output_tokens: 1 } },

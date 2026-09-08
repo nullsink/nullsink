@@ -45,6 +45,20 @@ test("anthropic premiumReject rejects code_execution as well as web_search", () 
   expect(anthropic.premiumReject({ tools: [{ type: "custom_user_tool" }] })).toBeNull(); // client tools are just tokens
 });
 
+test("Anthropic rejects native web fetch even with caller-supplied limits or disabled tool choice", () => {
+  for (const type of ["web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318"]) {
+    for (const tool_choice of [undefined, { type: "auto" }, { type: "none" }]) {
+      expect(anthropic.premiumReject({
+        tools: [{ type, name: "web_fetch", max_uses: 1, max_content_tokens: 100, allowed_callers: ["direct"] }],
+        tool_choice,
+      })).toEqual({ status: 400, error: "unsupported_tool", feature: "web_fetch" });
+    }
+  }
+  expect(anthropic.premiumReject({ tools: [{
+    name: "web_fetch", input_schema: { type: "object", properties: { type: { const: "web_fetch_20260318" } } },
+  }] })).toBeNull();
+});
+
 // providers/openai.ts:103-114 — the Responses built-in-tool denylist has four fee-bearing prefixes; the gate
 // tests don't exercise file_search / computer_use / image_generation, so dropping any clause under-bills.
 test("openai responses premiumReject rejects each fee-bearing built-in tool", () => {

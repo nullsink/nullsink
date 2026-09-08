@@ -222,6 +222,11 @@ class LedgerSettlementError extends Error {
 }
 
 type StreamTerminalCause = "complete" | "upstream_error" | "upstream_timeout" | "client_cancel" | "deadline" | "shutdown_drain";
+
+function priceMeteredUsage(metered: NonNullable<Metered>, requestModel: string): number {
+  return metered.unbilled === "upfront_refusal" ? 0 : priceUsage(metered.model, metered.usage, requestModel);
+}
+
 type StreamSettlementDecision =
   | { outcome: "served"; cost: number; evidence: UsageEvidence }
   | { outcome: "partial"; cost: number; cause: metrics.StreamPartialCause; evidence: UsageEvidence }
@@ -244,7 +249,7 @@ function decideStreamSettlement(input: {
   const { cause, metered, upstreamErrored, inputTokens, requestModel } = input;
   const upstreamFailed = cause === "upstream_error" || cause === "upstream_timeout" || upstreamErrored;
   if (metered) {
-    const cost = priceUsage(metered.model, metered.usage, requestModel);
+    const cost = priceMeteredUsage(metered, requestModel);
     if (upstreamFailed) {
       const partialCause = cause === "upstream_timeout" ? "upstream_timeout" : "upstream_error";
       return { outcome: "upstream_partial", cost, cause: partialCause, evidence: metered.evidence };
@@ -713,13 +718,14 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
         throw err;
       }
 
-      // Reconcile. A 2xx with parseable usage is billed (refunding hold − actual); a 2xx without usage
+      // Reconcile. A 2xx with parseable usage is billed unless the provider establishes it is unbilled;
+      // either way refund hold − actual. A 2xx without usage
       // refunds in full and relays as-is. A non-OK upstream refunds in full, then relayOrSanitizeUpstream
       // decides whether to relay it (user-fixable) or synthesize a safe error; see its note.
       if (upstream.ok) {
         const metered = provider.extractUsage(text);
         if (metered) {
-          await billActual(priceUsage(metered.model, metered.usage, model), metered.evidence);
+          await billActual(priceMeteredUsage(metered, model), metered.evidence);
           metrics.recordServed(); // a 2xx we metered actual usage on — billed clean (the success outcome)
         } else {
           await billActual(0);

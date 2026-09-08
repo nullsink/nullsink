@@ -4,7 +4,9 @@ import type { Usage } from "../pricing";
 
 // Provenance, not completeness: provider-reported usage may be cumulative rather than final.
 export type UsageEvidence = "reported" | "estimated";
-export type Metered = { model: string; usage: Usage; evidence: UsageEvidence } | null;
+// Some provider-reported counters are informational, not billable. Keep that distinction explicit:
+// null means missing evidence and can trigger an input-floor charge on cancellation.
+export type Metered = { model: string; usage: Usage; evidence: UsageEvidence; unbilled?: "upfront_refusal" } | null;
 
 // The streaming-meter seam: feed decoded chunks as they pass to the client, read result() at termination.
 // `evidenced_only` is used for provider failures and shutdown: provider usage is always returned, but

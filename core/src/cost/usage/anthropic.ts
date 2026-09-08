@@ -20,12 +20,29 @@ function parseAnthropicUsage(u: any, previous?: Usage): Usage | null {
   return Object.values(usage).every(isUsageCount) ? usage : null;
 }
 
+// Do not waive separately reported work if new multi-attempt/server-tool modes are admitted later.
+function noAdditionalWork(u: any): boolean {
+  if (u?.iterations != null && (!Array.isArray(u.iterations) || u.iterations.length > 0)) return false;
+  return [u?.server_tool_use, u?.output_tokens_details].every((details) => details == null
+    || (typeof details === "object" && !Array.isArray(details) && Object.values(details).every((count) => count === 0)));
+}
+
+function emptyMessage(message: any): boolean {
+  return message?.type === "message" && message.role === "assistant" && Array.isArray(message.content) && message.content.length === 0;
+}
+
 // Non-streaming path: the body is one JSON object carrying top-level model + usage.
 export function extractUsage(text: string): Metered {
   try {
     const obj = JSON.parse(text);
     const usage = parseAnthropicUsage(obj?.usage);
-    if (typeof obj?.model === "string" && obj.model.trim() && usage) return { model: obj.model, usage, evidence: "reported" };
+    if (typeof obj?.model === "string" && obj.model.trim() && usage) {
+      // Upfront classifier refusals report input/cache counters but Anthropic does not charge them.
+      // Partial refusals and ordinary zero-output replies still use normal pricing.
+      // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#what-a-refusal-looks-like
+      const unbilled = emptyMessage(obj) && obj.stop_reason === "refusal" && usage.output_tokens === 0 && noAdditionalWork(obj.usage);
+      return { model: obj.model, usage, evidence: "reported", ...(unbilled ? { unbilled: "upfront_refusal" as const } : {}) };
+    }
   } catch {}
   return null;
 }
@@ -44,8 +61,13 @@ export function streamUsageScanner(): UsageScanner {
   let finalDelta = false;
   let terminalUsage = false;
   let complete = false;
-  // saw an `error` event → upstream failed. Any provider-reported usage already observed remains billable;
-  // the handler classifies it as a partial rather than a clean serve.
+  let emptyStart = false;
+  let sawStart = false;
+  let sawContent = false;
+  let additionalWork = false;
+  let malformedFrame = false;
+  let terminalStopReason: string | null = null;
+  // An error event marks the serve partial; it cannot change billing evidence from a completed message.
   let errored = false;
 
   return {
@@ -63,10 +85,20 @@ export function streamUsageScanner(): UsageScanner {
         try {
           evt = JSON.parse(payload);
         } catch {
+          if (!complete) malformedFrame = true; // Cannot establish that malformed forwarded data contained no output.
           continue; // ignore an unparseable frame rather than abort billing
         }
         if (evt?.type === "error") errored = true; // upstream error event (e.g. overloaded) → partial/refund at settle
         if (complete) continue;
+        // Content presence is independent of estimated text length and of usage arrival order. A tool,
+        // redacted thought, signature, or unfamiliar content block must never look like an empty refusal.
+        if (typeof evt?.type === "string" && evt.type.startsWith("content_block_")) sawContent = true;
+        if (evt?.type === "message_start") {
+          emptyStart = !sawStart && emptyMessage(evt.message);
+          sawStart = true;
+          additionalWork ||= !noAdditionalWork(evt.message?.usage);
+        }
+        if (evt?.type === "message_delta") additionalWork ||= !noAdditionalWork(evt.usage);
         if (evt?.type === "message_start" && !usage) {
           const parsed = parseAnthropicUsage(evt.message?.usage);
           if (parsed && typeof evt.message?.model === "string" && evt.message.model.trim()) {
@@ -76,10 +108,12 @@ export function streamUsageScanner(): UsageScanner {
         } else if (evt?.type === "message_delta" && usage) {
           const parsed = parseAnthropicUsage(evt.usage, usage);
           finalDelta = !!parsed && parsed.output_tokens! >= usage.output_tokens!;
+          terminalStopReason = null;
           if (finalDelta) {
             usage = parsed;
             // A stop reason makes this usage final even if transport ends before message_stop.
             terminalUsage ||= typeof evt.delta?.stop_reason === "string" && evt.delta.stop_reason.trim().length > 0;
+            if (typeof evt.delta?.stop_reason === "string") terminalStopReason = evt.delta.stop_reason;
           }
         } else if (evt?.type === "content_block_delta" && usage) {
           const d = evt.delta;
@@ -99,6 +133,12 @@ export function streamUsageScanner(): UsageScanner {
     // mirroring extractUsage's "2xx without parseable usage" path.
     result(): Metered {
       if (!model || !usage) return null;
+      // A final refusal delta is enough evidence even if the caller cancels before message_stop. Keep
+      // the reported counters so this known-free response cannot fall into the no-usage input floor.
+      // Completion freezes that evidence; subsequent errors affect outcome metrics, not the price.
+      if (emptyStart && !sawContent && !additionalWork && !malformedFrame && (!errored || complete) && finalDelta && terminalStopReason === "refusal" && usage.output_tokens === 0) {
+        return { model, usage: { ...usage }, evidence: "reported", unbilled: "upfront_refusal" };
+      }
       const estimatedOutput = estimateTokensFromChars(contentChars);
       if (!complete && !terminalUsage && estimatedOutput > usage.output_tokens!) {
         return { model, usage: { ...usage, output_tokens: estimatedOutput }, evidence: "estimated" };
