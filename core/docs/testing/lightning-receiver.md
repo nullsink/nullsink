@@ -1,0 +1,96 @@
+# Local Lightning receiver qualification
+
+Run `scripts/test-lightning-receiver.ts` from `core` with Bun. It starts Bitcoin
+Core **31.1** and two LND **v0.21.3-beta** nodes, mines worthless regtest coins,
+opens local channels, and checks the real REST contract. It takes no existing
+node URL or wallet path. All listeners bind to `127.0.0.1`; Bitcoin networking is
+disabled. Data, credentials and logs stay in a new mode-0700 temporary directory.
+The harness stops its child nodes on success, failure, SIGINT or SIGTERM and
+prints the directory containing `result.json` and diagnostic logs. Do not run
+it against production binaries with modified defaults or reuse its wallets.
+
+## Obtain and verify the pinned binaries
+
+For Apple Silicon macOS, download these official release files into a new
+private temporary directory. Other platforms need their corresponding archives
+from the same pinned releases; the harness itself does not download software.
+
+```sh
+receiver_test_dir=$(mktemp -d /private/tmp/nullsink-lightning-bins.XXXXXX)
+cd "$receiver_test_dir"
+for file in bitcoin-31.1-arm64-apple-darwin.tar.gz SHA256SUMS SHA256SUMS.asc; do
+  curl --fail --location --output "$file" "https://bitcoincore.org/bin/bitcoin-core-31.1/$file"
+done
+for file in lnd-darwin-arm64-v0.21.3-beta.tar.gz manifest-v0.21.3-beta.txt manifest-ziggie1984-v0.21.3-beta.sig; do
+  curl --fail --location --output "$file" "https://github.com/lightningnetwork/lnd/releases/download/v0.21.3-beta/$file"
+done
+curl --fail --location --output fanquake.gpg https://raw.githubusercontent.com/bitcoin-core/guix.sigs/main/builder-keys/fanquake.gpg
+curl --fail --location --output ziggie1984.asc https://raw.githubusercontent.com/lightningnetwork/lnd/v0.21.3-beta/scripts/keys/ziggie1984.asc
+mkdir -m 700 gnupg
+gpg --homedir ./gnupg --no-autostart --import fanquake.gpg ziggie1984.asc
+gpg --homedir ./gnupg --no-autostart --fingerprint
+gpg --homedir ./gnupg --no-autostart --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS
+gpg --homedir ./gnupg --no-autostart --status-fd 1 --verify manifest-ziggie1984-v0.21.3-beta.sig manifest-v0.21.3-beta.txt
+shasum -a 256 --ignore-missing --check SHA256SUMS
+shasum -a 256 --ignore-missing --check manifest-v0.21.3-beta.txt
+```
+
+Require a valid Bitcoin signature whose **primary fingerprint** is
+`E777299FC265DD04793070EB944D35F9AC3DB76A` (fanquake; signing subkey
+`CFB16E21C950F67FA95E558F2EEB9F5CC09526C1`), and a valid LND signature from
+`5F75437E11695F86D50C11BB1AFF9C4DCED6D666` (ziggie1984). The Bitcoin manifest has
+other signatures: importing just this key produces exit 2 / `NO_PUBKEY` for
+those signers. That is not sufficient evidence by itself; check the expected
+`VALIDSIG` fingerprint and both archive `OK` results. These fingerprints are
+published by the [Bitcoin verification instructions](https://bitcoincore.org/en/download/)
+and the [tag-pinned LND signer key](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/scripts/keys/ziggie1984.asc).
+This verifies signatures and archive hashes; it does not reproduce the builds.
+
+Verified Apple Silicon archive SHA256 values:
+
+| Archive | SHA256 |
+| --- | --- |
+| Bitcoin Core | `16a097c09fbd7eb78b240ce1dae123663ea2e5e377cfd6a951e71e227e23cf2f` |
+| LND | `2ae54ac52dae2ae9e64e1cbe12ab34f9f6fe4a5581e76fb52df59c1bcfc4e61e` |
+
+Only after verification:
+
+```sh
+tar -xzf bitcoin-31.1-arm64-apple-darwin.tar.gz
+tar -xzf lnd-darwin-arm64-v0.21.3-beta.tar.gz
+cd /path/to/nullsink/core
+BITCOIN_BIN_DIR="$receiver_test_dir/bitcoin-31.1/bin" \
+LND_BIN_DIR="$receiver_test_dir/lnd-darwin-arm64-v0.21.3-beta" \
+bun run scripts/test-lightning-receiver.ts
+```
+
+## What the gate proves
+
+On 2026-09-08, all seven checks passed with the verified Apple Silicon archives
+above and Bun 1.4.2. `bun run typecheck` also passed. Each run writes sanitized
+invoice/channel field samples to `observed-fields.json` beside its result.
+
+- Verified local TLS and a macaroon restricted to exactly `AddInvoice`,
+  `LookupInvoice`, `GetInfo` and `ListChannels`; attempts to `SendCoins` and
+  `StopDaemon` must fail. This pinned LND returns HTTP 500 / gRPC code 2 with
+  message `permission denied` for those authorization failures.
+- Active private-channel inbound balance, normal BOLT11 with `private=true`,
+  immediate invoice/hash/index/amount/expiry binding, real payment and receiver
+  `SETTLED` with exact `amt_paid_msat` and settled HTLCs.
+- Forced two-part ordinary MPP settles to one invoice total. A separate payment
+  deliberately sends 1,100 sats to a 1,000-sat invoice, retaining quoted
+  `value_msat=1000000` and actual `amt_paid_msat=1100000` separately.
+- Ordinary unpaid expiry becomes authoritative `CANCELED`; a same-data restart
+  preserves identity, credential and settled evidence and restores expiry of an
+  invoice whose deadline passed while offline.
+
+LND deliberately omits private-channel hints for an unadvertised peer. The test
+uses an additional public channel between the same two nodes to make its peer
+eligible; `private=true` alone does not guarantee usable hints. See the
+[pinned hint selection code](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/lnrpc/invoicesrpc/addinvoice.go#L653).
+
+The harness prints unproven cases explicitly and fails nonzero on any attempted
+gate failure. It does **not** establish partial MPP / `ACCEPTED` past expiry,
+unclean crash or channel-backup recovery, node replacement, or mainnet
+routing/capacity. Product credit/outbox/reaper tests remain separate from this
+receiver contract.
