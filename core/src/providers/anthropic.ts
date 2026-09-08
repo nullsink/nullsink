@@ -34,6 +34,10 @@ function unsupportedServerToolFeature(tools: unknown): PremiumFeature | null {
   for (const t of tools) {
     const type = typeof (t as any)?.type === "string" ? (t as any).type : "";
     if (type.startsWith("web_search")) return "web_search";
+    // Fetch has no per-call surcharge, but its fetched context adds billed input after the initial
+    // reservation. Block every native version, including dynamic filtering, until that work is bounded.
+    // https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-fetch-tool#usage-and-pricing
+    if (type.startsWith("web_fetch")) return "web_fetch";
     if (type.startsWith("code_execution")) return "code_execution";
     if (type === "mcp_toolset") return "mcp";
   }

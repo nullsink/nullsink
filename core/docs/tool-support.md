@@ -2,7 +2,7 @@
 
 Nullsink forwards ordinary client-run tools. The client executes them and sends their results in the
 next model request. Model tokens are billed normally; Nullsink does not run or charge for the external
-tool service. Tool names such as `shell`, `mcp`, or `local_shell` do not enable native provider tools.
+tool service. Tool names such as `shell`, `mcp`, `local_shell`, or `web_fetch` do not enable native provider tools.
 
 Known native modes without bounded billing or partial-output accounting are rejected before token
 counting, opening a hold, or forwarding the request:
@@ -13,6 +13,7 @@ counting, opening a hold, or forwarding the request:
 | OpenAI Responses | `tools[].type: "local_shell"` | Legacy native command output is not covered by the partial-usage scanner. |
 | OpenAI Responses | `tools[].type: "mcp"` | Server-side tool definitions, results, and additional model work are not covered by the initial reservation and partial-usage handling. |
 | Anthropic Messages | Nonempty `mcp_servers`, or `tools[].type: "mcp_toolset"` | Native connector work has no supported reservation/accounting path. Rejection does not depend on beta-header filtering. |
+| Anthropic Messages | `tools[].type: "web_fetch_*"`, including dynamic-filtering versions | Fetched content adds billed input beyond the initial reservation. There is no per-call surcharge, but caller-supplied fetch limits do not establish a supported reservation bound. |
 
 These requests receive HTTP 400 with `unsupported_tool`. Tools are not silently removed, even when
 `tool_choice` would otherwise disable their use. Anthropic's absent, null, and empty-array `mcp_servers`
@@ -39,6 +40,10 @@ Provider contracts checked September 7, 2026:
 - [OpenAI input tool declarations](https://developers.openai.com/api/docs/guides/tools-tool-search#advanced-injection-patterns)
 - [OpenAI container pricing](https://developers.openai.com/api/docs/pricing)
 - [Anthropic MCP connector](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector)
+
+Additional contract checked September 8, 2026:
+
+- [Anthropic web fetch usage and pricing](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-fetch-tool#usage-and-pricing)
 
 The mocked admission tests cover pre-spend rejection and client-tool passthrough without provider calls:
 
