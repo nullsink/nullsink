@@ -54,7 +54,7 @@ function makeHandler(
     },
     rails: new Map<string, RailView>([["monero", {
       name: "monero",
-      createAddress: async () => ({ address: "8property", orderIndex: 0 }),
+      paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8property", orderIndex: 0 }),
       rateUsd: async () => 150,
       scale: 1_000_000_000_000,
       unit: "XMR",

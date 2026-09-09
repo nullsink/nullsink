@@ -1,0 +1,30 @@
+[Unit]
+Description=LND — isolated online Lightning custody and invoice receiver
+After=network-online.target bitcoind.service wg-quick@wg0.service
+Wants=network-online.target bitcoind.service wg-quick@wg0.service
+# App-host monitoring observes receiver failures through the existing payments journal alerts.
+# The app deployment must never install or restart this node-host unit.
+
+[Service]
+Type=simple
+User=nullsink-lnd
+Group=nullsink-lnd
+StateDirectory=nullsink-lnd
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/lnd --lnddir=/var/lib/nullsink-lnd --configfile=/etc/nullsink-lnd/lnd.conf
+Restart=on-failure
+RestartSec=5
+# SIGTERM lets LND close its databases. After a restart the operator unlocks the wallet with lncli.
+KillSignal=SIGTERM
+TimeoutStopSec=120
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

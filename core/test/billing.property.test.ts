@@ -29,7 +29,7 @@ type Upstream = (url: string, init: any) => Promise<Response>;
 // requires; passing an explicit `rails` / `defaultRail` in `over` still wins (the multi-rail tests below).
 type RailKnobs = {
   xmrUsd?: RailView["rateUsd"];
-  createAddress?: RailView["createAddress"];
+  createAddress?: (label?: string) => Promise<{ address: string; orderIndex: number }>;
   scale?: RailView["scale"];
   unit?: RailView["unit"];
   confirmations?: RailView["confirmations"];
@@ -42,7 +42,8 @@ function makeHandler(upstreamFetch: Upstream, over: Partial<HandlerDeps> & RailK
   const { xmrUsd, createAddress, scale, unit, confirmations, paymentUri, ...handlerOver } = over;
   const monero: RailView = {
     name: "monero",
-    createAddress: createAddress ?? (async () => ({ address: "8FundAddr", orderIndex: 0 })),
+    paymentKind: "address",
+    createPayment: async () => ({ paymentKind: "address", ...await (createAddress ?? (async () => ({ address: "8FundAddr", orderIndex: 0 })))("ns") }),
     rateUsd: xmrUsd ?? (async () => 150),
     scale: scale ?? 1_000_000_000_000,
     unit: unit ?? "XMR",
@@ -1508,8 +1509,8 @@ test("F3: a 2xx with NEGATIVE usage never inflates the balance (cost floored at 
 });
 
 // --- multi-rail (task 4): /buy routes to the requested rail, tags the order, and /order-status renders it ---
-const RAIL_XMR: RailView = { name: "monero", createAddress: async () => ({ address: "8xmraddr", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` };
-const RAIL_BTC: RailView = { name: "bitcoin", createAddress: async () => ({ address: "bc1qtest", orderIndex: 0 }), rateUsd: async () => 60000, scale: 100_000_000, unit: "BTC", confirmations: 3, paymentUri: (a, amt) => `bitcoin:${a}?amount=${amt}` };
+const RAIL_XMR: RailView = { name: "monero", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8xmraddr", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` };
+const RAIL_BTC: RailView = { name: "bitcoin", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "bc1qtest", orderIndex: 0 }), rateUsd: async () => 60000, scale: 100_000_000, unit: "BTC", confirmations: 3, paymentUri: (a, amt) => `bitcoin:${a}?amount=${amt}` };
 
 test("multi-rail: /buy?rail=bitcoin routes to BTC, tags the order bitcoin, and /order-status renders BTC", async () => {
   const rails = new Map<string, RailView>([["monero", RAIL_XMR], ["bitcoin", RAIL_BTC]]);
@@ -1551,13 +1552,13 @@ test("GET /rails lists active rails, the default, and live purchase terms withou
   const body = (await res.json()) as {
     default: string;
     purchase: { min_usd: number; max_usd: number; markup_multiplier: number };
-    rails: { name: string; unit: string; confirmations: number }[];
+    rails: { name: string; unit: string; confirmations: number; payment_kind: string; available: boolean }[];
   };
   expect(body.default).toBe("monero");
   expect(body.purchase).toEqual({ min_usd: 5, max_usd: 2000, markup_multiplier: 1.125 });
   expect(body.rails).toEqual([
-    { name: "monero", unit: "XMR", confirmations: 10 },
-    { name: "bitcoin", unit: "BTC", confirmations: 3 },
+    { name: "monero", unit: "XMR", confirmations: 10, payment_kind: "address", available: true },
+    { name: "bitcoin", unit: "BTC", confirmations: 3, payment_kind: "address", available: true },
   ]);
 });
 

@@ -327,6 +327,11 @@
   background: var(--surface);
 }
 
+.fund-rail-option:has(input:disabled) {
+  cursor: not-allowed;
+  background: var(--surface-2);
+}
+
 .fund-rail-option:has(input:checked) {
   background: var(--ink);
   box-shadow: none;

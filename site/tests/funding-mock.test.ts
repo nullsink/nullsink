@@ -92,8 +92,9 @@ describe("development funding mock", () => {
       default: "monero",
       purchase: { min_usd: 5, max_usd: 2_000, markup_multiplier: 1.1 },
       rails: [
-        { name: "monero", unit: "XMR", confirmations: 10 },
-        { name: "bitcoin", unit: "BTC", confirmations: 3 },
+        { name: "monero", unit: "XMR", confirmations: 10, payment_kind: "address", available: true },
+        { name: "bitcoin", unit: "BTC", confirmations: 3, payment_kind: "address", available: true },
+        { name: "lightning", unit: "BTC", confirmations: 0, payment_kind: "lightning_invoice", available: true },
       ],
     });
     expect((await engine.fetch(request("/rails/")))?.status).toBe(200);
@@ -237,5 +238,111 @@ describe("development funding mock", () => {
     expect(serialized).toContain("mock-0001");
     expect(serialized).not.toContain(token);
     expect(serialized).not.toContain(hash);
+  });
+
+  test("Lightning admission is visible and can close between rails and quote without creating an invoice", async () => {
+    const engine = createFundMockEngine();
+    const live = await (await engine.fetch(request("/rails")))!.json();
+    expect(live.rails.find((rail: { name: string }) => rail.name === "lightning")).toMatchObject({ available: true });
+
+    await selectMode(engine, "lightning_unavailable");
+    const paused = await (await engine.fetch(request("/rails")))!.json();
+    expect(paused.rails.find((rail: { name: string }) => rail.name === "lightning")).toMatchObject({
+      available: false, payment_kind: "lightning_invoice", confirmations: 0,
+    });
+    const denied = await quote(engine, "a".repeat(64), 10, "lightning");
+    expect(denied.response.status).toBe(503);
+    expect(denied.body).toEqual({ error: "rail_unavailable" });
+    expect(engine.snapshot().orders).toHaveLength(0);
+    expect((await quote(engine, "b".repeat(64), 10, "bitcoin")).response.status).toBe(200);
+  });
+
+  test("Lightning uses amount-bound invoice/ref selectors, accepted status, opaque settlement, and authoritative credit", async () => {
+    let clock = 1_700_000_000_000;
+    const engine = createFundMockEngine({ now: () => clock });
+    const token = generateToken();
+    const hash = await hashToken(token);
+    const nativeFetch = globalThis.fetch;
+    const requests: Array<{ path: string; key: string | null; body: string }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const outgoing = new Request(new URL(String(input), ORIGIN), init);
+      requests.push({ path: new URL(outgoing.url).pathname, key: outgoing.headers.get("x-api-key"), body: await outgoing.clone().text() });
+      return await engine.fetch(outgoing) ?? new Response(null, { status: 404 });
+    }) as typeof fetch;
+    try {
+      const created = await requestQuote(hash, 10, "lightning");
+      expect(created).toMatchObject({ rail: "lightning", payment_kind: "lightning_invoice", unit: "BTC", confirmations_required: 0, expires_at: clock + 900_000 });
+      expect(created.payment_ref).toMatch(/^[a-f0-9]{64}$/);
+      expect(created.pay_to).toMatch(/^lnbcrt[1-9]\d*n1[023456789acdefghjklmnpqrstuvwxyz]{20,}$/);
+      expect(created.pay_to.length).toBeGreaterThan(128);
+      expect(created.pay_to.length).toBeLessThanOrEqual(8_192);
+      expect(created.pay_uri).toBe(`lightning:${created.pay_to}`);
+      expect(created.amount).toMatch(/^\d+\.\d{8}000$/);
+      const encodedNanoBtc = BigInt(created.pay_to.match(/^lnbcrt(\d+)n1/)![1]!);
+      expect(encodedNanoBtc * 100n).toBe(BigInt(created.amount.replace(".", "")));
+      expect(created.pay_to).not.toContain(token);
+      expect(created.pay_to).not.toContain(hash);
+      const selector = { payment_ref: created.payment_ref! };
+      const expected = { rail: "lightning", payment_kind: "lightning_invoice", payment_ref: created.payment_ref,
+        confirmations: 0, required: 0, received: "0.00000000000", expected: created.amount, expires_at: created.expires_at };
+      expect(await getOrderStatus(hash, selector)).toMatchObject({ state: "waiting", ...expected });
+      clock += 5_000;
+      expect(await getOrderStatus(hash, selector)).toMatchObject({ state: "detected", ...expected });
+      expect(await getBalance(token)).toBeNull();
+      clock += 3_500;
+      expect(await getOrderStatus(hash, selector)).toEqual({ state: "closed" });
+      expect(await getBalance(token)).toBeNull();
+      clock += 3_000;
+      expect(await getOrderStatus(hash, selector)).toEqual({ state: "closed" });
+      expect(await getBalance(token)).toBe(10);
+      expect(requests.filter(({ path }) => path === "/order-status").every(({ body }) =>
+        JSON.stringify(JSON.parse(body)) === JSON.stringify({ hash, payment_ref: created.payment_ref }))).toBe(true);
+    } finally {
+      globalThis.fetch = nativeFetch;
+    }
+    expect(requests.filter(({ path }) => path !== "/balance").every(({ body, key }) => !body.includes(token) && key === null)).toBe(true);
+    expect(requests.filter(({ key }) => key === token).map(({ path }) => path)).toEqual(["/balance", "/balance", "/balance"]);
+  });
+
+  test("Lightning expiry retains scoped recovery and rejects invalid/conflicting selectors", async () => {
+    const engine = createFundMockEngine({ now: () => 1_700_000_000_000 });
+    const hash = "a".repeat(64);
+    await selectMode(engine, "expired");
+    const { body: created } = await quote(engine, hash, 10, "lightning");
+    const read = async (body: unknown) => {
+      const response = (await engine.fetch(request("/order-status", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      })))!;
+      return { status: response.status, body: await response.json() };
+    };
+    expect(await read({ hash })).toMatchObject({ status: 200, body: {
+      state: "waiting", rail: "lightning", payment_kind: "lightning_invoice", payment_ref: created.payment_ref, expires_at: created.expires_at,
+    } });
+    await selectMode(engine, "lightning_accepted");
+    expect(await read({ hash, payment_ref: created.payment_ref })).toMatchObject({ body: { state: "detected", required: 0, confirmations: 0, expires_at: created.expires_at } });
+    expect(await read({ hash: "b".repeat(64), payment_ref: created.payment_ref })).toEqual({ status: 200, body: { state: "closed" } });
+    expect(await read({ hash, payment_ref: "b".repeat(64) })).toEqual({ status: 200, body: { state: "closed" } });
+    expect(await read({ hash, payment_ref: created.payment_ref, address: "bc1example" })).toEqual({ status: 400, body: { error: "conflicting_selectors" } });
+    expect(await read({ hash, address: created.pay_to })).toEqual({ status: 400, body: { error: "invalid_address" } });
+    expect(await read({ hash, payment_ref: "not-a-hash" })).toEqual({ status: 400, body: { error: "invalid_payment_ref" } });
+    await selectMode(engine, "lightning_settled");
+    expect(await read({ hash })).toEqual({ status: 200, body: { state: "closed" } });
+    expect(engine.snapshot().orders).toHaveLength(1);
+  });
+
+  test("long Lightning fixtures stay bounded without exposing the key in the controller", async () => {
+    const engine = createFundMockEngine();
+    const token = generateToken();
+    const hash = await hashToken(token);
+    await selectMode(engine, "lightning_long_invoice");
+    const { body: created } = await quote(engine, hash, 10, "lightning");
+    expect(created.pay_to.length).toBeGreaterThan(1_800);
+    expect(created.pay_to.length).toBeLessThanOrEqual(8_192);
+    expect(created.pay_uri).toBe(`lightning:${created.pay_to}`);
+    const controller = await (await engine.fetch(request("/__fund-mock/")))!.text();
+    expect(controller).not.toContain(token);
+    expect(controller).not.toContain(hash);
+    expect(controller).not.toContain(created.payment_ref);
+    expect(controller).not.toContain(created.pay_to);
   });
 });

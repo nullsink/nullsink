@@ -3,6 +3,8 @@
 set -euo pipefail
 
 title="${1:-}"
+# GitLab prefixes draft MRs; validate the subject they will have when marked ready.
+title="${title#Draft: }"
 type='(feat|fix|perf|refactor|docs|test|build|ci|deps|chore|style)'
 scope='(\([a-z0-9][a-z0-9._/-]*\))?'
 

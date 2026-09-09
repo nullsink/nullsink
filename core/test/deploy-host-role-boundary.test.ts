@@ -78,10 +78,32 @@ test("release artifacts physically separate app and node host roles", () => {
     "node-box/regen-rpcauth.sh",
     "node-box/bitcoind.service",
     "node-box/nftables.conf",
+    "node-box/lnd.service",
+    "node-box/lnd.conf.example",
   ]) {
     expect(existsSync(deploy(name)), name).toBe(true);
   }
   expect(existsSync(deploy("node-box/setup.sh"))).toBe(false);
+});
+
+test("LND custody stays on the node host with private RPC and a normal wallet initialization", () => {
+  const service = read("node-box/lnd.service");
+  expect(service).toContain("User=nullsink-lnd");
+  expect(service).toContain("StateDirectoryMode=0700");
+  expect(service).toContain("--lnddir=/var/lib/nullsink-lnd");
+  expect(service).not.toContain("/opt/nullsink");
+  expect(existsSync(deploy("lnd.service"))).toBe(false);
+  const config = read("node-box/lnd.conf.example");
+  const options = config.split("\n").filter((line) => line && !line.startsWith("#") && !line.startsWith("["));
+  expect(options).toContain("bitcoin.signet=true");
+  expect(options).toContain("rpclisten=127.0.0.1:10009");
+  expect(options).toContain("restlisten=10.55.0.2:8080");
+  expect(options).toContain("tlsextraip=10.55.0.2");
+  expect(options).not.toContain("noseedbackup=1");
+  expect(options.join("\n")).not.toMatch(/0\.0\.0\.0|no-macaroons|no-rest-tls|wallet-unlock-password-file/);
+  // Copying the shipped firewall must not open the optional receiver before operator configuration.
+  expect(read("node-box/nftables.conf").split("\n").filter((line) => !line.trim().startsWith("#")).join("\n"))
+    .not.toMatch(/8080|10009/);
 });
 
 test("app health monitors the remote Bitcoin rail without managing a local unit", () => {

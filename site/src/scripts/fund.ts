@@ -33,7 +33,13 @@ import {
 import { createFundClipboard } from "./fund-copy";
 
 const POLL_MS = 45_000;
+const LIGHTNING_POLL_MS = 5_000;
 const EXPIRY_TICK_MS = 30_000;
+const RAIL_LABELS: Record<string, string> = {
+  monero: "Monero",
+  bitcoin: "Bitcoin on-chain",
+  lightning: "Bitcoin Lightning",
+};
 const RAIL_DISCLOSURES: Record<string, string> = {
   monero: "Private by default",
   bitcoin: "Public ledger",
@@ -110,8 +116,11 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   const quoteAmountValue = required<HTMLElement>("[data-quote-amount-value]");
   const quoteUnit = required<HTMLElement>("[data-quote-unit]");
   const quoteAddress = required<HTMLElement>("[data-quote-address]");
+  const quoteAddressLabel = required<HTMLElement>("[data-quote-address-label]");
   const quoteExpiry = required<HTMLElement>("[data-quote-expiry]");
   const quoteConfirmations = required<HTMLElement>("[data-quote-confirmations]");
+  const quoteConfirmationsRow = required<HTMLElement>("[data-quote-confirmations-row]");
+  const paymentRule = required<HTMLElement>("[data-payment-rule]");
   const copyAmountButton = required<HTMLButtonElement>("[data-copy-amount]");
   const copyAddressButton = required<HTMLButtonElement>("[data-copy-address]");
   const walletLink = required<HTMLAnchorElement>("[data-wallet-link]");
@@ -122,6 +131,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   const detectedAmount = required<HTMLElement>("[data-detected-amount]");
   const detectedExpected = required<HTMLElement>("[data-detected-expected]");
   const detectedConfirmations = required<HTMLElement>("[data-detected-confirmations]");
+  const detectedConfirmationsRow = required<HTMLElement>("[data-detected-confirmations-row]");
+  const detectedAmountRow = required<HTMLElement>("[data-detected-amount-row]");
   const paymentStatus = required<HTMLElement>("[data-payment-status]");
   const paymentDetail = required<HTMLElement>("[data-payment-detail]");
   const checkButton = required<HTMLButtonElement>("[data-check-button]");
@@ -182,7 +193,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   function clearTimers(): void {
     if (expiryTimer !== undefined) window.clearInterval(expiryTimer);
-    if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    if (pollTimer !== undefined) window.clearTimeout(pollTimer);
     expiryTimer = undefined;
     pollTimer = undefined;
   }
@@ -249,7 +260,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     setupError.textContent = "";
     saveError.textContent = "";
     payError.textContent = "";
-    recoveryContext.textContent = "Status and balance can be recovered from the key. The previous payment address and amount cannot be restored here.";
+    recoveryContext.textContent = "Status and balance can be recovered from the key. The previous payment instructions cannot be restored here.";
     recoveryExpiryRow.hidden = true;
     recoveryExpiry.textContent = "—";
     recoveryNewQuote.hidden = true;
@@ -273,7 +284,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         ? "Valid key format. Actions now target this key."
         : "Leave blank to create a new key.";
     fundButton.textContent = malformed ? "Fix key format" : valid ? "Add credit" : "Create key";
-    fundButton.disabled = rails === null || malformed || quoteBusy || setupBusy;
+    fundButton.disabled = rails === null || selectedRail() === null || malformed || quoteBusy || setupBusy;
     recoverButton.disabled = !valid || statusBusy || setupBusy;
   }
 
@@ -335,7 +346,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   }
 
   function selectedRail(): string | null {
-    return root.querySelector<HTMLInputElement>("[data-rail-option]:checked")?.value ?? null;
+    return root.querySelector<HTMLInputElement>("[data-rail-option]:checked:not(:disabled)")?.value ?? null;
   }
 
   async function loadRails(): Promise<void> {
@@ -360,6 +371,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       amountInput.value = String(Math.min(max, Math.max(min, 10)));
       amountInput.disabled = false;
       renderAmountPresets(min, max);
+      const initialRail = rails.rails.find((rail) => rail.name === rails?.default && rail.available !== false)
+        ?? rails.rails.find((rail) => rail.available !== false);
       railOptions.replaceChildren(...rails.rails.map((rail) => {
         const label = document.createElement("label");
         label.className = "fund-rail-option";
@@ -368,19 +381,26 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         input.name = "fund-rail";
         input.value = rail.name;
         input.dataset.railOption = "";
-        input.checked = rail.name === rails?.default;
+        input.disabled = rail.available === false;
+        input.checked = rail.name === initialRail?.name;
         const name = document.createElement("strong");
-        name.textContent = rail.name;
+        name.textContent = RAIL_LABELS[rail.name] ?? rail.name;
         const detail = document.createElement("span");
         const confirmationUnit = rail.confirmations === 1 ? "confirmation" : "confirmations";
         const disclosure = RAIL_DISCLOSURES[rail.name] ?? "On-chain payment";
-        detail.textContent = `${disclosure} · ${rail.unit} · ${rail.confirmations} ${confirmationUnit}`;
+        detail.textContent = rail.available === false
+          ? "Temporarily unavailable"
+          : rail.payment_kind === "lightning_invoice"
+            ? "Pay a single-use invoice · BTC"
+            : `${disclosure} · ${rail.unit} · ${rail.confirmations} ${confirmationUnit}`;
         label.append(input, name, detail);
         return label;
       }));
       railField.disabled = false;
       railOptions.setAttribute("aria-busy", "false");
-      railHint.textContent = "Choose one payment method.";
+      railHint.textContent = initialRail ? "Choose one payment method."
+        : "Payment methods are temporarily unavailable. You can still check an existing key. Reload to try again.";
+      railHint.classList.toggle("fund-field__hint--danger", !initialRail);
       validateAmount();
     } catch {
       amountPresets.hidden = true;
@@ -421,7 +441,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     } catch {
       if (paymentQrUri === uri && paymentQrGeneration === generation) {
         paymentQrPanel.hidden = true;
-        payError.textContent = "The payment QR could not be generated. Use the exact amount and address above or open your wallet instead.";
+        payError.textContent = "The payment QR could not be generated. Copy the payment instructions above or open your wallet instead.";
       }
     } finally {
       if (paymentQrUri === uri && paymentQrGeneration === generation) paymentQrPanel.removeAttribute("aria-busy");
@@ -473,9 +493,17 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   }
 
   function renderQuote(quote: Quote): void {
+    const lightning = quote.payment_kind === "lightning_invoice";
+    root.dataset.paymentKind = quote.payment_kind;
     quoteAmountValue.textContent = quote.amount;
     quoteUnit.textContent = quote.unit;
     quoteAddress.textContent = quote.pay_to;
+    quoteAddress.tabIndex = lightning ? 0 : -1;
+    quoteAddressLabel.textContent = lightning ? "Lightning invoice" : "Pay to";
+    copyAddressButton.textContent = lightning ? "Copy invoice" : "Copy address";
+    copyAddressButton.dataset.copyIdle = copyAddressButton.textContent;
+    copyAddressButton.dataset.copyAnnouncement = lightning ? "Payment invoice copied." : "Payment address copied.";
+    quoteConfirmationsRow.hidden = lightning;
     quoteConfirmations.textContent = `${quote.confirmations_required} confirmation${quote.confirmations_required === 1 ? "" : "s"}`;
     walletLink.href = quote.pay_uri;
     preparePaymentQr(quote.pay_uri);
@@ -483,10 +511,15 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     copyAddressButton.disabled = false;
     paymentStatus.textContent = "Watching this order…";
     delete paymentStatus.dataset.state;
-    paymentDetail.textContent = "Status checks send the derived key hash and this quote’s address; the raw key is withheld.";
+    paymentDetail.textContent = "Waiting for payment. Keep this page open to follow its progress.";
     payError.textContent = "";
     payTitle.textContent = "Pay the exact quote";
-    payIntro.textContent = "This address is single-use.";
+    payIntro.textContent = lightning ? "Scan the invoice or open it in your Lightning wallet. Pay it once." : "This address is single-use.";
+    paymentRule.textContent = lightning ? "One invoice · pay once · use a Lightning wallet"
+      : "One transaction · exact amount · do not reuse this address";
+    expiredNotice.textContent = lightning
+      ? "This invoice expired. Do not pay it. If you already started paying, do not resend; status checks continue below."
+      : "This quote expired. Do not pay this address. If you already sent payment, do not resend; status checks continue below.";
     paymentDetail.hidden = false;
     detectedSummary.hidden = true;
     payable.hidden = false;
@@ -510,6 +543,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     quoteExpiry.textContent = "expired";
     const returnFocus = payable.contains(document.activeElement);
     clearPaymentQr();
+    walletLink.removeAttribute("href");
+    copyAmountButton.disabled = true;
+    copyAddressButton.disabled = true;
     payable.hidden = true;
     expiredNotice.hidden = false;
     if (returnFocus) expiredNotice.focus({ preventScroll: true });
@@ -519,6 +555,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   function updateNewQuoteControl(): void {
     const canReplace = Boolean(
       stage === "pay" && order && canRequestReplacement({
+        paymentKind: order.quote?.payment_kind,
         expired: quoteExpired(),
         paymentSeen: order.paymentSeen,
         statusReadFailed: order.statusReadFailed,
@@ -550,6 +587,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       status.state === "waiting" &&
       expired === true &&
       canRequestReplacement({
+        paymentKind: status.payment_kind,
         expired: true,
         paymentSeen: order.paymentSeen,
         statusReadFailed: order.statusReadFailed,
@@ -559,6 +597,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   }
 
   function renderDetected(status: OrderStatus): void {
+    const lightning = status.payment_kind === "lightning_invoice";
     const returnFocus = payable.contains(document.activeElement);
     payable.hidden = true;
     expiredNotice.hidden = true;
@@ -570,9 +609,11 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     copyAmountButton.disabled = true;
     copyAddressButton.disabled = true;
     detectedSummary.hidden = false;
-    paymentDetail.hidden = true;
+    paymentDetail.hidden = !lightning;
+    detectedAmountRow.hidden = lightning;
+    detectedConfirmationsRow.hidden = lightning;
     const relation = status.received && status.expected ? paymentAmountRelation(status.received, status.expected) : null;
-    const relationLabel = relation === "partial"
+    const relationLabel = lightning ? "Payment in progress" : relation === "partial"
       ? "Partial payment detected"
       : relation === "over"
         ? "Payment above the quote detected"
@@ -605,6 +646,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       payTitle.textContent = "Checking this order";
       payIntro.textContent = "Payment instructions are no longer available.";
       clearPaymentQr();
+      walletLink.removeAttribute("href");
       if (returnFocus) payTitle.focus({ preventScroll: true });
     }
     switch (status.state) {
@@ -612,7 +654,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         title.textContent = recovered ? "Open payment — nothing detected yet" : expired ? "Quote expired; no payment is currently detected." : "No payment detected yet.";
         break;
       case "detected":
-        title.textContent = "Restoring confirmation details…";
+        title.textContent = status.payment_kind === "lightning_invoice" ? "Payment in progress. Do not resend." : "Restoring confirmation details…";
         break;
       case "confirming":
         title.textContent = `Confirming ${status.confirmations ?? 0}/${status.required ?? "?"}.`;
@@ -715,8 +757,14 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       if (!await refreshRecoveryBalance(activeOrder)) return;
     }
     try {
-      const status = await getOrderStatus(activeOrder.hash, recovered ? undefined : activeOrder.quote?.pay_to);
+      const quote = activeOrder.quote;
+      const selector = recovered || !quote ? undefined
+        : quote.payment_kind === "lightning_invoice" ? { payment_ref: quote.payment_ref! } : { address: quote.pay_to };
+      const status = await getOrderStatus(activeOrder.hash, selector);
       if (order !== activeOrder) return;
+      if (!recovered && status.state !== "closed" && status.rail !== undefined && status.rail !== activeOrder.rail) {
+        throw { kind: "invalid_response", status: 0, code: "invalid_response" };
+      }
       activeOrder.statusReadFailed = false;
       if (status.state !== "waiting" && status.state !== "closed") activeOrder.paymentSeen = true;
       if (status.state === "finalizing") activeOrder.confirmed = true;
@@ -745,14 +793,18 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   function startTracking(recovered = false): void {
     clearTimers();
+    const trackedOrder = order;
     if (!recovered) {
       expiryTimer = window.setInterval(updateExpiry, EXPIRY_TICK_MS);
       updateExpiry();
     }
-    void checkStatus(recovered);
-    pollTimer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void checkStatus(recovered);
-    }, POLL_MS);
+    async function poll(): Promise<void> {
+      if (document.visibilityState === "visible") await checkStatus(recovered);
+      if (order !== trackedOrder || stage !== (recovered ? "recover" : "pay")) return;
+      const kind = recovered ? recoveredStatus?.payment_kind : order?.quote?.payment_kind;
+      pollTimer = window.setTimeout(() => void poll(), kind === "lightning_invoice" ? LIGHTNING_POLL_MS : POLL_MS);
+    }
+    void poll();
   }
 
   function releaseSetupLock(): void {
@@ -761,7 +813,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     updateKeyState();
   }
 
-  function enterRecovery(context = "Status and balance can be recovered from the key. The previous payment address and amount cannot be restored here."): void {
+  function enterRecovery(context = "Status and balance can be recovered from the key. The previous payment instructions cannot be restored here."): void {
     if (!order) return;
     clearPaymentQr();
     guardNavigation(true);
@@ -803,6 +855,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       const token = generateToken();
       const hash = await hashToken(token);
       order = { token, hash, creditUsd, rail, paymentSeen: false, confirmed: false, statusReadFailed: false };
+      continueButton.textContent = rail === "lightning" ? "Request Lightning invoice" : "Request payment address";
       setGeneratedKeyVisible(false);
       guardNavigation(true);
       showStage("save");
@@ -866,7 +919,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   continueButton.addEventListener("click", () => {
     if (!savedInput.checked) {
-      saveError.textContent = "Confirm that you saved the key before a payment address is created.";
+      saveError.textContent = "Confirm that you saved the key before requesting payment instructions.";
       savedInput.focus();
       return;
     }
@@ -875,6 +928,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   newQuoteButton.addEventListener("click", () => {
     if (!order || statusBusy || quoteBusy || !canRequestReplacement({
+      paymentKind: order.quote?.payment_kind,
       expired: quoteExpired(),
       paymentSeen: order.paymentSeen,
       statusReadFailed: order.statusReadFailed,
@@ -885,6 +939,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   });
 
   keyInput.addEventListener("input", updateKeyState);
+  railOptions.addEventListener("change", updateKeyState);
   existingKeyToggle.addEventListener("click", () => {
     setExistingKeyVisible(existingKeyToggle.getAttribute("aria-pressed") !== "true");
   });
@@ -901,10 +956,18 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     if (order) void copyValue(order.token, copyKeyButton, generatedKey, () => setGeneratedKeyVisible(true));
   });
   copyAmountButton.addEventListener("click", (event) => {
+    if (quoteExpired()) { updateExpiry(); return; }
     if (order?.quote) void copyValue(order.quote.amount, event.currentTarget as HTMLButtonElement, quoteAmountValue);
   });
   copyAddressButton.addEventListener("click", (event) => {
+    if (quoteExpired()) { updateExpiry(); return; }
     if (order?.quote) void copyValue(order.quote.pay_to, event.currentTarget as HTMLButtonElement, quoteAddress);
+  });
+  walletLink.addEventListener("click", (event) => {
+    if (quoteExpired()) {
+      event.preventDefault();
+      updateExpiry();
+    }
   });
   checkButton.addEventListener("click", () => void checkStatus(false));
   recoveryCheck.addEventListener("click", () => void checkStatus(true));
@@ -917,6 +980,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       recoveredStatus.expires_at === undefined ||
       Date.now() < recoveredStatus.expires_at ||
       !canRequestReplacement({
+        paymentKind: recoveredStatus.payment_kind,
         expired: true,
         paymentSeen: order.paymentSeen,
         statusReadFailed: order.statusReadFailed,

@@ -57,7 +57,7 @@ function makeHandler(upstreamFetch: Upstream, over: Partial<HandlerDeps> = {}) {
     upstreamFetch: upstreamFetch as typeof fetch,
     rails: new Map<string, RailView>([["monero", {
       name: "monero",
-      createAddress: async () => ({ address: "8contract", orderIndex: 0 }),
+      paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8contract", orderIndex: 0 }),
       rateUsd: async () => 150,
       scale: 1_000_000_000_000,
       unit: "XMR",

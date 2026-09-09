@@ -175,7 +175,7 @@ test.describe("Fund primary paths", () => {
     await page.locator("[data-recover-button]").click();
     await expect(page.getByRole("heading", { name: "Balance and open payment" })).toBeVisible();
     await expect(page.locator("[data-recovery-status]")).toHaveText("Open payment — nothing detected yet");
-    await expect(page.locator("[data-recovery-context]")).toContainText("payment address and amount cannot be restored");
+    await expect(page.locator("[data-recovery-context]")).toContainText("payment instructions cannot be restored");
     await expect(page.locator("[data-recovery-expiry-row]")).toBeVisible();
     await expect(page.locator("[data-recovery-expiry]")).toContainText(/^in /);
     await expect(page.locator("[data-recovery-new-quote]")).toBeHidden();

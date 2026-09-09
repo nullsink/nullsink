@@ -9,7 +9,7 @@ import { numEnv } from "../env";
 import { xmrUsd } from "./rate";
 import { ATOMIC_PER_XMR } from "./units";
 import { RAIL_META } from "./catalog";
-import type { PayRail, NewAddress, Incoming } from "./types";
+import type { AddressPayRail, NewAddress, Incoming } from "./types";
 
 export class MoneroError extends Error {}
 
@@ -114,12 +114,13 @@ const CONFIRMATIONS = Math.floor(numEnv("MONERO_CONFIRMATIONS", 10, 0, 720));
 // rails via PAY_RAILS (legacy PAY_RAIL = a single name); monero is the fallback default and, listed first,
 // the /buy default.
 const wallet = makeMonero({ rpcUrl: RPC_URL, accountIndex: ACCOUNT_INDEX, confirmations: CONFIRMATIONS, timeoutMs: TIMEOUT_MS });
-export const moneroRail: PayRail = {
+export const moneroRail: AddressPayRail = {
   name: "monero",
   scale: ATOMIC_PER_XMR,
   confirmations: CONFIRMATIONS,
   unit: RAIL_META.monero.unit,
-  createAddress: wallet.createAddress,
+  paymentKind: "address",
+  createPayment: async () => ({ paymentKind: "address", ...await wallet.createAddress("ns") }),
   incomingTransfers: wallet.incomingTransfers,
   rateUsd: xmrUsd,
   paymentUri: (address, amount) => `monero:${address}?tx_amount=${amount}`,

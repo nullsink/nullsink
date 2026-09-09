@@ -4,10 +4,8 @@
 // CREDIT_SOCK default, or a store wired to the wrong side would pass every unit test, trust-domain-isolation, and
 // assert-trust-domains, and only surface at runtime. This catches exactly that class.
 //
-// Flow: seed one credit into pending.db's outbox; boot ledger (owns balances.db + both sockets), payments
-// (owns pending.db + sends credit), stateless proxy, and a deterministic fake provider; assert the credit crosses
-// exactly once and one proxy request settles to its exact usage. The rails never run: the credit is injected into
-// the outbox, so a dummy MONERO_WALLET_RPC (whose poll harmlessly fails) is all payments needs to boot.
+// Flow: boot all three services and hold a wallet poll open, then queue one credit in pending.db.
+// Assert the credit crosses while the wallet is blocked, and one proxy request settles to its exact usage.
 import { test, expect, afterEach } from "bun:test";
 import { openOrderStore } from "../src/ledger/orders";
 import { hashToken } from "../src/ledger/hash";
@@ -39,7 +37,9 @@ function freePortPair(): [number, number] {
 const procs: Subprocess[] = [];
 const servers: Array<{ stop(force?: boolean): void | Promise<void> }> = [];
 let dir = "";
+let releaseWallet = () => {};
 afterEach(() => {
+  releaseWallet();
   for (const p of procs.splice(0)) p.kill();
   for (const server of servers.splice(0)) server.stop(true);
   if (dir) {
@@ -94,10 +94,22 @@ test("a credited token completes one metered request across all three processes"
   });
   servers.push(upstream);
 
-  // Seed one $5 credit into the outbox (5_000_000 micro-USD), then release the handle so the payments process
-  // opens the DB cleanly. openOrderStore creates the schema, so this also initialises pending.db.
+  let walletRequested = false, walletReturned = false;
+  const heldWallet = new Promise<void>((resolve) => { releaseWallet = resolve; });
+  const wallet = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if ((await req.json() as { method?: string }).method === "get_transfers") {
+      walletRequested = true;
+      await heldWallet;
+      walletReturned = true;
+    }
+    return Response.json({ jsonrpc: "2.0", id: "0", result: { in: [] } });
+  } });
+  servers.push(wallet);
+
+  // A separate pending order makes the on-chain poll call the held wallet. Credit is queued after it blocks.
   const seed = openOrderStore(pendingDb);
-  expect(seed.enqueueCredit("smoke-tx-1", hashToken(token), 5_000_000, Date.now())).toBe(true);
+  expect(seed.tryAddOrder({ rail: "monero", order_index: 1, address: "8waiting", hash: hashToken("waiting-order"),
+    expected_atomic: 1_000_000, credit_micros: 2_000_000, received_atomic: 0, created_at: Date.now(), rate_usd: 150 }, 1_000)).toBe(true);
   seed.db.close();
 
   const [proxyPort, paymentsPort] = freePortPair();
@@ -118,12 +130,17 @@ test("a credited token completes one metered request across all three processes"
     PORT: String(proxyPort), HOST: "127.0.0.1", ANTHROPIC_API_KEY: "upstream-secret",
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}`, HOLD_ESTIMATOR: "byte", LEDGER_SOCK: ledgerSock,
   });
-  // payments: owns pending.db, runs the sender. Dummy monero rail (its poll fails, harmlessly); a fast poll so
-  // the drain runs promptly. The sender delivers the outbox row over the socket on the first tick.
+  // The independent sender must keep delivering even while the on-chain poll is unresolved.
   spawn(PAYMENTS, {
     PAYMENTS_PORT: String(paymentsPort), HOST: "127.0.0.1", PAY_RAILS: "monero",
-    MONERO_WALLET_RPC: "http://127.0.0.1:1/json_rpc", PENDING_DB_PATH: pendingDb, CREDIT_SOCK: creditSock, POLL_INTERVAL_MS: "1000",
+    MONERO_WALLET_RPC_URL: `http://127.0.0.1:${wallet.port}/json_rpc`, MONERO_TIMEOUT_MS: "600000", PENDING_DB_PATH: pendingDb, CREDIT_SOCK: creditSock, POLL_INTERVAL_MS: "1000",
   });
+
+  for (let i = 0; i < 50 && !walletRequested; i++) await Bun.sleep(100);
+  expect(walletRequested).toBe(true);
+  const queued = openOrderStore(pendingDb);
+  expect(queued.enqueueCredit("smoke-tx-1", hashToken(token), 5_000_000, Date.now())).toBe(true);
+  queued.db.close();
 
   // Poll /balance on the proxy until the credit has crossed (or time out). Connection-refused early just retries.
   const balUrl = `http://127.0.0.1:${proxyPort}/balance`;
@@ -141,6 +158,8 @@ test("a credited token completes one metered request across all three processes"
     }
   }
   expect(crossed).toBe(true); // the credit crossed the socket and is visible through the metered read path
+  expect(walletReturned).toBe(false); // no wallet result was needed to deliver this already-queued credit
+  releaseWallet();
 
   const metered = await fetch(`http://127.0.0.1:${proxyPort}/v1/messages`, {
     method: "POST",

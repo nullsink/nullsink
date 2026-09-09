@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import test from "node:test";
 import {
   cssRule,
@@ -43,9 +44,9 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(html, /Before you fund/);
   assert.match(html, /<span class="rule-highlight">Crypto payments are final<\/span> and generally non-refundable\./);
   assert.match(html, /<span class="rule-emphasis">Credit is for API use only<\/span>; it cannot be cashed out or moved to another key\./);
-  assert.match(html, /Each address is single-use; <span class="rule-emphasis">pay the full quoted amount in one transaction<\/span>\./);
+  assert.match(html, /Each address or invoice is single-use; <span class="rule-emphasis">pay the full quoted amount once<\/span>\./);
   assert.match(html, /<span class="rule-highlight">Lose your key and you lose access to the credit<\/span>\./);
-  assert.match(html, /Confirmation time varies by coin and network conditions\./);
+  assert.match(html, /Payment time varies by method and network conditions\./);
   assert.equal(html.match(/class="rule-highlight"/g)?.length, 2, "only the two irreversible funding terms should use the cobalt highlight");
   assert.doesNotMatch(html, /Arrow keys switch|terminal-rail-instructions/);
   assert.match(html, /data-rail-field aria-describedby="terminal-rail-hint"/);
@@ -121,7 +122,9 @@ test("the funding route preserves the money-safe controller contract", async () 
   const bundleUrl = new URL(`../dist${source}`, import.meta.url);
   const bundle = await readFile(bundleUrl, "utf8");
   const file = await stat(bundleUrl);
-  assert.ok(file.size <= 32 * 1024, `funding JavaScript is ${file.size} bytes; budget is 32 KiB`);
+  // Invoice validation/progress shares this page-scoped bundle; keep both raw and transfer sizes bounded.
+  assert.ok(file.size <= 40 * 1024, `funding JavaScript is ${file.size} bytes; budget is 40 KiB`);
+  assert.ok(gzipSync(bundle).length <= 12 * 1024, "funding JavaScript exceeds its 12 KiB gzip budget");
   assert.doesNotMatch(bundle, /https?:\/\//i);
   assert.doesNotMatch(bundle, /localStorage|sessionStorage|indexedDB|document\.cookie|sendBeacon|serviceWorker|Math\.random/);
 
@@ -177,7 +180,7 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundSource, /existingKeyToggle\.disabled = empty/);
   assert.match(fundSource, /syncAmountPresetSelection\(amount\)/);
   assert.match(fundSource, /keyInput\.focus\(\{ preventScroll: true \}\)/);
-  assert.match(fundSource, /This order was recorded before its payment address was shown/);
+  assert.match(fundSource, /This order was recorded before its payment instructions were shown/);
   assert.match(fundSource, /A failed balance check does not remove credit/);
   assert.match(fundSource, /cannot verify this top-up while the key is in use/);
   assert.match(fundSource, /Quote expired; no payment is currently detected/);

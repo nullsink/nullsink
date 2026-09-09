@@ -17,6 +17,13 @@ export type ProxyEndpointDeps = {
   readRateLimit?: TokenBucket; // global read throttle for /balance; omitted = no limit (tests). One bucket per trust domain.
 };
 
+// Synchronous admission shares the worker's freshness/capacity decision. A reservation lives until
+// the order commits or creation fails, including across receiver I/O.
+export type LightningAdmission = {
+  available(): boolean;
+  reserve(expectedMsat: number): (() => void) | undefined;
+};
+
 // Deps for the PAYMENTS TRUST DOMAIN endpoints (POST /buy, POST /order-status, GET /rails) — built by the payments
 // composition root. Reads only the rail registry + the order store; never the balance store.
 export type PaymentsEndpointDeps = {
@@ -26,11 +33,13 @@ export type PaymentsEndpointDeps = {
   buyMinUsd: number;
   buyMaxUsd: number;
   orderTtlMs: number; // quoted expires_at window
-  maxOpenOrders: number; // global in-flight order ceiling (the only order cap)
+  maxOpenOrders: number; // global in-flight ceiling; Lightning also has a smaller admission cap
   maxBuyBodyBytes: number; // body-size guard for /buy + /order-status
   tryAddOrder: OrdersStore["tryAddOrder"]; // /buy: atomic slot-claiming insert
   openCount: OrdersStore["openCount"]; // /buy: in-flight ceiling pre-check
   latestOpenOrderByHash: OrdersStore["latestOpenOrderByHash"]; // /order-status unscoped fallback (no address)
+  openOrderByHashPaymentRef: OrdersStore["openOrderByHashPaymentRef"]; // /order-status scoped to an invoice
+  lightningAdmission?: LightningAdmission;
   openOrderByHashAddress: OrdersStore["openOrderByHashAddress"]; // /order-status scoped to the client's tracked order
   buyRateLimit?: TokenBucket; // global /buy burst guard; omitted = no limit (tests)
   readRateLimit?: TokenBucket; // global read throttle for /order-status + /rails; omitted = no limit. One bucket per trust domain.

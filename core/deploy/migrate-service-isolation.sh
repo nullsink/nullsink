@@ -94,6 +94,8 @@ route_legacy_assignment() { # $1=key $2=raw assignment
       append_env "$tmp_payments" "$line" ;;
     PAY_RAILS|PAY_RAIL|MONERO_WALLET_RPC_URL|MONERO_ACCOUNT_INDEX|MONERO_TIMEOUT_MS|MONERO_CONFIRMATIONS|BITCOIN_RPC_URL|BITCOIN_RPC_USER|BITCOIN_RPC_PASSWORD|BITCOIN_TIMEOUT_MS|BITCOIN_CONFIRMATIONS)
       append_env "$tmp_payments" "$line" ;;
+    LIGHTNING_ADMISSION_ENABLED|LND_REST_URL|LND_IDENTITY_PUBKEY|LND_NETWORK|LND_TLS_CERT_PATH|LND_MACAROON_PATH)
+      append_env "$tmp_payments" "$line" ;;
     BACKUP_AGE_RECIPIENT|BACKUP_KEEP|BACKUP_PUSH_CMD|BACKUP_PUSH_ALLOW_PLAINTEXT)
       append_env "$tmp_backup" "$line" ;;
     NULLSINK_DOMAIN|NULLSINK_WEBROOT|TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID|HEARTBEAT_URL|TOR_SOCKS|NODE_ENV_FILE|LAG_BLOCKS|RPC_TIMEOUT|DISK_WARN_PCT|PROXY_HEALTHZ_URL|PAYMENTS_HEALTHZ_URL|LOG_WINDOW|BACKUP_MAX_AGE_H|STAMP|MEM_WARN_PCT|NRESTARTS_WARN)
@@ -122,6 +124,8 @@ MONERO_WALLET_RPC_URL=http://127.0.0.1:18083/json_rpc
 BITCOIN_RPC_URL=http://10.55.0.2:8332/wallet/nullsink
 BITCOIN_RPC_USER=
 BITCOIN_RPC_PASSWORD=
+LIGHTNING_ADMISSION_ENABLED=false
+# Optional LND receiver settings and private file installation: docs/lightning-operations.md.
 EOF
   cat > "$tmp_backup" <<'EOF'
 # nullsink backup trust domain — encryption recipient, retention, and optional ciphertext push only.

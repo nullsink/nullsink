@@ -8,6 +8,7 @@
 import { makePaymentsEndpoints } from "./endpoints/payments";
 import { deny } from "./http";
 import { BUILD_VERSION } from "./version";
+import type { LightningAdmission } from "./endpoints/types";
 import type { RailView } from "./rails/types";
 import type { OrdersStore } from "./ledger/orders";
 import type { OrderProgress } from "./ledger/orderstatus";
@@ -36,15 +37,16 @@ export type PaymentsHandlerDeps = {
   // Fail-safe, no IP/token key (privacy thesis). Omitted = no limit (e.g. tests). Each process gets its OWN
   // bucket, so the two together must be retuned or aggregate read capacity doubles.
   readRateLimit?: TokenBucket;
+  lightningAdmission?: LightningAdmission;
   // Live per-order payment progress for /order-status (the poller's last-seen sighting). Omitted in tests
-  // that don't exercise /order-status; absent → every open order reads as "waiting".
+  // that don't exercise /order-status; durable seen_at still protects detected payments.
   orderStatus?: (orderIndex: number, rail?: string) => OrderProgress | undefined;
 };
 
 // Dispatch only the PAYMENTS TRUST DOMAIN paths. undefined = "not mine" (the combined router already tried the
 // proxy trust domain routes; createPaymentsHandler turns it into the fail-closed 404).
 export function buildPaymentsRoutes(d: PaymentsHandlerDeps): (req: Request, url: URL) => Promise<Response> | undefined {
-  const { tryAddOrder, openCount, latestOpenOrderByHash, openOrderByHashAddress } = d.orders;
+  const { tryAddOrder, openCount, latestOpenOrderByHash, openOrderByHashAddress, openOrderByHashPaymentRef } = d.orders;
   const endpoints = makePaymentsEndpoints({
     rails: d.rails,
     defaultRail: d.defaultRail,
@@ -58,6 +60,8 @@ export function buildPaymentsRoutes(d: PaymentsHandlerDeps): (req: Request, url:
     openCount,
     latestOpenOrderByHash,
     openOrderByHashAddress,
+    openOrderByHashPaymentRef,
+    lightningAdmission: d.lightningAdmission,
     buyRateLimit: d.buyRateLimit,
     readRateLimit: d.readRateLimit,
     orderStatus: d.orderStatus,

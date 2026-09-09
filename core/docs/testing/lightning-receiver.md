@@ -66,7 +66,7 @@ bun run scripts/test-lightning-receiver.ts
 
 ## What the gate proves
 
-On 2026-09-08, all seven checks passed with the verified Apple Silicon archives
+On 2026-09-08, all nine checks passed with the verified Apple Silicon archives
 above and Bun 1.4.2. `bun run typecheck` also passed. Each run writes sanitized
 invoice/channel field samples to `observed-fields.json` beside its result.
 
@@ -74,6 +74,17 @@ invoice/channel field samples to `observed-fields.json` beside its result.
   `LookupInvoice`, `GetInfo` and `ListChannels`; attempts to `SendCoins` and
   `StopDaemon` must fail. This pinned LND returns HTTP 500 / gRPC code 2 with
   message `permission denied` for those authorization failures.
+- The production `makeLnd` client uses the same real TLS certificate, restricted
+  macaroon and expected regtest node identity to read readiness/channels, create
+  and pay a whole-sat invoice, and normalize pending, settled, multipart,
+  overpaid, canceled and post-restart observations. Raw REST checks remain as
+  independent evidence beside this client qualification.
+- The application creates and durably stores an invoice through `/buy`, the payer
+  pays it, and the invoice worker saves one credit obligation. The production Unix
+  credit socket applies it. A deliberately lost acknowledgement retains the outbox
+  payload; retry reports `already_applied`, scrubs the association and leaves one
+  sale and exactly the quoted credit. This uses isolated SQLite files and a fixed
+  quote rate, without a public price request.
 - Active private-channel inbound balance, normal BOLT11 with `private=true`,
   immediate invoice/hash/index/amount/expiry binding, real payment and receiver
   `SETTLED` with exact `amt_paid_msat` and settled HTLCs.
@@ -92,5 +103,5 @@ eligible; `private=true` alone does not guarantee usable hints. See the
 The harness prints unproven cases explicitly and fails nonzero on any attempted
 gate failure. It does **not** establish partial MPP / `ACCEPTED` past expiry,
 unclean crash or channel-backup recovery, node replacement, or mainnet
-routing/capacity. Product credit/outbox/reaper tests remain separate from this
-receiver contract.
+routing/capacity. Synthetic product tests separately cover malformed observations,
+capacity races, creation failures and expiry beyond every local deadline.

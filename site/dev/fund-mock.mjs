@@ -22,6 +22,10 @@ const SCENARIOS = [
   { id: "credited", label: "Credited", detail: "Status is finalizing and the authoritative balance has increased." },
   { id: "closed", label: "Closed + credited", detail: "The order is closed and its increased balance is available." },
   { id: "expired", label: "Expired quote", detail: "New quotes are returned already expired; no payment should be sent." },
+  { id: "lightning_unavailable", label: "Lightning unavailable", detail: "Lightning is visible but disabled; invoice creation returns rail_unavailable." },
+  { id: "lightning_accepted", label: "Lightning accepted", detail: "The receiver has detected an accepted payment, but settlement and credit are not complete." },
+  { id: "lightning_settled", label: "Lightning settled", detail: "The invoice is settled; authoritative balance delivery is still pending." },
+  { id: "lightning_long_invoice", label: "Long Lightning invoice", detail: "A long, deliberately non-payable BOLT11-shaped fixture exercises QR and mobile layout." },
   { id: "rails_unavailable", label: "Rails unavailable", detail: "GET /rails fails closed with a service error." },
   { id: "quote_rate_limited", label: "Quote rate limited", detail: "POST /buy returns 429 with Retry-After." },
   { id: "status_unavailable", label: "Status unavailable", detail: "POST /order-status fails without implying that a resend is safe." },
@@ -34,14 +38,16 @@ const RAILS = {
   default: "monero",
   purchase: { min_usd: 5, max_usd: 2_000, markup_multiplier: 1.1 },
   rails: [
-    { name: "monero", unit: "XMR", confirmations: 10 },
-    { name: "bitcoin", unit: "BTC", confirmations: 3 },
+    { name: "monero", unit: "XMR", confirmations: 10, payment_kind: "address", available: true },
+    { name: "bitcoin", unit: "BTC", confirmations: 3, payment_kind: "address", available: true },
+    { name: "lightning", unit: "BTC", confirmations: 0, payment_kind: "lightning_invoice", available: true },
   ],
 };
 
 const RAIL_CONFIG = {
   monero: { unit: "XMR", confirmations: 10, rateUsd: 160, scale: 1_000_000_000_000n, decimals: 12 },
   bitcoin: { unit: "BTC", confirmations: 3, rateUsd: 68_000, scale: 100_000_000n, decimals: 8 },
+  lightning: { unit: "BTC", confirmations: 0, rateUsd: 68_000, scale: 100_000_000_000n, decimals: 11 },
 };
 
 function sha256(value) {
@@ -54,7 +60,15 @@ function ceilDiv(numerator, denominator) {
 
 function expectedAtomic(creditUsd, rail) {
   const cents = BigInt(Math.round(creditUsd * 100));
-  return ceilDiv(cents * 11n * rail.scale, BigInt(rail.rateUsd) * 1_000n);
+  const quantum = rail === RAIL_CONFIG.lightning ? 1_000n : 1n;
+  return ceilDiv(cents * 11n * rail.scale, BigInt(rail.rateUsd) * 1_000n * quantum) * quantum;
+}
+
+function mockInvoice(atomic, long = false) {
+  // Test-network, amount-bound BOLT11 shape only: intentionally no valid signature or checksum.
+  // The payload is independent of the bearer key, its hash, and the mock order identifier.
+  const payload = "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(long ? 60 : 12);
+  return `lnbcrt${atomic / 100n}n1${payload}`;
 }
 
 function formatAtomic(value, rail) {
@@ -157,7 +171,21 @@ export function createFundMockEngine({ now = Date.now, latencyMs = 0 } = {}) {
   function statusFor(order) {
     const rail = RAIL_CONFIG[order.rail];
     const expected = formatAtomic(order.expectedAtomic, rail);
-    const exact = { confirmations: rail.confirmations, required: rail.confirmations, received: expected, expected, unit: rail.unit, expires_at: order.expiresAt };
+    const identity = { rail: order.rail, payment_kind: order.rail === "lightning" ? "lightning_invoice" : "address" };
+    const exact = { ...identity, confirmations: rail.confirmations, required: rail.confirmations, received: expected, expected, unit: rail.unit, expires_at: order.expiresAt };
+
+    if (order.rail === "lightning") {
+      const invoice = { ...exact, payment_ref: order.paymentRef };
+      const waiting = { state: "waiting", ...invoice, received: formatAtomic(0n, rail) };
+      const accepted = { ...waiting, state: "detected" };
+      if (["closed", "closed_pending", "lightning_settled", "finalizing", "credited", "balance_unavailable"].includes(mode)) return { state: "closed" };
+      if (["lightning_accepted", "detected", "confirming", "partial", "overpaid"].includes(mode)) return accepted;
+      if (mode !== "auto") return waiting;
+      const elapsed = now() - order.createdAt;
+      if (elapsed < AUTO_TIMELINE_MS.detected) return waiting;
+      if (elapsed < AUTO_TIMELINE_MS.finalizing) return accepted;
+      return { state: "closed" };
+    }
 
     if (mode === "partial") {
       return { state: "confirming", ...exact, confirmations: 0, received: formatAtomic(order.expectedAtomic / 2n, rail) };
@@ -211,7 +239,10 @@ export function createFundMockEngine({ now = Date.now, latencyMs = 0 } = {}) {
 
     if (request.method === "GET" && path === "/rails") {
       if (mode === "rails_unavailable") return delayed(json({ error: "service_unavailable" }, 503), latencyMs);
-      return delayed(json(RAILS), latencyMs);
+      return delayed(json({
+        ...RAILS,
+        rails: RAILS.rails.map((rail) => ({ ...rail, available: rail.name !== "lightning" || mode !== "lightning_unavailable" })),
+      }), latencyMs);
     }
 
     if (request.method === "POST" && path === "/buy") {
@@ -230,9 +261,10 @@ export function createFundMockEngine({ now = Date.now, latencyMs = 0 } = {}) {
       const railName = typeof body.rail === "string" ? body.rail : RAILS.default;
       const rail = RAIL_CONFIG[railName];
       if (!rail) return delayed(json({ error: "unknown_rail" }, 400), latencyMs);
+      if (railName === "lightning" && mode === "lightning_unavailable") return delayed(json({ error: "rail_unavailable" }, 503), latencyMs);
 
       const createdAt = now();
-      const expiresAt = mode === "expired" ? createdAt - 1_000 : createdAt + 4 * 60 * 60 * 1_000;
+      const expiresAt = mode === "expired" ? createdAt - 1_000 : createdAt + (railName === "lightning" ? 15 * 60 * 1_000 : 4 * 60 * 60 * 1_000);
       const id = `mock-${String(++sequence).padStart(4, "0")}`;
       const atomic = expectedAtomic(creditUsd, rail);
       const order = {
@@ -244,13 +276,17 @@ export function createFundMockEngine({ now = Date.now, latencyMs = 0 } = {}) {
         createdAt,
         expiresAt,
         baselineUsd: balanceFor(body.hash) ?? 0,
-        address: `MOCK_ONLY_DO_NOT_PAY_${railName}_${id}`,
+        address: railName === "lightning" ? mockInvoice(atomic, mode === "lightning_long_invoice") : `MOCK_ONLY_DO_NOT_PAY_${railName}_${id}`,
+        paymentRef: railName === "lightning" ? sha256(`mock-lightning:${id}`) : undefined,
       };
       orders.set(body.hash, order);
       const amount = formatAtomic(atomic, rail);
       return delayed(json({
+        rail: railName,
+        payment_kind: railName === "lightning" ? "lightning_invoice" : "address",
+        ...(order.paymentRef ? { payment_ref: order.paymentRef } : {}),
         pay_to: order.address,
-        pay_uri: railName === "bitcoin"
+        pay_uri: railName === "lightning" ? `lightning:${order.address}` : railName === "bitcoin"
           ? `bitcoin:${order.address}?amount=${amount}`
           : `monero:${order.address}?tx_amount=${amount}`,
         amount,
@@ -267,8 +303,12 @@ export function createFundMockEngine({ now = Date.now, latencyMs = 0 } = {}) {
       const body = await request.json().catch(() => null);
       if (!body) return delayed(json({ error: "invalid_json" }, 400), latencyMs);
       if (typeof body.hash !== "string" || !HASH_PATTERN.test(body.hash)) return delayed(json({ error: "invalid_hash" }, 400), latencyMs);
+      if (body.address !== undefined && (typeof body.address !== "string" || body.address.length > 128)) return delayed(json({ error: "invalid_address" }, 400), latencyMs);
+      if (body.payment_ref !== undefined && (typeof body.payment_ref !== "string" || !HASH_PATTERN.test(body.payment_ref))) return delayed(json({ error: "invalid_payment_ref" }, 400), latencyMs);
+      if (body.address !== undefined && body.payment_ref !== undefined) return delayed(json({ error: "conflicting_selectors" }, 400), latencyMs);
       const order = orders.get(body.hash);
-      if (!order || (typeof body.address === "string" && body.address !== order.address)) return delayed(json({ state: "closed" }), latencyMs);
+      if (!order || (typeof body.address === "string" && body.address !== order.address) ||
+        (typeof body.payment_ref === "string" && body.payment_ref !== order.paymentRef)) return delayed(json({ state: "closed" }), latencyMs);
       return delayed(json(statusFor(order)), latencyMs);
     }
 

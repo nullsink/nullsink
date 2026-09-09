@@ -41,8 +41,7 @@ export function makeSocketSender(sockPath: string, timeoutMs = 5_000): CreditSen
 // down socket once per row. Consequence, deliberate: a persistently-failing head row (poison payload, wire skew)
 // BLOCKS the queue. That is fail-closed — no credit is lost, and the oldest-unacked-age alert is what surfaces it.
 //
-// MUST NOT run concurrently with itself: the caller invokes it at the tail of the poll tick, under the poller's
-// existing single-flight guard. (A standalone interval would need its own re-entrancy guard.)
+// MUST NOT run concurrently with itself: makeCreditDrain supplies the shared guard independently of node polls.
 export async function drainCreditOutboxOverSocket(
   orders: OrdersStore,
   send: CreditSender,
@@ -66,4 +65,27 @@ export async function drainCreditOutboxOverSocket(
 export function oldestUnackedAgeMs(orders: OrdersStore, now: number): number {
   const at = orders.oldestUnackedCreditAt();
   return at === null ? 0 : Math.max(0, now - at);
+}
+
+// One sender, independent of node polling. Wakeups during delivery coalesce into another pass so a newly
+// enqueued row is picked up promptly. An ambiguous delivery waits for the next scheduled wakeup rather
+// than spinning on an unreachable ledger. Errors propagate to the composition root; the guard is released.
+export function makeCreditDrain(drain: () => Promise<{ blocked?: string }>): () => Promise<void> {
+  let active: Promise<void> | undefined;
+  let again = false;
+  return function wake(): Promise<void> {
+    again = true;
+    if (active) return active;
+    active = Promise.resolve().then(async () => {
+      try {
+        do {
+          again = false;
+          if ((await drain()).blocked) break;
+        } while (again);
+      } finally {
+        active = undefined;
+      }
+    });
+    return active;
+  };
 }

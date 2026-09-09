@@ -7,6 +7,7 @@ const DEFINITIVE_QUOTE_FAILURES = new Set([
   "wallet_unavailable",
   "unknown_rail",
   "invalid_amount",
+  "rail_unavailable",
 ]);
 
 export function asFailure(error: unknown): ApiFailure {
@@ -18,7 +19,7 @@ export function serviceFailureMessage(error: ApiFailure): string {
   if (error.code === "timeout") return "nullsink did not respond in time. Nothing was automatically retried.";
   if (error.kind === "network") return "Couldn’t reach nullsink. Check your connection and try again.";
   if (error.kind === "rate_limited") return "The service is busy. Wait a moment and try again.";
-  if (error.kind === "invalid_response") return "The service returned an invalid response. Nothing was submitted again.";
+  if (error.kind === "invalid_response") return "The service returned an invalid response. Reload this page before trying again. Nothing was submitted again.";
   return "The service is temporarily unavailable. Try again shortly.";
 }
 
@@ -28,7 +29,7 @@ export function ambiguousQuoteMessage(error: ApiFailure): string {
     : error.kind === "invalid_response"
       ? "The quote response could not be verified."
       : "The connection ended before the quote response arrived.";
-  return `${lead} The service may have created an order, but this tab did not receive its payment address. Nothing was automatically retried. Keep this key and check the recovered status before deciding what to do.`;
+  return `${lead} The service may have created an order, but this tab did not receive its payment instructions. Nothing was automatically retried. Keep this key and check the recovered status before deciding what to do.`;
 }
 
 export function quoteOutcomeIsAmbiguous(error: ApiFailure): boolean {
@@ -39,9 +40,10 @@ export function quoteOutcomeIsAmbiguous(error: ApiFailure): boolean {
 
 export function quoteFailureMessage(error: ApiFailure): string {
   switch (error.code) {
-    case "rate_unavailable": return "A live price is unavailable. No payment address was created; try again shortly.";
-    case "busy_try_later": return "The payment service is busy. No payment address was created; try again shortly.";
-    case "wallet_unavailable": return "The payment wallet is unavailable. No payment address was created; try again shortly.";
+    case "rate_unavailable": return "A live price is unavailable. No payment instructions were created; try again shortly.";
+    case "busy_try_later": return "The payment service is busy. No payment instructions were created; try again shortly.";
+    case "wallet_unavailable": return "The payment wallet is unavailable. No payment instructions were created; try again shortly.";
+    case "rail_unavailable": return "That payment rail is temporarily unavailable. No payment instructions were created. Choose another available rail or try again later.";
     case "unknown_rail": return "That payment rail is no longer active. Reload the live rails before trying again.";
     case "invalid_amount": return "That amount is outside the payment service’s current limits.";
     default: return serviceFailureMessage(error);
@@ -59,7 +61,7 @@ export function statusFailureMessage(error: ApiFailure): string {
           ? "Payment status returned an invalid response."
           : "Payment status is temporarily unavailable.";
   const wait = error.retryAfterSec ? ` Wait at least ${error.retryAfterSec} seconds.` : "";
-  return `${lead} This order was recorded before its payment address was shown; the outage does not cancel it. If you already paid, keep this key and check again after service recovery. Do not send another payment.${wait}`;
+  return `${lead} This order was recorded before its payment instructions were shown; the outage does not cancel it. If you already paid, keep this key and check again after service recovery. Do not send another payment.${wait}`;
 }
 
 export function recoveryStatusFailureMessage(error: ApiFailure): string {
@@ -89,17 +91,31 @@ export function formatTimeLeft(milliseconds: number): string {
 }
 
 export function recoveryStatusDetail(status: OrderStatus, expired: boolean | null): string {
-  if (status.state === "waiting") {
-    if (expired) return "No payment is detected. The previous payment instructions cannot be restored. If you did not pay, use the explicit action below to return.";
-    return "No payment is detected. The previous address and amount cannot be restored here. If you paid, do not request another quote.";
-  }
   if (status.state === "closed") {
     return "No open payment details remain. The balance above is current, but it is not a receipt for a specific top-up.";
   }
-  return "The original payment address and amount cannot be restored here. Payment was detected; do not resend.";
+  if (status.payment_kind === "lightning_invoice") {
+    if (status.state === "waiting") {
+      return expired
+        ? "The previous Lightning invoice has expired and cannot be restored here. Its final status is still being checked. Keep this key and do not send another payment."
+        : "The previous Lightning invoice cannot be restored here. No payment is detected yet. Keep this key and check again; do not request another invoice.";
+    }
+    return "A Lightning payment is in progress. The original invoice cannot be restored here. Keep this key and wait for the available balance; do not resend.";
+  }
+  if (status.state === "waiting") {
+    if (expired && status.payment_kind === "address") return "No payment is detected. The previous payment instructions cannot be restored. If you did not pay, use the explicit action below to return.";
+    return "No payment is detected. The previous payment instructions cannot be restored here. Keep this key and check again; do not request another quote based on this status.";
+  }
+  return "The original payment instructions cannot be restored here. Payment was detected; do not resend.";
 }
 
 export function statusDetail(status: OrderStatus): string {
+  if (status.state === "closed") return "The order is no longer open and status no longer exposes payment details. Do not resend.";
+  if (status.payment_kind === "lightning_invoice") {
+    return status.state === "detected"
+      ? "A Lightning payment is in progress. Keep this key while payment and available credit are checked. Do not resend."
+      : "Keep this key while payment status and available credit are checked. If you already started paying, do not resend.";
+  }
   if (status.received && status.expected && status.unit) {
     const amountState = paymentAmountRelation(status.received, status.expected);
     if (amountState && amountState !== "none") {
@@ -111,6 +127,5 @@ export function statusDetail(status: OrderStatus): string {
       return `${status.received} ${status.unit} detected (${relation}; expected ${status.expected} ${status.unit}). Credit is determined by the service. Do not resend.`;
     }
   }
-  if (status.state === "closed") return "The order is no longer open and status no longer exposes payment details. Do not resend.";
   return "Status uses the key hash; only the balance read receives the raw key.";
 }

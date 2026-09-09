@@ -248,6 +248,14 @@ if systemctl is-active --quiet "$PAYMENTS_UNIT" 2>/dev/null; then
   if grep -qiE 'POLL BLIND' <<<"$jlog"; then
     warn "POLL BLIND in the last ${LOG_WINDOW% ago} — a rail's deposit detection is DOWN (the APP can't reach its node/wallet); a confirmed deposit will NOT credit until it recovers. See the 'POLL BLIND' journal lines."
   else ok "poller healthy (no POLL BLIND, ${LOG_WINDOW% ago})"; fi
+  # The invoice worker repeats actionable markers once a minute. Transition-only messages would fall out
+  # of this lookback during a persistent fault. Print fixed flags, never invoices, hashes or node balances.
+  if grep -q 'LIGHTNING UNAVAILABLE:' <<<"$jlog"; then
+    warn "LIGHTNING UNAVAILABLE in the last ${LOG_WINDOW% ago} — inspect the payments journal for receiver/capacity trouble; retain issued invoices"
+  else ok "no Lightning receiver/capacity alert (${LOG_WINDOW% ago})"; fi
+  if grep -q 'LIGHTNING UNRESOLVED:' <<<"$jlog"; then
+    warn "LIGHTNING UNRESOLVED in the last ${LOG_WINDOW% ago} — an invoice remains unresolved after 30 minutes; investigate, never age-delete"
+  else ok "no overdue Lightning invoice alert (${LOG_WINDOW% ago})"; fi
   # The credit crossing. A confirmed deposit is settled into pending.db's durable outbox and then delivered to
   # the balance ledger over the credit socket. If that socket is wedged (ledger down, stale socket, wire-version
   # skew after a half-applied deploy), the customer has PAID and holds no credit — yet both /healthz probes

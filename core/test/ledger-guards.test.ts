@@ -4,7 +4,7 @@
 // strict reap boundary, and the empty/overflow liability sum).
 import { test, expect } from "bun:test";
 import { openDb } from "../src/ledger/db";
-import { openOrderStore, type PendingOrder } from "../src/ledger/orders";
+import { openOrderStore, type NewPendingOrder } from "../src/ledger/orders";
 import { settle, type SettleConfig } from "../src/ledger/settle";
 import { ATOMIC_PER_XMR } from "../src/rails/units";
 
@@ -12,20 +12,20 @@ const NOW = 1_000_000_000_000;
 const CONF = 10;
 const SEED_MAX = Number.MAX_SAFE_INTEGER;
 const CFG: SettleConfig = { scale: ATOMIC_PER_XMR, asset: "monero", backstopMs: NOW };
-const mk = (o: Partial<PendingOrder>): Omit<PendingOrder, "seen_at"> => ({
+const mk = (o: Partial<NewPendingOrder>): NewPendingOrder => ({
   rail: "monero", order_index: 0, address: "a0", hash: "h1", expected_atomic: 1_000_000,
   credit_micros: 1_000_000, received_atomic: 0, created_at: NOW, rate_usd: 0, ...o,
 });
 
-// settle.ts:68 — `if (!o || o.expected_atomic <= 0) continue;` survived `ConditionalExpression → false`.
-// Drop the guard and a 0-`expected` order divides by zero → Infinity credit → a NON-FINITE balance. This is
-// the only settle path that can write junk money, so pin that the guard skips such an order entirely.
-test("settle SKIPS an order with expected_atomic === 0 (no divide-by-zero, no credit)", () => {
+// A zero expectation must never divide into a credit or fall through to age cleanup.
+test("settle rejects an order with expected_atomic === 0 and retains its mapping", () => {
   const balances = openDb(":memory:");
   const store = openOrderStore(":memory:");
   store.tryAddOrder(mk({ order_index: 0, hash: "h1", expected_atomic: 0, credit_micros: 5_000_000 }), SEED_MAX);
-  settle([{ orderIndex: 0, idempotencyKey: "tx:0", amount: 1_000_000, confirmations: CONF, final: true }], store, NOW, CFG);
-  expect(balances.getBalance("h1")).toBeNull(); // not credited (mutant would write Infinity; the 0-expected order is skipped → nothing even enqueued)
+  expect(() => settle([{ orderIndex: 0, idempotencyKey: "tx:0", amount: 1_000_000, confirmations: CONF, final: true }], store, NOW, CFG))
+    .toThrow("invalid settlement amount");
+  expect(balances.getBalance("h1")).toBeNull();
+  expect(store.listUnackedCredits()).toEqual([]);
   expect(store.openOrders().length).toBe(1); // untouched (mutant would credit + close it)
   store.db.close();
   balances.db.close();
