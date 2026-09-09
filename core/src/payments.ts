@@ -1,20 +1,24 @@
 // Composition root for the PAYMENTS service (payments trust domain). All side effects live here — env validation, the
-// order store, the HTTP port, the settlement poller, the credit sender, signal handlers.
+// order store, the HTTP port, settlement pollers, the credit sender, signal handlers.
 //
-// Owns pending.db (in-flight orders, the sales book, the credit outbox), the pay rails and their watch-only
-// wallets. Serves /buy, /order-status, /rails on a loopback port behind Caddy. Credits reach the balance ledger
+// Owns pending.db (in-flight orders, the sales book, the credit outbox), the pay rails and their receive-only APIs. On-chain wallets are watch-only; LND holds online
+// channel keys in its separate node process. Serves /buy, /order-status, /rails on a loopback port behind Caddy. Credits reach the balance ledger
 // only through the credit socket — the single, one-directional crossing (payments → ledger).
 //
 // It must never import proxy trust domain code (no balance store, no providers, no metered path). Enforced by
 // test/trust-domain-isolation.test.ts in the source graph and by scripts/assert-trust-domains.ts in Bun metadata + binary.
+import { readFileSync } from "node:fs";
 import { openOrderStore, PENDING_DB_PATH } from "./ledger/orders";
 import { createPaymentsHandler, type RailView } from "./payments-handler";
 import { deny } from "./http";
 import { makeOrderStatus } from "./ledger/orderstatus";
 import { settle } from "./ledger/settle";
-import { makeSocketSender, drainCreditOutboxOverSocket, oldestUnackedAgeMs } from "./credit-sender";
+import { makeSocketSender, drainCreditOutboxOverSocket, oldestUnackedAgeMs, makeCreditDrain } from "./credit-sender";
 import { selectRails, type PayRail } from "./rails";
-import type { Incoming } from "./rails/types";
+import type { Incoming, AddressPayRail } from "./rails/types";
+import { makeLnd, type LndOptions } from "./rails/lnd";
+import { makeLightningRail } from "./rails/lightning";
+import { makeLightningPayments } from "./lightning-payments";
 import { makeTokenBucket } from "./ratelimit";
 import { numEnv } from "./env";
 import { classifyPollOutcome } from "./ledger/poll";
@@ -87,7 +91,25 @@ const orderStatus = makeOrderStatus();
 // a comma list of active rails; the FIRST is the /buy default. Fail fast on an unknown name.
 const rails: Map<string, PayRail> = (() => {
   try {
-    return selectRails(process.env.PAY_RAILS ?? process.env.PAY_RAIL ?? "monero");
+    const names = process.env.PAY_RAILS ?? process.env.PAY_RAIL ?? "monero";
+    const wantsLightning = names.split(",").some((name) => name.trim() === "lightning");
+    if (!wantsLightning && orders.openOrders("lightning").length > 0)
+      throw new Error("pending Lightning invoices require PAY_RAILS=lightning; pause admission instead of removing the rail");
+    if (!wantsLightning) return selectRails(names);
+    const required = (name: string): string => {
+      const value = process.env[name];
+      if (!value) throw new Error(`missing ${name}`);
+      return value;
+    };
+    const network = required("LND_NETWORK");
+    if (!["mainnet", "testnet", "signet", "regtest"].includes(network)) throw new Error("invalid LND_NETWORK");
+    const receiver = makeLnd({
+      url: required("LND_REST_URL"), identityPubkey: required("LND_IDENTITY_PUBKEY"),
+      network: network as LndOptions["network"],
+      tlsCertificate: readFileSync(required("LND_TLS_CERT_PATH"), "utf8"),
+      macaroonHex: readFileSync(required("LND_MACAROON_PATH")).toString("hex"),
+    });
+    return selectRails(names, makeLightningRail(receiver));
   } catch (e) {
     log.error("boot", log.errMsg(e));
     process.exit(1);
@@ -95,6 +117,19 @@ const rails: Map<string, PayRail> = (() => {
 })();
 const DEFAULT_RAIL = [...rails.keys()][0]!; // first listed = the rail /buy quotes when a request omits one
 log.info("boot", `pay rails: ${[...rails.keys()].join(", ")} (default ${DEFAULT_RAIL})`);
+
+// Registering the receiver keeps outstanding invoices reconciling even while new purchases are paused.
+// Admission defaults off. Operator restart after repairing a missing-history/identity incident acknowledges
+// the worker's latched incident; a complete fresh pass is still required before purchases can resume.
+const admissionEnv = process.env.LIGHTNING_ADMISSION_ENABLED ?? "false";
+if (admissionEnv !== "true" && admissionEnv !== "false") throw new Error("invalid LIGHTNING_ADMISSION_ENABLED");
+const lightningRail = rails.get("lightning");
+const lightning = lightningRail?.paymentKind === "lightning_invoice" ? makeLightningPayments({
+  receiver: lightningRail.receiver, orders, maxOpenOrders: MAX_OPEN_ORDERS,
+  enabled: admissionEnv === "true",
+  onEnqueued(count) { metrics.recordCredit("enqueued", count); wakeCredit(); },
+  onAlert(message) { log.error("poll", message); },
+}) : undefined;
 
 const handler = createPaymentsHandler({
   orders,
@@ -109,6 +144,7 @@ const handler = createPaymentsHandler({
   buyRateLimit,
   readRateLimit,
   orderStatus: orderStatus.get,
+  lightningAdmission: lightning,
 });
 
 const server = Bun.serve({
@@ -127,8 +163,7 @@ const server = Bun.serve({
 });
 log.info("boot", `nullsink-payments ${BUILD_VERSION} listening on ${HOST}:${server.port} (credit socket ${CREDIT_SOCK})`);
 
-// --- Settlement poller. Pure outbound: fetch confirmed deposits via each rail's watch-only wallet, hand them to
-// settle() (which ENQUEUES credits into the durable outbox), then deliver the outbox over the credit socket. ---
+// --- On-chain settlement polling; Lightning and credit delivery have independent guards below. ---
 const sendCredit = makeSocketSender(CREDIT_SOCK, CREDIT_TIMEOUT_MS);
 
 // Per-rail CONSECUTIVE poll-failure streak — the only signal that catches "the app itself can't reach its node".
@@ -137,46 +172,34 @@ const pollFailsByRail = new Map<string, number>();
 
 // Poll ONE rail: scope the wallet query + settle + status to THIS rail's own open orders. Errors are isolated
 // (logged, retried next tick) so one rail's wallet/node outage can't stall the others.
-async function pollRail(rail: PayRail): Promise<void> {
-  const watch = orders.openOrders(rail.name).map((o) => o.order_index);
-  let transfers: Incoming[] = [];
-  if (watch.length > 0) {
-    try {
-      transfers = await rail.incomingTransfers(watch);
-    } catch (err) {
-      const o = classifyPollOutcome(pollFailsByRail.get(rail.name) ?? 0, false, POLL_FAIL_ALERT);
-      pollFailsByRail.set(rail.name, o.fails);
-      if (o.event === "blind")
-        log.error("poll", `[${rail.name}] POLL BLIND: ${o.fails} consecutive incomingTransfers failures — deposit detection is DOWN: ${log.errMsg(err)}`);
-      else log.warn("poll", `[${rail.name}] incomingTransfers failed: ${log.errMsg(err)}`);
-      return;
-    }
+async function pollRail(rail: AddressPayRail): Promise<void> {
+  try {
+    const watch = orders.openOrders(rail.name).map((o) => o.order_index);
+    const transfers: Incoming[] = watch.length > 0 ? await rail.incomingTransfers(watch) : [];
+    const enqueued = settle(transfers, orders, Date.now(), {
+      scale: rail.scale, asset: rail.name, rail: rail.name,
+      backstopMs: ORDER_BACKSTOP_MS, unfundedReapMs: ORDER_TTL_MS + REAP_GRACE_MS,
+    });
+    if (enqueued > 0) { metrics.recordCredit("enqueued", enqueued); wakeCredit(); }
+    orderStatus.update(transfers, orders.openOrders(rail.name).map((o) => o.order_index), rail.name);
+    // A node read alone is not a successful tick: settlement/storage failures must keep the alert streak.
+    const prevFails = pollFailsByRail.get(rail.name) ?? 0;
+    const recovered = classifyPollOutcome(prevFails, true, POLL_FAIL_ALERT);
+    if (recovered.event === "recovered")
+      log.info("poll", `[${rail.name}] poll recovered after ${prevFails} consecutive failures`);
+    pollFailsByRail.set(rail.name, recovered.fails);
+  } catch (error) {
+    const outcome = classifyPollOutcome(pollFailsByRail.get(rail.name) ?? 0, false, POLL_FAIL_ALERT);
+    pollFailsByRail.set(rail.name, outcome.fails);
+    if (outcome.event === "blind")
+      log.error("poll", `[${rail.name}] POLL BLIND: ${outcome.fails} consecutive payment poll failures: ${log.errMsg(error)}`);
+    else log.warn("poll", `[${rail.name}] payment poll failed: ${log.errMsg(error)}`);
   }
-  const prevFails = pollFailsByRail.get(rail.name) ?? 0;
-  const recovered = classifyPollOutcome(prevFails, true, POLL_FAIL_ALERT);
-  if (recovered.event === "recovered")
-    log.info("poll", `[${rail.name}] poll recovered after ${prevFails} consecutive failures — deposit detection restored`);
-  pollFailsByRail.set(rail.name, recovered.fails);
-  const enqueued = settle(transfers, orders, Date.now(), {
-    scale: rail.scale,
-    asset: rail.name,
-    rail: rail.name, // scope settle's pending_orders reads/reaps to THIS rail
-    backstopMs: ORDER_BACKSTOP_MS,
-    unfundedReapMs: ORDER_TTL_MS + REAP_GRACE_MS,
-  });
-  if (enqueued > 0) metrics.recordCredit("enqueued", enqueued);
-  // Refresh the live /order-status view AFTER settle has removed credited/reaped orders, so closed ones drop out.
-  // Unlike settle's reap guard (durable pending_orders.seen_at), this map is process-local and empty after a
-  // restart — /order-status reports `detected` from seen_at until the wallet repopulates it.
-  orderStatus.update(transfers, orders.openOrders(rail.name).map((o) => o.order_index), rail.name);
 }
 
-// Each tick polls every active rail independently — allSettled so one rail's failure can't block another — then
-// delivers whatever settle() enqueued. The drain runs at the TAIL of the tick, INSIDE the `polling` single-flight
-// guard below: delivery is async now (a socket round-trip per row), so a standalone interval could overlap itself
-// and re-send unacked rows. Keeping it here means it can never run concurrently with itself.
-async function pollOnce(): Promise<void> {
-  await Promise.allSettled([...rails.values()].map((r) => pollRail(r)));
+// Delivery does not await either node poll. The same guarded sender handles startup, timers and newly
+// enqueued credits; one slow receiver cannot delay an obligation that is already durable.
+async function drainCreditsOnce() {
   const now = Date.now();
   const unackedCredits = orders.unackedCreditCount();
   const oldestBeforeDrain = oldestUnackedAgeMs(orders, now);
@@ -194,21 +217,46 @@ async function pollOnce(): Promise<void> {
   const age = oldestUnackedAgeMs(orders, now);
   if (age > OUTBOX_AGE_ALERT_MS)
     log.error("credit", `CREDIT OUTBOX STALLED: oldest undelivered credit is ${Math.round(age / 1000)}s old (> ${Math.round(OUTBOX_AGE_ALERT_MS / 1000)}s) — credits are not reaching the ledger`);
+  return { blocked };
+}
+
+const drainCredits = makeCreditDrain(drainCreditsOnce);
+function wakeCredit(): void {
+  void drainCredits().catch(() => log.error("credit", "outbox drain failed; durable credits will retry"));
 }
 
 let polling = false;
 function tick(): void {
-  if (polling) return; // don't let a slow tick overlap the next — this is also the sender's re-entrancy guard
+  if (polling || shuttingDown) return;
   polling = true;
-  pollOnce()
+  Promise.allSettled([...rails.values()].filter((r): r is AddressPayRail => r.paymentKind === "address").map(pollRail))
     .catch((e) => log.error("poll", `tick error: ${log.errMsg(e)}`))
     .finally(() => {
       polling = false;
     });
 }
+let shuttingDown = false;
 const poller = setInterval(tick, POLL_INTERVAL_MS);
-tick(); // immediate poll on startup — recover deposits that landed while we were down, and drain any outbox rows
-// a prior crash left unacked (the proxy may not be up yet; that's ambiguous, not fatal — we retry next tick).
+let lastLightningIssue: string | null | undefined;
+async function tickLightning(): Promise<void> {
+  if (!lightning || shuttingDown) return;
+  try {
+    await lightning.poll();
+    const issue = lightning.status().issue;
+    if (issue !== lastLightningIssue) {
+      if (issue) log.warn("poll", `Lightning admission unavailable: ${issue}`);
+      else log.info("poll", "Lightning receiver reconciled; admission evidence refreshed");
+      lastLightningIssue = issue;
+    }
+  } catch {
+    log.error("poll", "Lightning reconciliation failed; invoices retained for retry");
+  }
+}
+const lightningTimer = lightning ? setInterval(() => { void tickLightning(); }, 5_000) : undefined;
+const creditTimer = setInterval(wakeCredit, 5_000);
+tick();
+void tickLightning();
+wakeCredit();
 
 // --- Metrics flush (aggregate, identity-free). ---
 const METRICS_FLUSH_MS = numEnv("METRICS_FLUSH_MS", 60 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
@@ -223,11 +271,12 @@ const metricsTimer = setInterval(flushMetrics, METRICS_FLUSH_MS);
 // Graceful shutdown (SIGTERM). Stop new polls and stop accepting connections; there are no long-lived streams
 // here. An in-flight tick is safe to abandon: settle's writes are transactional and undelivered credits stay
 // durable in the outbox for the next start.
-let shuttingDown = false;
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(poller);
+  if (lightningTimer) clearInterval(lightningTimer);
+  clearInterval(creditTimer);
   clearInterval(metricsTimer);
   await server.stop();
   flushMetrics();

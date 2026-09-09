@@ -32,9 +32,10 @@ function fixture() {
     scale: SATS_PER_BTC,
     unit: "BTC",
     confirmations: 3,
-    createAddress: async () => {
+    paymentKind: "address",
+    createPayment: async () => {
       const orderIndex = nextIndex++;
-      return { address: `bc1qfundingflow${orderIndex}`, orderIndex };
+      return { paymentKind: "address", address: `bc1qfundingflow${orderIndex}`, orderIndex };
     },
     rateUsd: async () => RATE_USD,
     paymentUri: (address, amount) => `bitcoin:${address}?amount=${amount}`,
@@ -139,7 +140,7 @@ test("real funding endpoints progress from capability to quote to zero-confirmat
   expect(await rails.json()).toEqual({
     default: "bitcoin",
     purchase: { min_usd: 2, max_usd: 2_000, markup_multiplier: MARGIN },
-    rails: [{ name: "bitcoin", unit: "BTC", confirmations: 3 }],
+    rails: [{ name: "bitcoin", unit: "BTC", confirmations: 3, payment_kind: "address", available: true }],
   });
 
   const token = mintToken();

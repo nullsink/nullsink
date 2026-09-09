@@ -37,7 +37,7 @@ function checkTitle(title: string) {
 }
 
 describe("GitLab merge request title gate", () => {
-  test.each(["fix: close the race", "feat(proxy): add a route", "refactor(core)!: change the wire format"])(
+  test.each(["fix: close the race", "feat(proxy): add a route", "refactor(core)!: change the wire format", "Draft: feat(lightning): support invoices"])(
     "accepts Conventional Commit title %s",
     (title) => {
       const result = checkTitle(title);
@@ -45,7 +45,7 @@ describe("GitLab merge request title gate", () => {
     },
   );
 
-  test.each(["", "close the race", "Fix: wrong case", "fix(scope) missing colon"])("rejects invalid title %p", (title) => {
+  test.each(["", "close the race", "Fix: wrong case", "fix(scope) missing colon", "Draft: invalid subject", "Draft: "])("rejects invalid title %p", (title) => {
     const result = checkTitle(title);
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain("invalid merge request title");

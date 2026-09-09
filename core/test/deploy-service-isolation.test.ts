@@ -172,6 +172,12 @@ PAY_RAILS=bitcoin,monero
 BITCOIN_RPC_URL=http://10.0.0.2:8332/wallet/nullsink
 BITCOIN_RPC_USER=rpc-user
 BITCOIN_RPC_PASSWORD=wallet-secret
+LIGHTNING_ADMISSION_ENABLED=false
+LND_REST_URL=https://10.0.0.2:8080
+LND_IDENTITY_PUBKEY=receiver-identity
+LND_NETWORK=signet
+LND_TLS_CERT_PATH=/etc/nullsink-lightning/tls.cert
+LND_MACAROON_PATH=/etc/nullsink-lightning/receiver.macaroon
 BACKUP_AGE_RECIPIENT=age1recipient
 BACKUP_KEEP=84
 NULLSINK_DOMAIN=nullsink.example
@@ -202,6 +208,12 @@ TELEGRAM_BOT_TOKEN=alert-secret
   expect(backupEnv).toContain("BACKUP_AGE_RECIPIENT=age1recipient");
   expect(monitorEnv).toContain("TELEGRAM_BOT_TOKEN=alert-secret");
   expect(monitorEnv).not.toContain("BITCOIN_RPC_");
+  for (const setting of ["LIGHTNING_ADMISSION_ENABLED=false", "LND_REST_URL=https://10.0.0.2:8080",
+    "LND_IDENTITY_PUBKEY=receiver-identity", "LND_NETWORK=signet",
+    "LND_TLS_CERT_PATH=/etc/nullsink-lightning/tls.cert", "LND_MACAROON_PATH=/etc/nullsink-lightning/receiver.macaroon"]) {
+    expect(paymentsEnv).toContain(setting);
+    for (const other of [proxyEnv, backupEnv, monitorEnv]) expect(other).not.toContain(setting);
+  }
   for (const name of [
     "nullsink-proxy.env",
     "nullsink-payments.env",

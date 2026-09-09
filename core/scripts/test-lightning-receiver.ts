@@ -3,6 +3,14 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { makeLnd, type InvoiceWatch } from "../src/rails/lnd";
+import { makeLightningRail } from "../src/rails/lightning";
+import { makeLightningPayments } from "../src/lightning-payments";
+import { createPaymentsHandler } from "../src/payments-handler";
+import { openOrderStore } from "../src/ledger/orders";
+import { openDb } from "../src/ledger/db";
+import { serveCreditSocket } from "../src/credit-server";
+import { drainCreditOutboxOverSocket, makeSocketSender } from "../src/credit-sender";
 
 process.umask(0o077);
 const work = mkdtempSync(join(tmpdir(), "nullsink-lightning-regtest-"));
@@ -133,6 +141,14 @@ async function main() {
     ...["AddInvoice", "LookupInvoice", "GetInfo", "ListChannels"].map((method) => `uri:/lnrpc.Lightning/${method}`));
   const macaroon = readFileSync(macaroonPath).toString("hex");
   const ca = readFileSync(join(receiver.dir, "tls.cert"), "utf8");
+  const client = makeLnd({ url: `https://127.0.0.1:${receiver.rest}`, macaroonHex: macaroon,
+    tlsCertificate: ca, identityPubkey: receiverKey, network: "regtest" });
+  async function clientSettled(watch: InvoiceWatch, actualMsat: number) {
+    const observed = await client.lookupInvoice(watch);
+    check(observed.state === "settled", "client normalizes authoritative settlement");
+    check(observed.incoming.orderIndex === watch.orderIndex && observed.incoming.idempotencyKey === `lightning:${watch.paymentRef}` &&
+      observed.incoming.amount === actualMsat && observed.incoming.final && observed.incoming.confirmations === 0, "client settlement amount/finality/idempotency binding");
+  }
   async function request(path: string, body?: Json): Promise<{ status: number; body: Json }> {
     const result = await fetch(`https://127.0.0.1:${receiver.rest}${path}`, {
       method: body ? "POST" : "GET", headers: { "Grpc-Metadata-macaroon": macaroon, "Content-Type": "application/json" },
@@ -147,6 +163,7 @@ async function main() {
   }
   const info = await api("/v1/getinfo");
   check(info.identity_pubkey === receiverKey && info.chains[0]?.network === "regtest", "receiver identity/network binding");
+  check((await client.getInfo()).ready, "client verifies receiver identity/network/readiness");
   check(Array.isArray((await api("/v1/channels")).channels), "ListChannels schema");
   for (const [path, body] of [
     ["/v1/transactions", { addr: mineAddress, amount: "1" }], ["/v1/stop", {}],
@@ -173,6 +190,22 @@ async function main() {
   const channels = (await api("/v1/channels")).channels;
   check(channels.some((channel: Json) => BigInt(channel.remote_balance) > 0n), "receiver has inbound balance");
   pass("ListChannels exposes active private-channel inbound balance");
+  const clientChannels = await client.listChannels();
+  check(clientChannels.length > 0, "client reads active channels");
+  for (const channel of clientChannels) {
+    const raw = channels.find((entry: Json) => entry.channel_point === channel.channelPoint);
+    check(raw && channel.active && channel.remoteBalanceSat === Number(raw.remote_balance) &&
+      channel.remoteReserveSat === Number(raw.remote_constraints.chan_reserve_sat) &&
+      channel.maxPendingMsat === Number(raw.remote_constraints.max_pending_amt_msat) &&
+      channel.minHtlcMsat === Number(raw.remote_constraints.min_htlc_msat) &&
+      channel.maxAcceptedHtlcs === raw.remote_constraints.max_accepted_htlcs && channel.pendingIncomingSat.length === 0, "client normalizes channel balances/constraints");
+  }
+  const clientInvoice = await client.createInvoice(1000);
+  check(clientInvoice.expectedMsat === 1_000_000 && clientInvoice.invoice.startsWith("lnbcrt") && clientInvoice.expiresAt > Date.now(), "client creates whole-sat invoice with millisecond expiry");
+  const clientPending = await client.lookupInvoice(clientInvoice);
+  check(clientPending.state === "pending" && !clientPending.detected, "client normalizes unpaid OPEN");
+  check((await admin(payer, "payinvoice", "--force", "--json", clientInvoice.invoice)).status === "SUCCEEDED", "client-created invoice is payable");
+  await clientSettled(clientInvoice, 1_000_000);
 
   async function invoice(expiry: number, amountMsat = "1000000") {
     const created = await api("/v1/invoices", { value_msat: amountMsat, expiry: String(expiry), private: true });
@@ -183,7 +216,7 @@ async function main() {
     const initial = await lookup();
     check(initial.state === "OPEN" && initial.add_index === created.add_index && initial.r_hash === created.r_hash && initial.payment_request === created.payment_request && initial.value_msat === amountMsat && initial.expiry === String(expiry), "AddInvoice immediate LookupInvoice binding");
     check(Array.isArray(initial.route_hints) && initial.route_hints.length > 0, "private=true includes private-channel route hints");
-    return { created, hash, lookup, initial };
+    return { created, hash, lookup, initial, watch: { orderIndex: Number(created.add_index), paymentRef: hash, expectedMsat: Number(amountMsat) } };
   }
   const paid = await invoice(120);
   const payment = await admin(payer, "payinvoice", "--force", "--json", paid.created.payment_request);
@@ -197,12 +230,20 @@ async function main() {
   const multipartSettled = await multipart.lookup();
   check(multipartPayment.status === "SUCCEEDED" && multipartSettled.state === "SETTLED" && multipartSettled.amt_paid_msat === "1000000", "MPP settlement amount");
   check(multipartSettled.htlcs.filter((htlc: Json) => htlc.state === "SETTLED").length === 2, "exactly two settled MPP parts");
+  await clientSettled(multipart.watch, 1_000_000);
   pass("two-part ordinary MPP settles once with exact total msat");
+  // Manual overpayment has no invoice-supplied destination features. Wait for the payer's graph to
+  // learn payment-address support; the receiver having a public edge alone is not sufficient.
+  await waitFor("payer knows receiver payment-address support", async () => {
+    const { node } = await admin(payer, "getnodeinfo", `--pub_key=${receiverKey}`);
+    return Boolean(node.features?.["14"] || node.features?.["15"]);
+  });
   const overpaid = await invoice(120);
   const overpayment = await admin(payer, "sendpayment", "--force", "--json", `--dest=${receiverKey}`, "--amt=1100",
     `--payment_hash=${overpaid.hash}`, `--pay_addr=${Buffer.from(overpaid.initial.payment_addr, "base64").toString("hex")}`, `--final_cltv_delta=${overpaid.initial.cltv_expiry}`);
   const overpaidSettled = await overpaid.lookup();
   check(overpayment.status === "SUCCEEDED" && overpaidSettled.state === "SETTLED" && overpaidSettled.value_msat === "1000000" && overpaidSettled.amt_paid_msat === "1100000", "authoritative overpayment retains quote and actual msat separately");
+  await clientSettled(overpaid.watch, 1_100_000);
   pass("overpayment records quoted 1000000 msat separately from actual 1100000 msat");
   writeFileSync(join(work, "observed-fields.json"), JSON.stringify({
     invoice: Object.fromEntries(["state", "value", "value_msat", "amt_paid_sat", "amt_paid_msat", "add_index", "settle_index", "creation_date", "settle_date", "expiry", "cltv_expiry", "private", "is_keysend", "is_amp"].map((key) => [key, settled[key]])),
@@ -210,6 +251,7 @@ async function main() {
   }, null, 2) + "\n");
   const expired = await invoice(2);
   await waitFor("ordinary invoice CANCELED", async () => (await expired.lookup()).state === "CANCELED");
+  check((await client.lookupInvoice(expired.watch)).state === "canceled", "client normalizes authoritative cancellation");
   pass("ordinary unpaid invoice becomes authoritative CANCELED after expiry");
   const acrossRestart = await invoice(5);
   check(receiver.child, "receiver process exists");
@@ -222,6 +264,55 @@ async function main() {
   const restored = await paid.lookup();
   check(restored.state === "SETTLED" && restored.add_index === settled.add_index && restored.amt_paid_msat === settled.amt_paid_msat, "settlement survives restart");
   pass("same-data restart preserves identity, credential, settled evidence and restores unpaid expiry watcher");
+  check((await client.getInfo()).ready, "client verifies restored receiver readiness");
+  await clientSettled(clientInvoice, 1_000_000);
+  check((await client.lookupInvoice(acrossRestart.watch)).state === "canceled", "client normalizes expiry restored after restart");
+  pass("makeLnd real TLS/credential, creation, channel parsing and pending/settled/MPP/overpaid/canceled/restarted observations");
+  // Complete application path with a fixed quote rate, real invoice/payment, separate databases and
+  // the production credit socket. Dropping a successful ACK proves retry cannot double-credit.
+  const orders = openOrderStore(join(work, "pending.db"));
+  const balances = openDb(join(work, "balances.db"));
+  const creditPath = join(work, "credit.sock");
+  const creditServer = serveCreditSocket({ path: creditPath, balances });
+  try {
+    const worker = makeLightningPayments({ receiver: client, orders, maxOpenOrders: 1000, enabled: true });
+    await waitFor("application admission ready", async () => { await worker.poll(); return worker.available(); });
+    const rail = { ...makeLightningRail(client), rateUsd: async () => 100_000 };
+    const handler = createPaymentsHandler({ orders, rails: new Map([["lightning", rail]]), defaultRail: "lightning",
+      margin: 1.15, buyMinUsd: 2, buyMaxUsd: 100, orderTtlMs: 60_000, maxOpenOrders: 1000,
+      maxBuyBodyBytes: 4096, lightningAdmission: worker });
+    const hash = "a".repeat(64); // Disposable fixture key association, never a user key.
+    const quoteResponse = await handler(new Request("http://local/buy", {
+      method: "POST", body: JSON.stringify({ hash, credit_usd: 2, rail: "lightning" }),
+    }));
+    check(quoteResponse.status === 200, "application quote succeeded");
+    const quote = await quoteResponse.json() as Json;
+    const stored = orders.openOrderByHashPaymentRef(hash, quote.payment_ref);
+    check(stored && quote.payment_kind === "lightning_invoice" && stored.address === quote.pay_to &&
+      stored.expires_at === quote.expires_at && stored.expected_atomic === 2_300_000, "quote is bound and durable before exposure");
+    check((await admin(payer, "payinvoice", "--force", "--json", quote.pay_to)).status === "SUCCEEDED", "application invoice paid");
+    await worker.poll();
+    check(orders.openCount() === 0 && orders.unackedCreditCount() === 1 && balances.getBalance(hash) === null,
+      "settlement atomically saves credit obligation before ledger delivery");
+    const send = makeSocketSender(creditPath);
+    await drainCreditOutboxOverSocket(orders, async (credit) => {
+      check((await send(credit)).ok, "ledger applied credit before simulated ACK loss");
+      return { ok: false, reason: "simulated_lost_ack" };
+    }, Date.now());
+    check(balances.getBalance(hash) === 2_000_000 && orders.unackedCreditCount() === 1, "lost ACK retains obligation");
+    const retried = await drainCreditOutboxOverSocket(orders, send, Date.now());
+    await worker.poll();
+    check(retried.alreadyApplied === 1 && balances.getBalance(hash) === 2_000_000 && orders.unackedCreditCount() === 0,
+      "retry acknowledges without duplicate credit");
+    const tombstone = orders.db.query<{ hash: string; micros: number }, []>("SELECT hash, micros FROM credit_outbox").get();
+    check(tombstone?.hash === "" && tombstone.micros === 0, "definite ACK scrubs delivery association");
+    check(orders.listRevenue(0, Date.now() + 1).length === 1, "repeated poll books exactly one sale");
+    pass("application quote -> durable invoice -> real payment -> credit socket, lost-ACK retry and scrub exactly once");
+  } finally {
+    creditServer.stop();
+    orders.db.close();
+    balances.db.close();
+  }
   console.log("UNPROVEN partial MPP/ACCEPTED past expiry, unclean crash/channel-backup recovery, node replacement, mainnet routing/capacity");
 }
 

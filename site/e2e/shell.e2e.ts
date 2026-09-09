@@ -68,7 +68,7 @@ test.describe("reflow and user preferences", () => {
       await page.goto(path);
       if (path === "/fund/") {
         await expect(page.locator("[data-amount-input]")).toBeEnabled();
-        await expect(page.locator("[data-rail-option]")).toHaveCount(2);
+        await expect(page.locator("[data-rail-options]")).toHaveAttribute("aria-busy", "false");
       }
       await expect.poll(() => page.evaluate(() =>
         document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
@@ -106,7 +106,7 @@ test.describe("accessibility smoke", () => {
       await page.goto(path);
       if (path === "/fund/") {
         await expect(page.locator("[data-amount-input]")).toBeEnabled();
-        await expect(page.locator("[data-rail-option]")).toHaveCount(2);
+        await expect(page.locator("[data-rail-options]")).toHaveAttribute("aria-busy", "false");
       }
       const results = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])

@@ -38,8 +38,34 @@ test("each rail emits its coin's payment-URI scheme + amount param (what the buy
   expect([moneroRail.unit, bitcoinRail.unit]).toEqual(["XMR", "BTC"]); // coin-correct display unit too
 });
 
-test("the live rail registry (RAILS) and the display catalog (RAIL_META) enumerate the same rails", () => {
-  // RAILS (name→PayRail, wallet-bound) and the pure rail catalog are deliberately separate layers, so their
-  // sets can drift unnoticed. Pin them: adding a rail means updating both.
-  expect(Object.keys(RAILS).sort()).toEqual([...RAIL_NAMES].sort());
+test("the catalog covers built-in rails and the explicitly configured Lightning receiver", () => {
+  expect([...Object.keys(RAILS), "lightning"].sort()).toEqual([...RAIL_NAMES].sort());
+  expect(() => selectRails("monero,lightning")).toThrow("receiver is not configured");
+});
+
+
+test("Lightning uses the configured receiver and rejects fractional-sat quotes", async () => {
+  const { makeLightningRail } = await import("../src/rails/lightning");
+  let calls = 0;
+  const receiver = {
+    async getInfo() { return { ready: true }; },
+    async listChannels() { return []; },
+    async lookupInvoice() { return { state: "pending" as const, detected: false }; },
+    async createInvoice(sats: number) {
+      calls++;
+      expect(sats).toBe(2001);
+      return { orderIndex: 1, expectedMsat: 2_001_000, paymentRef: "a".repeat(64),
+        invoice: "lnbc1testinvoice", expiresAt: 1_800_000_000_000 };
+    },
+  };
+  const lightning = makeLightningRail(receiver);
+  expect(selectRails("bitcoin,lightning", lightning).get("lightning")).toBe(lightning);
+  await expect(lightning.createPayment(2_001_000)).resolves.toEqual({
+    paymentKind: "lightning_invoice", address: "lnbc1testinvoice", orderIndex: 1,
+    paymentRef: "a".repeat(64), expiresAt: 1_800_000_000_000,
+  });
+  expect(lightning.paymentUri("lnbc1testinvoice", "0.00002001")).toBe("lightning:lnbc1testinvoice");
+  for (const invalid of [0, -1, 1001, NaN, Number.MAX_SAFE_INTEGER + 1])
+    await expect(lightning.createPayment(invalid)).rejects.toThrow("invalid Lightning quote");
+  expect(calls).toBe(1);
 });

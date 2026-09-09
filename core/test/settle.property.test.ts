@@ -12,7 +12,7 @@ import { openOrderStore } from "../src/ledger/orders";
 import { settle, type SettleConfig } from "../src/ledger/settle";
 import { drainCreditOutbox } from "./support/drain";
 import type { Incoming } from "../src/rails/types";
-import type { PendingOrder } from "../src/ledger/orders";
+import type { NewPendingOrder } from "../src/ledger/orders";
 import { ATOMIC_PER_XMR } from "../src/rails/units";
 
 const CONF = 10;
@@ -31,7 +31,7 @@ const orderArb = fc.record({
   // by EXACT integer addition. With expected as small as 1 atomic, a large `amount` makes a single share
   // exceed 2^53, where float64 addition is non-associative and reorder ≠ same total — a property of floats,
   // not a settle bug. The huge-atomic regime (where order-independence is mathematically impossible) is
-  // covered by "credit stays finite … even for huge atomic amounts", which only asserts finite/non-negative.
+  // covered separately below: unsafe derived credits must retain their order instead of entering the outbox.
   expected: fc.integer({ min: 1_000_000, max: 2_000_000_000_000 }),
   credit: fc.integer({ min: 1, max: 50_000_000 }),
 });
@@ -225,15 +225,22 @@ test("an exactly-fully-paid order is dropped (>= boundary, not >)", () => {
   );
 });
 
-test("credit stays finite and non-negative even for huge atomic amounts", () => {
+test("huge amounts credit only safe micro-dollar values and otherwise retain the order", () => {
   const huge = fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER });
   fc.assert(
     fc.property(huge, fc.integer({ min: 1, max: 50_000_000 }), huge, (expected, credit, amount) => {
       const { balances, store } = fresh([{ sub: 0, hash: "h1", expected, credit }]);
-      settleAndDrain([{ orderIndex: 0, idempotencyKey: "tx1:0", amount, confirmations: CONF, final: true }], store, balances, NOW, CFG);
-      const bal = balances.getBalance("h1")!;
-      expect(Number.isFinite(bal)).toBe(true);
-      expect(bal).toBeGreaterThanOrEqual(0);
+      const run = () => settleAndDrain([{ orderIndex: 0, idempotencyKey: "tx1:0", amount, confirmations: CONF, final: true }], store, balances, NOW, CFG);
+      const share = Math.round(credit * (amount / expected));
+      if (Number.isSafeInteger(share)) {
+        run();
+        expect(balances.getBalance("h1")).toBe(share);
+      } else {
+        expect(run).toThrow("invalid settlement amount");
+        expect(store.openCount()).toBe(1);
+        expect(store.listUnackedCredits()).toEqual([]);
+        expect(balances.getBalance("h1")).toBeNull();
+      }
     }),
     { numRuns: 300 },
   );
@@ -263,7 +270,7 @@ test("unfunded fast-reap drops abandoned orders but spares ones with seen (even 
   const cfg: SettleConfig = { scale: ATOMIC_PER_XMR, asset: "monero", backstopMs: 24 * REAP, unfundedReapMs: REAP };
   const balances = openDb(":memory:");
   const store = openOrderStore(":memory:");
-  const mk = (sub: number, hash: string, createdAt: number): Omit<PendingOrder, "seen_at"> => ({
+  const mk = (sub: number, hash: string, createdAt: number): NewPendingOrder => ({
     rail: "monero", order_index: sub, address: `addr${sub}`, hash, expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: createdAt, rate_usd: 0,
   });
   store.tryAddOrder(mk(0, "h1", NOW - REAP - 1), SEED_MAX); // old + NO activity → reaped
@@ -484,7 +491,7 @@ test("settle is rail-scoped: a monero tick reaps only monero orders, never the o
   const balances = openDb(":memory:");
   const store = openOrderStore(":memory:");
   const REAP = 60 * 60 * 1000; // 1h unfunded horizon
-  const mk = (rail: string, idx: number): Omit<PendingOrder, "seen_at"> => ({ rail, order_index: idx, address: `${rail}${idx}`, hash: `h-${rail}`, expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP - 1, rate_usd: 0 });
+  const mk = (rail: string, idx: number): NewPendingOrder => ({ rail, order_index: idx, address: `${rail}${idx}`, hash: `h-${rail}`, expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP - 1, rate_usd: 0 });
   store.tryAddOrder(mk("monero", 5), SEED_MAX); // same index 5 on both rails, both stale + unfunded
   store.tryAddOrder(mk("bitcoin", 5), SEED_MAX);
 

@@ -1,12 +1,10 @@
-// The pay-rail contract. A rail mints per-order receive addresses and detects confirmed deposits to them;
-// it never holds spend authority — the box watches, custody stays cold. Monero (rails/monero.ts) is the reference
-// implementation; Bitcoin (rails/bitcoin.ts) is next, keyed on the same INTEGER per-order index (Monero's
-// subaddress minor index / Bitcoin's HD derivation index). A string order key is only needed for Lightning
-// (payment_hash) and is deferred until then.
+// Common payment instructions. Custody stays with each rail's receiver; this contract exposes no spend authority.
+import type { makeLnd } from "./lnd";
 
-// A fresh per-order receive address: the address to pay, plus the rail's integer index for it — the key of
-// the pending order (Monero subaddress minor index, Bitcoin HD derivation index).
 export type NewAddress = { address: string; orderIndex: number };
+export type PaymentInstructions =
+  | (NewAddress & { paymentKind: "address" })
+  | (NewAddress & { paymentKind: "lightning_invoice"; paymentRef: string; expiresAt: number });
 
 // A confirmed-or-confirming incoming deposit, already normalised by the rail. The rail computes finality
 // (`final`) by its own rule and supplies an opaque `idempotencyKey` unique per creditable unit, so the
@@ -25,29 +23,29 @@ export type Incoming = {
   final: boolean; // rail-computed: eligible to credit now
 };
 
-export interface PayRail {
+type RailBase = {
   name: string;
   scale: number; // atomic units per whole coin (units.ts)
-  confirmations: number; // finality depth this rail credits at — also shown to buyers as confirmations_required
-  unit: string; // display ticker shown to buyers, e.g. "BTC"
-  createAddress(label?: string): Promise<NewAddress>;
-  incomingTransfers(orderIndices?: number[]): Promise<Incoming[]>;
-  rateUsd(): Promise<number>;
-  paymentUri(address: string, amount: string): string; // the coin's wallet URI for the pay QR (e.g. bitcoin:addr?amount=…)
-}
-
-// The per-rail view the request-handling layer needs (a subset of PayRail): mint an address, quote the rate,
-// and format amounts — but NOT incomingTransfers (the poller's concern). /buy resolves one by the request's
-// rail; /order-status by the looked-up order's own rail, so a BTC order renders BTC sats/unit even while
-// Monero is also active. PayRail satisfies RailView structurally, so the composition root passes the live
-// rails as RailViews directly. Lives here (next to PayRail) so the handler + endpoints/ share it without a
-// cycle.
-export type RailView = {
-  name: string;
-  createAddress: (label?: string) => Promise<NewAddress>;
-  rateUsd: () => Promise<number>;
-  scale: number;
-  unit: string;
   confirmations: number;
-  paymentUri: (address: string, amount: string) => string;
+  unit: string;
+  rateUsd(): Promise<number>;
+  paymentUri(address: string, amount: string): string;
+  createPayment(expectedAtomic: number): Promise<PaymentInstructions>;
 };
+
+export type AddressPayRail = RailBase & {
+  paymentKind: "address";
+  incomingTransfers(orderIndices?: number[]): Promise<Incoming[]>;
+};
+
+export type LightningPayRail = RailBase & {
+  paymentKind: "lightning_invoice";
+  receiver: ReturnType<typeof makeLnd>;
+};
+
+export type PayRail = AddressPayRail | LightningPayRail;
+
+// The HTTP layer receives creation/quote capabilities; receiver observation stays with the worker.
+export type RailView = Pick<PayRail,
+  "name" | "paymentKind" | "scale" | "unit" | "confirmations" | "rateUsd" | "paymentUri" | "createPayment"
+>;
