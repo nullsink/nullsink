@@ -42,6 +42,9 @@ test.describe("Fund primary paths", () => {
     await page.keyboard.press("Tab");
     await expect(monero).toBeFocused();
     await page.keyboard.press("ArrowRight");
+    await expect(page.locator("[data-rail-option][value='lightning']")).toBeChecked();
+    await expect(page.locator("[data-rail-option][value='lightning']")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
     await expect(bitcoin).toBeChecked();
     await expect(bitcoin).toBeFocused();
     await page.keyboard.press("Tab");

@@ -47,7 +47,7 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(html, /Each address or invoice is single-use; <span class="rule-emphasis">pay the full quoted amount once<\/span>\./);
   assert.match(html, /<span class="rule-highlight">Lose your key and you lose access to the credit<\/span>\./);
   assert.match(html, /Payment time varies by method and network conditions\./);
-  assert.equal(html.match(/class="rule-highlight"/g)?.length, 2, "only the two irreversible funding terms should use the cobalt highlight");
+  assert.equal(html.match(/class="rule-highlight"/g)?.length, 2, "the two irreversible funding terms should retain their cobalt highlight");
   assert.doesNotMatch(html, /Arrow keys switch|terminal-rail-instructions/);
   assert.match(html, /data-rail-field aria-describedby="terminal-rail-hint"/);
   assert.match(html, /data-key-input type="password"/);
@@ -167,7 +167,7 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundCss, /\.fund-field > label \.fund-field__limits\s*\{[^}]*color:\s*var\(--paper\)/);
   assert.match(fundCss, /\.fund-field__limit > span\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.terminal\s*\{[^}]*--fund-danger-highlight:\s*#ff2633/);
-  assert.match(fundCss, /\.rule-highlight\s*\{[^}]*background:\s*var\(--cobalt\)[^}]*color:\s*var\(--paper\)/);
+  assert.match(fundCss, /\.rule-highlight(?:\s*,[^{]+)?\s*\{[^}]*background:\s*var\(--cobalt\)[^}]*color:\s*var\(--paper\)/);
   assert.match(fundCss, /\.rule-emphasis\s*\{[^}]*color:\s*var\(--signal\)[^}]*font-weight:\s*900/);
   assert.match(fundCss, /\.key-warning strong\s*\{[^}]*background:\s*var\(--fund-danger-highlight\)[^}]*color:\s*var\(--ink\)/);
   assert.doesNotMatch(cssRule(fundCss, ".fund-price-preview"), /background:|border:/);

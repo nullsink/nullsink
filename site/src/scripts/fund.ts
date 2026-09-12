@@ -38,9 +38,10 @@ const LIGHTNING_POLL_MS = 5_000;
 const EXPIRY_TICK_MS = 30_000;
 const RAIL_LABELS: Record<string, string> = {
   monero: "Monero",
-  bitcoin: "Bitcoin on-chain",
+  bitcoin: "Bitcoin",
   lightning: "Bitcoin Lightning",
 };
+const RAIL_ORDER: Record<string, number> = { monero: 0, lightning: 1, bitcoin: 2 };
 const RAIL_DISCLOSURES: Record<string, string> = {
   monero: "Private by default",
   bitcoin: "Public ledger",
@@ -284,6 +285,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       : valid
         ? "Valid key format. Actions now target this key."
         : "Leave blank to create a new key.";
+    keyHint.classList.toggle("fund-key-hint--new", value.length === 0);
     fundButton.textContent = malformed ? "Fix key format" : valid ? "Add credit" : "Create key";
     fundButton.disabled = rails === null || selectedRail() === null || malformed || quoteBusy || setupBusy;
     recoverButton.disabled = !valid || statusBusy || setupBusy;
@@ -372,9 +374,10 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       amountInput.value = String(Math.min(max, Math.max(min, 10)));
       amountInput.disabled = false;
       renderAmountPresets(min, max);
-      const initialRail = rails.rails.find((rail) => rail.name === rails?.default && rail.available !== false)
-        ?? rails.rails.find((rail) => rail.available !== false);
-      railOptions.replaceChildren(...rails.rails.map((rail) => {
+      const orderedRails = rails.rails.toSorted((a, b) => (RAIL_ORDER[a.name] ?? 3) - (RAIL_ORDER[b.name] ?? 3));
+      const initialRail = orderedRails.find((rail) => rail.name === rails?.default && rail.available !== false)
+        ?? orderedRails.find((rail) => rail.available !== false);
+      railOptions.replaceChildren(...orderedRails.map((rail) => {
         const label = document.createElement("label");
         label.className = "fund-rail-option";
         const input = document.createElement("input");
@@ -398,8 +401,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         detail.textContent = rail.available === false
           ? "Temporarily unavailable"
           : rail.payment_kind === "lightning_invoice"
-            ? "Pay a single-use invoice · sats"
-            : `${disclosure} · ${rail.unit} · ${rail.confirmations} ${confirmationUnit}`;
+            ? "Pay a single-use invoice"
+            : `${disclosure} · ${rail.confirmations} ${confirmationUnit}`;
         label.append(input, name, detail);
         return label;
       }));

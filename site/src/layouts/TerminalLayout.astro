@@ -113,19 +113,6 @@ const footerRoutes = launchRoutes.filter((route) => route.placement === "footer"
 
       <footer class="site-footer">
         <nav class="footer-links" aria-label="Footer navigation">
-          <div class="footer-links__row" role="group" aria-label="Site links">
-            {footerRoutes.map((route) => (
-              <a
-                href={route.canonicalHref}
-                aria-current={currentFooter === route.id ? "page" : undefined}
-              >
-                {route.label}
-              </a>
-            ))}
-            <a href={launchLinks.gitlab} rel="noreferrer noopener">GitLab</a>
-            <a href={launchLinks.contact}>Contact</a>
-            <a href={launchLinks.security}>Security</a>
-          </div>
           <div class="footer-links__row" role="group" aria-label="Community links">
             <a
               href={launchLinks.discord}
@@ -142,6 +129,19 @@ const footerRoutes = launchRoutes.filter((route) => route.placement === "footer"
               rel="noreferrer noopener"
               aria-label="Follow nullsink on X (@usenullsink)"
             >X</a>
+          </div>
+          <div class="footer-links__row footer-links__row--site" role="group" aria-label="Site links">
+            {footerRoutes.map((route) => (
+              <a
+                href={route.canonicalHref}
+                aria-current={currentFooter === route.id ? "page" : undefined}
+              >
+                {route.label}
+              </a>
+            ))}
+            <a href={launchLinks.gitlab} rel="noreferrer noopener">GitLab</a>
+            <a href={launchLinks.contact}>Contact</a>
+            <a href={launchLinks.security}>Security</a>
           </div>
         </nav>
       </footer>
