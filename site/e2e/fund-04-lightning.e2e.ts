@@ -43,7 +43,7 @@ test.describe("Fund Lightning", () => {
     await expect(page.locator("[data-rail-option][value='monero']")).toBeChecked();
     const bitcoin = page.locator("[data-rail-option][value='bitcoin']");
     await expect(bitcoin).toBeEnabled();
-    await expect(bitcoin.locator("xpath=..")).toContainText("Bitcoin on-chain");
+    await expect(bitcoin.locator("xpath=..").locator("strong")).toHaveText("Bitcoin");
     expect(fundMock.requestsFor("/buy")).toHaveLength(0);
     await expectAxeClean(page);
   });

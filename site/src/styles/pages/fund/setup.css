@@ -453,7 +453,8 @@
   content: "–";
 }
 
-.rule-highlight {
+.rule-highlight,
+.fund-key-hint--new {
   padding: 0.04em 0.4ch;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;

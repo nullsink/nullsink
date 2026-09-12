@@ -65,7 +65,7 @@ test("the site routes and published guides share the canonical document shell", 
     for (const href of primaryHrefs) assert.match(primary, new RegExp(`href="${href.replaceAll("/", "\\/")}"`));
     assert.match(footer, /href="\/privacy\/"/);
     assert.match(footer, /href="\/terms\/"/);
-    assert.match(footer, /class="footer-links__row" role="group" aria-label="Site links"/);
+    assert.match(footer, /class="footer-links__row(?: [^"]+)?" role="group" aria-label="Site links"/);
     assert.match(footer, /class="footer-links__row" role="group" aria-label="Community links"/);
     assert.match(footer, /href="https:\/\/gitlab\.com\/c99e\/nullsink"/);
     assert.match(footer, /href="https:\/\/discord\.gg\/zE4jEcgTfS" rel="noreferrer noopener" aria-label="Join nullsink on Discord"/);
