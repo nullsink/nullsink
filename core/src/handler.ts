@@ -14,7 +14,7 @@ import * as log from "./log";
 import * as metrics from "./metrics";
 import { selectProviders, resolveProvider, type Provider } from "./providers";
 import { makeProxyEndpoints } from "./endpoints/proxy";
-import { deny, denyApi, apiErrorBody, NO_API_KEY, scrubRespHeaders, buildUpstreamHeaders } from "./http";
+import { deny, denyApi, apiErrorBody, NO_API_KEY, INSUFFICIENT_BALANCE, scrubRespHeaders, buildUpstreamHeaders } from "./http";
 import { isValidHoldResult, type HoldEstimator, type HoldResult } from "./hold";
 import type { MeteringLedgerPort } from "./ledger/port";
 import type { TokenBucket } from "./ratelimit";
@@ -408,7 +408,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // which must read as 401 not 402.) The atomic openHold debit below remains the authoritative gate.
     const preBalance = await getBalance(hash);
     if (preBalance === null) { metrics.recordGate("auth"); return denyApi(provider, 401, "invalid_token"); }
-    if (preBalance <= 0) { metrics.recordGate("funds"); return denyApi(provider, 402, "insufficient_balance"); }
+    if (preBalance <= 0) { metrics.recordGate("funds"); return denyApi(provider, 402, INSUFFICIENT_BALANCE.code, INSUFFICIENT_BALANCE.message); }
 
     // Output alone is a minimum reservation, not an estimate of the final bill. Skip the provider's
     // counting request when even this reservation cannot fit in the ledger or the available balance.
@@ -419,7 +419,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     }
     if (outputReservation > preBalance) {
       metrics.recordGate("funds");
-      return denyApi(provider, 402, "insufficient_balance");
+      return denyApi(provider, 402, INSUFFICIENT_BALANCE.code, INSUFFICIENT_BALANCE.message);
     }
 
     // Hold the maximum this request could cost (upper bound). The atomic openHold debit gates admission AND
@@ -457,7 +457,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     if (!await openHold(hash, holdAmount, holdId)) {
       const gone = await getBalance(hash) === null; // token deleted mid-flight → auth; else the balance lost the race → funds
       metrics.recordGate(gone ? "auth" : "funds");
-      return gone ? denyApi(provider, 401, "invalid_token") : denyApi(provider, 402, "insufficient_balance");
+      return gone ? denyApi(provider, 401, "invalid_token") : denyApi(provider, 402, INSUFFICIENT_BALANCE.code, INSUFFICIENT_BALANCE.message);
     }
 
     // Charge the real cost, refund the rest. CLAMP the charge at the hold so a response pricing ABOVE it

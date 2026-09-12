@@ -132,7 +132,7 @@ export function createApiReference(origin: string) {
       outputCapPolicy: "Send a positive integer output cap no greater than 9007199254740991 so nullsink can reserve a safe maximum. The runtime is strict by default; an operator may configure a fallback that applies only when the field is omitted. Invalid values, including null, are rejected even with a fallback. If both Chat cap fields are supplied, they must be equal; the proxy forwards one cap matching the hold.",
       states: [
         ["01", "Gate", "Validate the key, route, model, request shape, and output cap. A free provider token-count preflight may then size the hold."],
-        ["02", "Reserve", "Atomically debit the worst-case hold before generation starts."],
+        ["02", "Reserve", "Atomically debit the worst-case hold for input plus maximum output before generation starts. Each active request reserves its own hold."],
         ["03", "Forward", "Inject the provider credential and meter the accepted generation."],
         ["04", "Settle", "Charge evidenced usage and return the unused part of the hold."],
       ],
@@ -157,7 +157,7 @@ export function createApiReference(origin: string) {
         { code: "unsupported_endpoint", status: "404", envelope: "own", meaning: "A wrong method reached a routed API path, or the proxy received an unrecognized path directly.", retry: "Change route", creditEffect: "No spend" },
         { code: "missing_api_key", status: "401", envelope: "native", meaning: "No usable authentication header was sent.", retry: "No", creditEffect: "No spend" },
         { code: "invalid_token", status: "401", envelope: "native", meaning: "The presented bearer key is unknown.", retry: "No", creditEffect: "No spend" },
-        { code: "insufficient_balance", status: "402", envelope: "native", meaning: "The key cannot cover a new request hold.", retry: "Fund first", creditEffect: "No spend" },
+        { code: "insufficient_balance", status: "402", envelope: "native", meaning: "Available credit cannot cover the upfront hold for input plus maximum output. The final charge may be lower.", retry: "Reduce maximum output tokens or add credit, then retry. If other requests are active, wait for their holds to settle.", creditEffect: "No spend" },
         { code: "invalid_json", status: "400", envelope: "native", meaning: "The request body is not valid JSON.", retry: "Change request", creditEffect: "No spend" },
         { code: "unsupported_model", status: "400", envelope: "native", meaning: "The model is not available on this endpoint/provider.", retry: "Change request", creditEffect: "No spend" },
         { code: "ambiguous_model", status: "400", envelope: "native", meaning: "More than one provider owns the bare ID; use provider/model.", retry: "Change request", creditEffect: "No spend" },
