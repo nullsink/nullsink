@@ -101,3 +101,9 @@ export const NO_API_KEY = {
   code: "missing_api_key",
   message: "no API key provided — send the proxy token as the x-api-key header (or Authorization: Bearer)",
 };
+
+// Keep the reason in the message for Anthropic clients, whose native envelope has no error.code.
+export const INSUFFICIENT_BALANCE = {
+  code: "insufficient_balance",
+  message: "insufficient_balance: Not enough available credit for this request's upfront hold. The hold covers input plus the maximum output and can exceed the final charge. Reduce your maximum output tokens or add credit, then retry.",
+};

@@ -2,5 +2,5 @@
 // A toolkit of helpers the handler calls, deliberately NOT a framework: routing + the money/forward logic
 // stay explicit in handler.ts so the privacy/billing invariants read top-to-bottom.
 export { buildUpstreamHeaders, scrubRespHeaders } from "./headers";
-export { deny, denyThrottled, apiErrorBody, denyApi, NO_API_KEY } from "./errors";
+export { deny, denyThrottled, apiErrorBody, denyApi, NO_API_KEY, INSUFFICIENT_BALANCE } from "./errors";
 export { readJsonBody, type JsonBody } from "./body";
