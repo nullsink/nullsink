@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.20.1](https://gitlab.com/c99e/nullsink/-/compare/v1.20.0...v1.20.1) (2026-09-12)
+
+### Bug Fixes
+
+* **site:** publish Lightning launch article ([565033d](https://gitlab.com/c99e/nullsink/-/commit/565033dc711d157783eb687d60fd5f2859dba9e7))
+
 ## [1.20.0](https://gitlab.com/c99e/nullsink/-/compare/v1.19.1...v1.20.0) (2026-09-12)
 
 ### Features
