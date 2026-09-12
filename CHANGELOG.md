@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.19.1](https://gitlab.com/c99e/nullsink/-/compare/v1.19.0...v1.19.1) (2026-09-12)
+
+### Bug Fixes
+
+* **billing:** explain holds in insufficient balance errors ([7925358](https://gitlab.com/c99e/nullsink/-/commit/792535871726c74195cb484c75ced9de320051f8))
+* **fund:** mark Lightning payments as beta ([f7fb221](https://gitlab.com/c99e/nullsink/-/commit/f7fb221a574b12ccd4ee0a2851f6608910e1b2cd))
+
 ## [1.19.0](https://gitlab.com/c99e/nullsink/-/compare/v1.18.0...v1.19.0) (2026-09-12)
 
 ### Features
