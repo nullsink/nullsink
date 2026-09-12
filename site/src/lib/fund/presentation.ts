@@ -1,5 +1,14 @@
-import type { ApiFailure, OrderStatus } from "./contracts";
+import type { ApiFailure, OrderStatus, PaymentKind } from "./contracts";
 import { paymentAmountRelation } from "./state";
+
+export function paymentAmountDisplay(amount: string, unit: string, kind?: PaymentKind): { amount: string; unit: string } {
+  if (kind !== "lightning_invoice" || unit !== "BTC") return { amount, unit };
+  // Shift the validated BTC decimal by eight places without rounding or float math.
+  const [whole, fraction = ""] = amount.split(".");
+  const sats = `${whole}${fraction.padEnd(8, "0").slice(0, 8)}`.replace(/^0+(?=\d)/, "");
+  const subSat = fraction.slice(8).replace(/0+$/, "");
+  return { amount: subSat ? `${sats}.${subSat}` : sats, unit: "sats" };
+}
 
 const DEFINITIVE_QUOTE_FAILURES = new Set([
   "rate_unavailable",

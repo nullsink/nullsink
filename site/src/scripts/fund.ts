@@ -12,6 +12,7 @@ import {
   asFailure,
   balanceFailureMessage,
   formatTimeLeft,
+  paymentAmountDisplay,
   quoteFailureMessage,
   quoteOutcomeIsAmbiguous,
   recoveryStatusDetail,
@@ -397,7 +398,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         detail.textContent = rail.available === false
           ? "Temporarily unavailable"
           : rail.payment_kind === "lightning_invoice"
-            ? "Pay a single-use invoice · BTC"
+            ? "Pay a single-use invoice · sats"
             : `${disclosure} · ${rail.unit} · ${rail.confirmations} ${confirmationUnit}`;
         label.append(input, name, detail);
         return label;
@@ -500,15 +501,19 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   function renderQuote(quote: Quote): void {
     const lightning = quote.payment_kind === "lightning_invoice";
+    const display = paymentAmountDisplay(quote.amount, quote.unit, quote.payment_kind);
     root.dataset.paymentKind = quote.payment_kind;
-    quoteAmountValue.textContent = quote.amount;
-    quoteUnit.textContent = quote.unit;
+    quoteAmountValue.textContent = display.amount;
+    quoteUnit.textContent = display.unit;
     quoteAddress.textContent = quote.pay_to;
     quoteAddress.tabIndex = lightning ? 0 : -1;
     quoteAddressLabel.textContent = lightning ? "Lightning invoice" : "Pay to";
     copyAddressButton.textContent = lightning ? "Copy invoice" : "Copy address";
     copyAddressButton.dataset.copyIdle = copyAddressButton.textContent;
     copyAddressButton.dataset.copyAnnouncement = lightning ? "Payment invoice copied." : "Payment address copied.";
+    copyAmountButton.textContent = lightning ? "Copy sats" : "Copy amount";
+    copyAmountButton.dataset.copyIdle = copyAmountButton.textContent;
+    copyAmountButton.dataset.copyAnnouncement = lightning ? "Payment amount in satoshis copied." : "Payment amount copied.";
     quoteConfirmationsRow.hidden = lightning;
     quoteConfirmations.textContent = `${quote.confirmations_required} confirmation${quote.confirmations_required === 1 ? "" : "s"}`;
     walletLink.href = quote.pay_uri;
@@ -629,8 +634,10 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     payTitle.textContent = relationLabel;
     payIntro.textContent = "Payment instructions are now locked.";
     detectedRelation.textContent = relationLabel;
-    detectedAmount.textContent = relation && relation !== "none" && status.received && status.unit ? `${status.received} ${status.unit}` : "Seen";
-    detectedExpected.textContent = status.expected && status.unit ? `${status.expected} ${status.unit}` : "—";
+    const received = status.received && status.unit ? paymentAmountDisplay(status.received, status.unit, status.payment_kind) : null;
+    const expected = status.expected && status.unit ? paymentAmountDisplay(status.expected, status.unit, status.payment_kind) : null;
+    detectedAmount.textContent = relation && relation !== "none" && received ? `${received.amount} ${received.unit}` : "Seen";
+    detectedExpected.textContent = expected ? `${expected.amount} ${expected.unit}` : "—";
     detectedConfirmations.textContent = status.state === "finalizing"
       ? "Complete"
       : status.state === "detected"
@@ -963,7 +970,10 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   });
   copyAmountButton.addEventListener("click", (event) => {
     if (quoteExpired()) { updateExpiry(); return; }
-    if (order?.quote) void copyValue(order.quote.amount, event.currentTarget as HTMLButtonElement, quoteAmountValue);
+    if (order?.quote) {
+      const { amount, unit, payment_kind } = order.quote;
+      void copyValue(paymentAmountDisplay(amount, unit, payment_kind).amount, event.currentTarget as HTMLButtonElement, quoteAmountValue);
+    }
   });
   copyAddressButton.addEventListener("click", (event) => {
     if (quoteExpired()) { updateExpiry(); return; }
