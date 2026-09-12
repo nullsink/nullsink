@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.20.0](https://gitlab.com/c99e/nullsink/-/compare/v1.19.1...v1.20.0) (2026-09-12)
+
+### Features
+
+* **site:** add Articles and Lightning announcement ([0727a7e](https://gitlab.com/c99e/nullsink/-/commit/0727a7ebc1b64f8c52ea646f77af30193ca3006f))
+* **payments:** allow 45 minutes to pay Lightning invoices ([28f0cd7](https://gitlab.com/c99e/nullsink/-/commit/28f0cd7419239cc2e6f3dafd4a7aa1340dc78d51))
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([50b4a0a](https://gitlab.com/c99e/nullsink/-/commit/50b4a0acab28925139536f29bf9db2121f0d518e))
+* **fund:** display Lightning payment amounts in sats ([ef889fa](https://gitlab.com/c99e/nullsink/-/commit/ef889facd3dafd1903b693c323b1d320c7ad86c7))
+* **site:** simplify funding choices and footer layout ([513f35b](https://gitlab.com/c99e/nullsink/-/commit/513f35bebf57a00ea70d605b6a29032210d4e187))
+
 ## [1.19.1](https://gitlab.com/c99e/nullsink/-/compare/v1.19.0...v1.19.1) (2026-09-12)
 
 ### Bug Fixes
