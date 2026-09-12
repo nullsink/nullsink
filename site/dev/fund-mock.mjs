@@ -264,7 +264,7 @@ export function createFundMockEngine({ now = Date.now, latencyMs = 0 } = {}) {
       if (railName === "lightning" && mode === "lightning_unavailable") return delayed(json({ error: "rail_unavailable" }, 503), latencyMs);
 
       const createdAt = now();
-      const expiresAt = mode === "expired" ? createdAt - 1_000 : createdAt + (railName === "lightning" ? 15 * 60 * 1_000 : 4 * 60 * 60 * 1_000);
+      const expiresAt = mode === "expired" ? createdAt - 1_000 : createdAt + (railName === "lightning" ? 45 * 60 * 1_000 : 4 * 60 * 60 * 1_000);
       const id = `mock-${String(++sequence).padStart(4, "0")}`;
       const atomic = expectedAtomic(creditUsd, rail);
       const order = {

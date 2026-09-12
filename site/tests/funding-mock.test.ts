@@ -271,7 +271,7 @@ describe("development funding mock", () => {
     }) as typeof fetch;
     try {
       const created = await requestQuote(hash, 10, "lightning");
-      expect(created).toMatchObject({ rail: "lightning", payment_kind: "lightning_invoice", unit: "BTC", confirmations_required: 0, expires_at: clock + 900_000 });
+      expect(created).toMatchObject({ rail: "lightning", payment_kind: "lightning_invoice", unit: "BTC", confirmations_required: 0, expires_at: clock + 2_700_000 });
       expect(created.payment_ref).toMatch(/^[a-f0-9]{64}$/);
       expect(created.pay_to).toMatch(/^lnbcrt[1-9]\d*n1[023456789acdefghjklmnpqrstuvwxyz]{20,}$/);
       expect(created.pay_to.length).toBeGreaterThan(128);

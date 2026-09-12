@@ -16,7 +16,7 @@ const INFO = { identity_pubkey: KEY, chains: [{ chain: "bitcoin", network: "regt
 const ADDED = { r_hash: HASH64, add_index: "7", payment_request: INVOICE };
 const RECORD = {
   ...ADDED, value: "2001", value_msat: "2001000", amt_paid_msat: "0", state: "OPEN",
-  creation_date: "1788868800", expiry: "900", is_amp: false, is_keysend: false, fallback_addr: "",
+  creation_date: "1788868800", expiry: "2700", is_amp: false, is_keysend: false, fallback_addr: "",
 };
 const CHANNEL = {
   channel_point: `${"34".repeat(32)}:0`, active: true, remote_balance: "50000",
@@ -99,11 +99,11 @@ test.each([undefined, "true", 1])("malformed sync state cannot advertise readine
 test("creation binds a whole-sat quote to authoritative lookup and requests private route hints", async () => {
   const { client, calls } = rig();
   expect(await client.createInvoice(2001)).toEqual({
-    ...WATCH, invoice: INVOICE, expiresAt: (1_788_868_800 + 900) * 1000,
+    ...WATCH, invoice: INVOICE, expiresAt: (1_788_868_800 + 2700) * 1000,
   });
   expect(calls.map(({ url, init }) => `${init.method} ${url.pathname}`))
     .toEqual(["GET /v1/getinfo", "POST /v1/invoices", `GET ${LOOKUP}`]);
-  expect(JSON.parse(calls[1]!.init.body as string)).toEqual({ memo: "nullsink", value: "2001", expiry: "900", private: true });
+  expect(JSON.parse(calls[1]!.init.body as string)).toEqual({ memo: "nullsink", value: "2001", expiry: "2700", private: true });
 });
 
 test.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER, 9_007_199_254_741])(
@@ -115,7 +115,7 @@ test.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER, 9_007_199_254_741])(
 );
 
 test.each([
-  { payment_request: `${INVOICE}p` }, { expiry: "899" }, { expiry: "901" },
+  { payment_request: `${INVOICE}p` }, { expiry: "900" }, { expiry: "2699" }, { expiry: "2701" },
   { state: "ACCEPTED" }, { state: "CANCELED" }, { state: "SETTLED", amt_paid_msat: "2001000" },
 ])("creation rejects an inconsistent or already-used invoice: %j", async (patch) => {
   await expect(rig({ [LOOKUP]: { ...RECORD, ...patch } }).client.createInvoice(2001))
@@ -150,13 +150,22 @@ test.each(["2000999", "9007199254740992", "-1", "2e6", "2001000.0", 2_001_000, u
   },
 );
 
+test("a legacy 15-minute invoice can still settle after its original expiry", async () => {
+  const { client } = rig({ [LOOKUP]: { ...RECORD, expiry: "900", creation_date: "1",
+    state: "SETTLED", amt_paid_msat: "2001000" } });
+  expect(await client.lookupInvoice(WATCH)).toEqual({ state: "settled", incoming: {
+    orderIndex: 7, idempotencyKey: `lightning:${HASH}`, amount: 2_001_000, confirmations: 0, final: true,
+  } });
+});
+
 test.each([
   ["different hash", { r_hash: Buffer.alloc(32, 99).toString("base64") }],
   ["hex where base64 is required", { r_hash: HASH }], ["different add index", { add_index: "8" }],
   ["different amount", { value_msat: "2001001" }], ["AMP", { is_amp: true }],
   ["keysend", { is_keysend: true }], ["on-chain fallback", { fallback_addr: "bcrt1qexample" }],
   ["unknown state", { state: "UNKNOWN" }], ["numeric state", { state: 2 }], ["array state", { state: ["CANCELED"] }],
-  ["zero expiry", { expiry: "0" }], ["unsafe timestamp", { creation_date: "9007199254740991" }],
+  ["zero expiry", { expiry: "0" }], ["excessive expiry", { expiry: "2701" }],
+  ["unsafe timestamp", { creation_date: "9007199254740991" }],
   ["empty invoice", { payment_request: "" }], ["oversized invoice", { payment_request: "ln" + "q".repeat(8192) }],
 ] as const)("an invalid canceled observation cannot authorize order deletion: %s", async (_label, patch) => {
   await expect(rig({ [LOOKUP]: { ...RECORD, state: "CANCELED", ...patch } }).client.lookupInvoice(WATCH))
