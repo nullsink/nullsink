@@ -1,21 +1,20 @@
 ---
 title: Pay for AI API access with Bitcoin Lightning
-description: Lightning funding is coming to nullsink in beta. Pay an invoice, add prepaid credit, and use it with your existing tools.
+description: Lightning funding is now available on nullsink in beta. Pay an invoice, add prepaid credit, and use it with your existing tools.
 kind: update
 topic: Payments
 cover:
   src: ../../assets/guides/bitcoin-lightning-cover.png
   alt: A diver in a black swimsuit leaping from a yellow board into a cobalt blue pool.
-# Draft for review. Confirm customer activation and the actual publication date.
 publishedAt: 2026-09-12
-draft: true
+draft: false
 ---
 
 Lightning adds another way to fund the same prepaid API balance, alongside Monero and on-chain Bitcoin. If you already use nullsink, you keep your key and client settings. If you are starting fresh, you can create a key without a nullsink account or card.
 
 ## From a Lightning wallet to API credit
 
-Once Lightning checkout is enabled, the flow is:
+To fund your key with Lightning:
 
 1. Open [Fund](/fund/), create or reuse a key, and save it somewhere safe.
 2. Choose **Bitcoin Lightning** and the amount of API credit; review the quoted payment amount and service fee.
