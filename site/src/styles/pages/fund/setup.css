@@ -370,6 +370,17 @@
   text-transform: uppercase;
 }
 
+.fund-rail-option .fund-rail-beta {
+  display: inline-block;
+  padding: 2px 4px;
+  background: var(--cobalt);
+  color: var(--paper);
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
 .fund-rail-option--loading {
   min-height: 58px;
   cursor: wait;

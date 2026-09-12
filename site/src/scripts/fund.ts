@@ -385,6 +385,12 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         input.checked = rail.name === initialRail?.name;
         const name = document.createElement("strong");
         name.textContent = RAIL_LABELS[rail.name] ?? rail.name;
+        if (rail.name === "lightning") {
+          const beta = document.createElement("span");
+          beta.className = "fund-rail-beta";
+          beta.textContent = "BETA";
+          name.append(" ", beta);
+        }
         const detail = document.createElement("span");
         const confirmationUnit = rail.confirmations === 1 ? "confirmation" : "confirmations";
         const disclosure = RAIL_DISCLOSURES[rail.name] ?? "On-chain payment";
