@@ -2,10 +2,10 @@ import { expect, test } from "./fixtures";
 
 const guidePath = "/guides/claude-code/";
 
-test.describe("Guides", () => {
+test.describe("Articles", () => {
   test("the directory opens a complete article with working section links", async ({ page }) => {
     await page.goto("/guides/");
-    await expect(page.getByRole("heading", { level: 1, name: /^Guides\.?$/ })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /^Articles\.?$/ })).toBeVisible();
     await page.locator(`main a[href='${guidePath}']`).first().click();
     await expect(page).toHaveURL(new RegExp(`${guidePath}$`));
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Claude Code");

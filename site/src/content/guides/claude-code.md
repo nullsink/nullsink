@@ -6,7 +6,7 @@ cover:
   src: ../../assets/guides/claude-code-cover.png
   alt: Two abstract figures in cobalt, cream and black, with hands adjusting a bright yellow necktie.
 publishedAt: 2026-09-05
-updatedAt: 2026-09-05
+updatedAt: 2026-09-12
 testedWith: Claude Code 2.1.260 · macOS 26.6.2 · Sonnet 4.6
 draft: false
 ---
@@ -139,7 +139,7 @@ To undo the default setup, remove the nullsink connection entries from your user
 | Login prompt, wrong base URL or wrong model | Check the settings file for the profile you launched and restart. Settings-file `env` values can override shell exports; remove conflicting gateway settings. |
 | Invalid key | Check the saved key and remove conflicting credentials. If both authentication headers reach nullsink, its `x-api-key` takes precedence over its bearer header. |
 | Model unavailable | Check the [current catalog](/models/) and use a full model ID. Availability can change. |
-| Insufficient balance | Check for other active sessions, reduce the requested work/output budget, or add credit. A reservation is larger than the eventual charge. |
+| Insufficient balance | Let other active requests finish, reduce maximum output tokens, or add credit. The upfront hold can exceed the final charge; see [why credit can be insufficient](/api/#insufficient-balance). |
 | Unsupported option or server tool | Return to the basic local-tool workflow. nullsink rejects Anthropic's fee-bearing server-side web-search/code-execution tools and some premium options. See [API behavior](/api/#behavior). |
 
 For customization problems, `claude --safe-mode` temporarily disables hooks, plugins and project instructions. It is a troubleshooting option, not a connection requirement. Avoid `--setting-sources ''` with this guide: it skips the user settings you just saved. [Gateway troubleshooting](https://code.claude.com/docs/en/llm-gateway-connect)

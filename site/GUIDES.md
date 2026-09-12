@@ -1,6 +1,6 @@
-# Adding and maintaining guides
+# Adding and maintaining articles
 
-Guide content lives in `src/content/guides/`. Astro builds the index at `/guides/` and an article for each published Markdown file. The Claude Code article now lives at `src/content/guides/claude-code.md`; edit that file rather than the earlier `.local/blog/` draft.
+The public section is called **Articles**, with **Guide** and **Update** labels. Content stays in `src/content/guides/`, and existing `/guides/` URLs are preserved. Astro builds the index and an article for each published Markdown file. The Claude Code article lives at `src/content/guides/claude-code.md`; edit that file rather than the earlier `.local/blog/` draft.
 
 From `site/`:
 
@@ -17,6 +17,7 @@ The filename determines the URL. Use stable lowercase names with hyphens. Subdir
 |---|---|---|
 | `title` | Yes | Article H1, listing link, and page title. |
 | `description` | Yes | Listing summary, article introduction, and social/search description. |
+| `kind` | No | `guide` (default) or `update`; displayed beside the topic on the listing and article. |
 | `publishedAt` | Yes | Actual publication date, `YYYY-MM-DD`; newest guides appear first. This is a date label, not scheduled publishing. |
 | `topic` | No | Short subject label, such as `Coding agents`. Defaults to `Setup`. |
 | `updatedAt` | No | Date of the latest substantive revision; otherwise the publication date is shown. |
@@ -33,7 +34,7 @@ cover:
   caption: Optional credit or caption.
 ```
 
-Use a landscape image around 1600 pixels wide or larger. The article displays the whole image below a black title area; the directory uses a 3:2 thumbnail, shown prominently alongside the text on wide screens and above it on smaller screens. The image also supplies the article's share preview. Astro creates smaller image variants at build time and serves them from nullsink. No image editor or manually exported thumbnail is required. Omit `cover` to retain the cobalt article header and standard nullsink share image. The Guides index always keeps its cobalt header.
+Use a landscape image around 1600 pixels wide or larger. The article displays the whole image below a black title area; the directory uses a 3:2 thumbnail, shown prominently alongside the text on wide screens and above it on smaller screens. The image also supplies the article's share preview. Astro creates smaller image variants at build time and serves them from nullsink. No image editor or manually exported thumbnail is required. Omit `cover` to retain the cobalt article header and standard nullsink share image. The Articles index always keeps its cobalt header.
 
 Keep a good-quality source image and let the build produce WebP for the page and JPEG for social previews. The browser selects a responsive variant; it does not download every size or the original PNG. Aim for thumbnails under 50 KB, covers under 150 KB at the largest delivered size, and social images under 300 KB. These are working performance budgets, not platform requirements; judge visible quality as well as bytes. The current social export preserves the source aspect ratio, so wide social cards may crop it. A dedicated social crop can be introduced separately without changing the article cover.
 

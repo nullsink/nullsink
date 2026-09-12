@@ -6,7 +6,7 @@ import { guideDocuments, readSiteText, scriptSources, siteFile } from "./helpers
 test("the guides directory exposes every published article as an ordinary static link", async () => {
   const html = await readSiteText("dist/guides/index.html");
 
-  assert.match(html, /<h1\b[^>]*>Guides\.?<\/h1>/);
+  assert.match(html, /<h1\b[^>]*>Articles\.?<\/h1>/);
   assert.deepEqual(scriptSources(html), []);
   assert.ok(guideDocuments.some(({ href }) => href === "/guides/claude-code/"));
   for (const guide of guideDocuments) {
@@ -82,9 +82,9 @@ test("guide search metadata describes the visible article and keeps social title
     else assert.equal(article.image, undefined, "guides without a cover should not claim a generic logo as their article image");
   }
   const directory = await readSiteText("dist/guides/index.html");
-  assert.match(directory, /<title>Guides \| nullsink<\/title>/);
-  assert.match(directory, /property="og:title" content="Guides"/);
-  assert.match(directory, /name="twitter:title" content="Guides"/);
+  assert.match(directory, /<title>Articles \| nullsink<\/title>/);
+  assert.match(directory, /property="og:title" content="Articles"/);
+  assert.match(directory, /name="twitter:title" content="Articles"/);
 });
 
 test("guide covers reserve space, load responsively, and remain decorative in directory links", async () => {
