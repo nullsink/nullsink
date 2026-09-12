@@ -7,8 +7,8 @@ const canonicalPages = [
   { path: "/fund/", current: "Fund" },
   { path: "/models/", current: "Models" },
   { path: "/api/", current: "Docs" },
-  { path: "/guides/", current: "Guides" },
-  ...publishedGuidePaths.map((path) => ({ path, current: "Guides" })),
+  { path: "/guides/", current: "Articles" },
+  ...publishedGuidePaths.map((path) => ({ path, current: "Articles" })),
   { path: "/privacy/", current: "Privacy" },
   { path: "/terms/", current: "Terms" },
 ] as const;
@@ -44,7 +44,7 @@ test.describe("canonical shell", () => {
       page.getByRole("link", { name: "Fund", exact: true }),
       page.getByRole("link", { name: "Models", exact: true }),
       page.getByRole("link", { name: "Docs", exact: true }),
-      page.getByRole("link", { name: "Guides", exact: true }),
+      page.getByRole("link", { name: "Articles", exact: true }),
     ];
     for (const link of expected) {
       await page.keyboard.press("Tab");

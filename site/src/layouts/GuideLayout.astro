@@ -37,7 +37,7 @@ const articleJson = JSON.stringify(articleSchema).replace(/</g, "\\u003c");
   title={`${guide.data.title} | nullsink`}
   socialTitle={guide.data.title}
   description={guide.data.description}
-  productLabel="NULLSINK GUIDES"
+  productLabel="NULLSINK ARTICLES"
   headingId="guide-title"
   currentPrimary="guides"
   ogType="article"
@@ -51,8 +51,8 @@ const articleJson = JSON.stringify(articleSchema).replace(/</g, "\\u003c");
   </Fragment>
   <Fragment slot="hero">
     <div class:list={["guide-heading", { "guide-heading-covered": Boolean(cover) }]}>
-      <a class="guide-back" href="/guides/">← All guides</a>
-      <span class="guide-topic">{guide.data.topic}</span>
+      <a class="guide-back" href="/guides/">← All articles</a>
+      <span class="guide-topic">{guide.data.kind === "update" ? "Update" : "Guide"} · {guide.data.topic}</span>
       <h1 id="guide-title">{guide.data.title}</h1>
       <p class="deck">{guide.data.description}</p>
     </div>
@@ -74,13 +74,13 @@ const articleJson = JSON.stringify(articleSchema).replace(/</g, "\\u003c");
       <nav aria-label="On this page">
         <h2>On this page</h2>
         <ol>{sections.map((section, index) => <li><a href={`#${section.slug}`}><span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>{section.text}</a></li>)}</ol>
-        <a class="guide-sidebar-back" href="/guides/">← All guides</a>
+        <a class="guide-sidebar-back" href="/guides/">← All articles</a>
       </nav>
     </aside>}
     <article class="guide-content" aria-labelledby="guide-title">
       <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-copy-status></p>
       <slot />
-      <footer class="guide-end"><a href="/guides/">← All guides</a><a href="#guide-title">Back to top ↑</a></footer>
+      <footer class="guide-end"><a href="/guides/">← All articles</a><a href="#guide-title">Back to top ↑</a></footer>
     </article>
   </div>
   <Fragment slot="scripts"><script src="../scripts/guides.ts"></script></Fragment>

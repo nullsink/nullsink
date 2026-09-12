@@ -8,22 +8,22 @@ const guides = await getPublishedGuides();
 ---
 
 <TerminalLayout
-  title="Guides | nullsink"
-  socialTitle="Guides"
-  description="Practical guides to connecting your tools to nullsink, funding a prepaid key, and getting your first task done."
-  productLabel="PRACTICAL GUIDES"
+  title="Articles | nullsink"
+  socialTitle="Articles"
+  description="Practical guides and product updates for funding a prepaid key, connecting your tools, and using nullsink."
+  productLabel="GUIDES & UPDATES"
   headingId="guides-title"
   currentPrimary="guides"
 >
   <Fragment slot="hero">
-    <h1 id="guides-title">Guides.</h1>
-    <p class="deck">Connect your tools. Put your key to work.</p>
+    <h1 id="guides-title">Articles.</h1>
+    <p class="deck">Practical guides. What’s new at nullsink.</p>
   </Fragment>
 
   <section class="guides-library" aria-labelledby="guides-library-title">
     <header class="guides-section-head">
-      <h2 id="guides-library-title">Get started</h2>
-      <span>{guides.length} {guides.length === 1 ? "guide" : "guides"}</span>
+      <h2 id="guides-library-title">Latest articles</h2>
+      <span>{guides.length} {guides.length === 1 ? "article" : "articles"}</span>
     </header>
     <div class="guide-list">
       {guides.map((guide, index) => (
@@ -31,20 +31,20 @@ const guides = await getPublishedGuides();
           <a href={guideHref(guide.id)}>
             <span class="guide-card-number" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
             <div class="guide-card-body">
-              <div class="guide-card-topic">{guide.data.topic}</div>
+              <div class="guide-card-topic">{guide.data.kind === "update" ? "Update" : "Guide"} · {guide.data.topic}</div>
               <h3>{guide.data.title}</h3>
               <p>{guide.data.description}</p>
               <div class="guide-card-meta">
                 <span>{guideReadTime(guide.body)} min read</span>
                 <span>Updated <time datetime={(guide.data.updatedAt ?? guide.data.publishedAt).toISOString()}>{guideDate(guide.data.updatedAt ?? guide.data.publishedAt)}</time></span>
               </div>
-              <span class="guide-card-action">Read guide <span aria-hidden="true">→</span></span>
+              <span class="guide-card-action">Read article <span aria-hidden="true">→</span></span>
             </div>
             {guide.data.cover && <Image src={guide.data.cover.src} alt="" class="guide-card-image" width={Math.min(640, guide.data.cover.src.width)} widths={[420, 640, 840, 1200, 1536]} sizes="(max-width: 500px) calc(100vw - 66px), (max-width: 900px) calc(100vw - 96px), 420px" format="webp" quality={85} loading="lazy" />}
           </a>
         </article>
       ))}
-      {guides.length === 0 && <p class="guides-empty">Our first guide is on its way. You can get started with the <a href="/api/">API documentation</a>.</p>}
+      {guides.length === 0 && <p class="guides-empty">Our first article is on its way. You can get started with the <a href="/api/">API documentation</a>.</p>}
     </div>
   </section>
 
