@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.19.0](https://gitlab.com/c99e/nullsink/-/compare/v1.18.0...v1.19.0) (2026-09-12)
+
+### Features
+
+* **lightning:** support invoice-funded credit ([849e0eb](https://gitlab.com/c99e/nullsink/-/commit/849e0ebe56c022ce427bbe7ff9da1f6dd1669565))
+
+### Bug Fixes
+
+* **billing:** refund upfront refusals and reject native web fetch ([6af2291](https://gitlab.com/c99e/nullsink/-/commit/6af2291f9675d4b1c691684e7d48cc9717dab86a))
+* **pricing:** sync prices from models.dev ([b75d06d](https://gitlab.com/c99e/nullsink/-/commit/b75d06d910e4814ea0ebf7ce0683dc974c81c856))
+
 ## [1.18.0](https://gitlab.com/c99e/nullsink/-/compare/v1.17.1...v1.18.0) (2026-09-07)
 
 ### Features
