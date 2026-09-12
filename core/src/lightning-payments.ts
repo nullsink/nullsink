@@ -7,7 +7,7 @@ import { MSATS_PER_BTC, MSATS_PER_SAT } from "./rails/units";
 const CONCURRENCY = 5;
 const CAPACITY_TTL_MS = 15_000;
 const ALERT_INTERVAL_MS = 60_000;
-const UNRESOLVED_ALERT_MS = 30 * 60_000;
+const UNRESOLVED_GRACE_MS = 15 * 60_000;
 const MAX_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 type Issue = LndError["code"] | "paused" | "stale" | "low_capacity" | "busy";
 type Result = { order: PendingOrder; observation: InvoiceObservation } | { error: LndError["code"] };
@@ -217,14 +217,15 @@ export function makeLightningPayments(options: {
     if (!actionable) faultSince = undefined;
     else if (faultSince === undefined || at < faultSince) faultSince = at;
     if (at >= lastAlertAt && at - lastAlertAt < ALERT_INTERVAL_MS) return;
-    const oldest = orders.openOrders("lightning").reduce((age, order) => Math.max(age, at - order.created_at), 0);
+    const unresolved = orders.openOrders("lightning").some((order) =>
+      order.expires_at !== null && at - order.expires_at >= UNRESOLVED_GRACE_MS);
     const receiverAlert = actionable && (actionable === "wrong_node" || actionable === "missing_invoice" ||
       at - faultSince! >= ALERT_INTERVAL_MS);
     if (receiverAlert) options.onAlert(`LIGHTNING UNAVAILABLE: ${actionable}; inspect receiver and admission evidence`);
-    if (oldest >= UNRESOLVED_ALERT_MS)
-      options.onAlert("LIGHTNING UNRESOLVED: retained invoice is at least 30 minutes old; reconcile authoritative evidence, never age-delete");
+    if (unresolved)
+      options.onAlert("LIGHTNING UNRESOLVED: retained invoice is at least 15 minutes past expiry; reconcile authoritative evidence, never age-delete");
     // Repeat persistent faults inside status-check's journal lookback; no identifiers or node balances.
-    if (receiverAlert || oldest >= UNRESOLVED_ALERT_MS) lastAlertAt = at;
+    if (receiverAlert || unresolved) lastAlertAt = at;
   }
 
   function poll(): Promise<void> {

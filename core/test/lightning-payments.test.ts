@@ -574,12 +574,15 @@ test("missing history alerts without a grace period and exposes no payment assoc
   expect(messages.join()).not.toContain("ln-invoice-1");
 });
 
-test("overdue invoice alerts survive pause, retain ACCEPTED and stop after authoritative cancellation", async () => {
+test.each([15, 45])("%i-minute invoice alerts wait until 15 minutes past expiry, survive pause and retain ACCEPTED", async (expiryMinutes) => {
   const messages: string[] = [];
   const f = fixture({ enabled: false, onAlert: (message) => messages.push(message) });
-  f.add(1);
+  f.add(1, { expires_at: NOW + expiryMinutes * 60_000 });
   f.observed.set(1, { state: "pending", detected: true });
   f.advance(30 * 60_000 - 1);
+  await f.worker.poll();
+  expect(messages).toEqual([]);
+  f.advance((expiryMinutes - 15) * 60_000);
   await f.worker.poll();
   expect(messages).toEqual([]);
   f.advance(1);

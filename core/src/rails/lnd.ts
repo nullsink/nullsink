@@ -4,7 +4,7 @@
 import type { Incoming } from "./types";
 import { MSATS_PER_SAT } from "./units";
 
-export const LIGHTNING_INVOICE_SECONDS = 15 * 60;
+export const LIGHTNING_INVOICE_SECONDS = 45 * 60;
 const MAX_INVOICE_LENGTH = 8_192;
 const MAX_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 

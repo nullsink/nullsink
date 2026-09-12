@@ -132,7 +132,7 @@ The existing ten-minute `status-check.timer` pages through its usual alert sink:
 | Marker | Response |
 | --- | --- |
 | `LIGHTNING UNAVAILABLE` | Inspect the bounded reason in the local payments journal. Check unlock/sync/TLS/private access, then capacity. Wrong-node or missing-invoice incidents require repair before a deliberate payments restart acknowledges the latch. Never point outstanding orders at a replacement node. |
-| `LIGHTNING UNRESOLVED` | A retained invoice is at least 30 minutes old. Compare its local mapping with authoritative node evidence; OPEN/ACCEPTED or missing evidence cannot be deleted because time elapsed. |
+| `LIGHTNING UNRESOLVED` | A retained invoice is at least 15 minutes past its stored expiry (60 minutes after creation for new invoices; 30 minutes for legacy 15-minute invoices). Compare its local mapping with authoritative node evidence; OPEN/ACCEPTED or missing evidence cannot be deleted because time elapsed. |
 | `CREDIT OUTBOX STALLED` | Existing ten-minute outbox-age alert: repair the ledger/credit socket and verify duplicate-safe delivery. Do not reissue customer credit manually. |
 
 Receiver/capacity faults persisting one minute emit a marker; identity/history

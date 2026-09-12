@@ -17,7 +17,10 @@ invoices fails startup. Repair a wrong-node or missing-invoice incident before
 restarting to acknowledge it; a full successful reconciliation is still required.
 No production configuration is enabled by this implementation checkpoint.
 
-Invoices last 15 minutes. `/buy` rounds the quote up to whole sats and stores exact
+New invoices last 45 minutes; existing invoices retain their original expiry.
+The quoted exchange rate stays fixed for that window, and outstanding invoices
+continue to count against admission slots and receiving-capacity reservations.
+`/buy` rounds the quote up to whole sats and stores exact
 msat, payment hash and LND's expiry before returning the invoice. Quote and open
 status responses identify `rail` and `payment_kind`. Lightning status can be scoped
 by `{hash, payment_ref}`; address rails retain `{hash, address}`. Closed status is
@@ -43,3 +46,5 @@ Partial MPP across expiry, backup/recovery and mainnet liquidity qualification
 remain external gates. Keep admission off
 until those checks pass. Before rolling back to a binary without Lightning,
 pause creation and drain all invoices and credit obligations first.
+The same drain is required before rolling back to the earlier 15-minute client:
+its lookup validator rejects 45-minute invoices, even after their display expiry.
