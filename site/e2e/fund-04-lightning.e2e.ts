@@ -78,7 +78,11 @@ test.describe("Fund Lightning", () => {
     await expect(page.locator("[data-stage='pay']")).toBeVisible();
     await expect(page.locator("[data-quote-address-label]")).toHaveText("Lightning invoice");
     await expect(page.locator("[data-quote-address]")).toHaveText(quote.pay_to);
-    await expect(page.locator("[data-quote-amount-value]")).toHaveText(quote.amount);
+    expect(quote).toMatchObject({ amount: "0.00016177000", unit: "BTC" });
+    await expect(page.locator("[data-quote-amount]")).toHaveText("16177 sats");
+    await expect(page.locator("[data-copy-amount]")).toHaveText("Copy sats");
+    await page.locator("[data-copy-amount]").click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __fundCopied: string }).__fundCopied)).toBe("16177");
     await expect(page.locator("[data-copy-address]")).toHaveText("Copy invoice");
     await page.locator("[data-copy-address]").click();
     await expect.poll(() => page.evaluate(() => (window as unknown as { __fundCopied: string }).__fundCopied)).toBe(quote.pay_to);
@@ -104,6 +108,7 @@ test.describe("Fund Lightning", () => {
     await expect(page.locator("[data-detected-summary]")).toContainText(/do not resend/i);
     await expect(page.locator("[data-detected-confirmations-row]")).toBeHidden();
     await expect(page.locator("[data-detected-amount-row]")).toBeHidden();
+    await expect(page.locator("[data-detected-expected]")).toHaveText("16177 sats");
     await expectNoReusableInstructions(page);
     await expect(page.locator("[data-stage='complete']")).toBeHidden();
 

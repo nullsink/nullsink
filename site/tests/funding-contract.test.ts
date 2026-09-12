@@ -6,6 +6,7 @@ import {
   asFailure,
   balanceFailureMessage,
   formatTimeLeft,
+  paymentAmountDisplay,
   quoteFailureMessage,
   quoteOutcomeIsAmbiguous,
   recoveryStatusDetail,
@@ -462,6 +463,14 @@ describe("money-safe local state rules", () => {
 });
 
 describe("funding presentation decisions", () => {
+  test("Lightning displays exact satoshis while on-chain amounts retain their units", () => {
+    expect(paymentAmountDisplay("0.00002846000", "BTC", "lightning_invoice")).toEqual({ amount: "2846", unit: "sats" });
+    expect(paymentAmountDisplay("0.00000000001", "BTC", "lightning_invoice")).toEqual({ amount: "0.001", unit: "sats" });
+    expect(paymentAmountDisplay("1.00000001000", "BTC", "lightning_invoice")).toEqual({ amount: "100000001", unit: "sats" });
+    expect(paymentAmountDisplay("0.00002846", "BTC", "address")).toEqual({ amount: "0.00002846", unit: "BTC" });
+    expect(paymentAmountDisplay("0.125000000000", "XMR", "address")).toEqual({ amount: "0.125000000000", unit: "XMR" });
+  });
+
   const failure = (kind: ApiFailure["kind"], code: string, retryAfterSec?: number): ApiFailure => ({
     kind,
     code,
