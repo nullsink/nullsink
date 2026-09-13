@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.20.2](https://gitlab.com/c99e/nullsink/-/compare/v1.20.1...v1.20.2) (2026-09-13)
+
+### Bug Fixes
+
+* **lightning:** use native block notifications and clarify sync failures ([f5d550d](https://gitlab.com/c99e/nullsink/-/commit/f5d550de0c10bbfa329e849fb3806bce0b1d3f12))
+
 ## [1.20.1](https://gitlab.com/c99e/nullsink/-/compare/v1.20.0...v1.20.1) (2026-09-12)
 
 ### Bug Fixes
