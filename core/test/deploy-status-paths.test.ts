@@ -108,7 +108,8 @@ test("status check keeps a manual Lightning pause quiet", () => {
   expect(result.output).not.toContain("WARN ");
 });
 
-test.each(["LIGHTNING UNAVAILABLE: low_capacity", "LIGHTNING UNRESOLVED: overdue", "CREDIT OUTBOX STALLED"])(
+test.each(["LIGHTNING UNAVAILABLE: low_capacity", "LIGHTNING UNAVAILABLE: not_synced", "LIGHTNING UNAVAILABLE: unavailable",
+  "LIGHTNING UNRESOLVED: overdue", "CREDIT OUTBOX STALLED"])(
   "status check pages on %s without forwarding raw journal content", (marker) => {
     const result = paymentsJournalStatus(`[poll] ${marker}\nprivate invoice/payment hash must stay on box`);
     expect(result.code, result.output).toBe(1);

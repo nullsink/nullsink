@@ -22,5 +22,8 @@ bitcoind.rpchost=127.0.0.1:38332
 # Pair this identity with the Bitcoin RPC allowlist in lightning-operations.md; rpcauth alone is unrestricted.
 bitcoind.rpcuser=nullsink-lnd
 bitcoind.rpcpass=REPLACE_WITH_NODE_LOCAL_RPC_PASSWORD
-# Supported RPC notifications avoid adding another remotely reachable ZMQ service.
-bitcoind.rpcpolling=true
+# Native Core notifications on this host; match the publishers in lightning-operations.md.
+# ZMQ stays loopback and requires no firewall opening. RPC remains necessary for backend queries.
+bitcoind.rpcpolling=false
+bitcoind.zmqpubrawblock=tcp://127.0.0.1:28332
+bitcoind.zmqpubrawtx=tcp://127.0.0.1:28333

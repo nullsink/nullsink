@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createPaymentsHandler, type PaymentsHandlerDeps } from "../src/payments-handler";
 import { openOrderStore, type OrdersStore } from "../src/ledger/orders";
 import { MSATS_PER_BTC, MSATS_PER_SAT, SATS_PER_BTC } from "../src/rails/units";
+import { LndError } from "../src/rails/lnd";
 import type { PaymentInstructions, RailView } from "../src/rails/types";
 
 const HASH = "a".repeat(64);
@@ -126,6 +127,8 @@ test("a reservation using the last slot is held through creation and released af
 test("receiver failure and instruction-kind mismatch release admission without exposing or storing instructions", async () => {
   for (const createPayment of [
     async (): Promise<PaymentInstructions> => { throw new Error("receiver unavailable"); },
+    async (): Promise<PaymentInstructions> => { throw new LndError("not_synced"); },
+    async (): Promise<PaymentInstructions> => { throw new LndError("unavailable"); },
     async (): Promise<PaymentInstructions> => ({ paymentKind: "address", address: "wrong", orderIndex: 42 }),
   ]) {
     const f = fixture({}, { createPayment });
