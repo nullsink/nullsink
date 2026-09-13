@@ -186,7 +186,7 @@ test.each(["missing_invoice", "wrong_node"] as const)("%s requires repair and pr
   expect(restarted.available()).toBe(true);
 });
 
-test("getInfo identity failure aborts before any invoice read; unsynced receiver also pauses reconciliation", async () => {
+test("getInfo identity failure aborts before any invoice read", async () => {
   const f = fixture();
   f.add(1);
   f.observed.set(1, settled(1));
@@ -194,10 +194,52 @@ test("getInfo identity failure aborts before any invoice read; unsynced receiver
   await f.worker.poll();
   expect(f.watches).toEqual([]);
   expect(f.orders.openCount()).toBe(1);
-  f.receiver.getInfo = async () => ({ ready: false });
+  expect(f.worker.status()).toEqual({ issue: "wrong_node" });
+});
+
+test.each(["not_synced", "unavailable"] as const)("%s retains orders, closes admission, alerts after the same grace and recovers once", async (code) => {
+  const messages: string[] = [];
+  const wakes: number[] = [];
+  const f = fixture({ onAlert: (message) => messages.push(message), onEnqueued: (count) => wakes.push(count) });
+  f.add(1);
   await f.worker.poll();
+  expect(f.worker.available()).toBe(true);
+  f.watches.length = 0;
+  let channelReads = 0;
+  f.receiver.listChannels = async () => { channelReads++; return [channel()]; };
+  f.observed.set(1, settled(1));
+  f.receiver.getInfo = async () => {
+    if (code === "unavailable") throw new LndError("unavailable");
+    return { ready: false };
+  };
+  const retained = f.orders.openOrders("lightning");
+  await f.worker.poll();
+  expect(f.worker.status()).toEqual({ issue: code });
+  expect(f.worker.available()).toBe(false);
+  expect(f.worker.reserve(1000)).toBeUndefined();
+  f.advance(59_999);
+  await f.worker.poll();
+  expect(messages).toEqual([]);
+  f.advance(1);
+  await f.worker.poll();
+  expect(messages).toEqual([`LIGHTNING UNAVAILABLE: ${code}; inspect receiver and admission evidence`]);
+  expect(f.orders.openOrders("lightning")).toEqual(retained);
+  expect(f.orders.unackedCreditCount()).toBe(0);
   expect(f.watches).toEqual([]);
-  expect(f.orders.openCount()).toBe(1);
+  expect(channelReads).toBe(0);
+
+  f.receiver.getInfo = async () => ({ ready: true });
+  await f.worker.poll();
+  expect(f.worker.status()).toEqual({ issue: null });
+  expect(f.worker.available()).toBe(true);
+  expect(f.orders.openCount()).toBe(0);
+  expect(f.orders.unackedCreditCount()).toBe(1);
+  await f.worker.poll();
+  expect(f.watches).toHaveLength(1);
+  expect(f.orders.listRevenue()).toHaveLength(1);
+  expect(f.orders.unackedCreditCount()).toBe(1);
+  expect(wakes).toEqual([1]);
+  expect(messages).toHaveLength(1);
 });
 
 test("a wrong-node observation invalidates every terminal result in its batch", async () => {
@@ -551,15 +593,15 @@ test("intentional pause is quiet but persistent receiver failures still alert", 
 test("changing failure reasons cannot indefinitely postpone an outage alert", async () => {
   const messages: string[] = [];
   const f = fixture({ onAlert: (message) => messages.push(message) });
-  f.receiver.listChannels = async () => [];
+  f.receiver.getInfo = async () => ({ ready: false });
   await f.worker.poll();
   f.advance(30_000);
   f.receiver.getInfo = async () => { throw new LndError("unavailable"); };
   await f.worker.poll();
   f.advance(30_000);
-  f.receiver.getInfo = async () => ({ ready: true });
+  f.receiver.getInfo = async () => ({ ready: false });
   await f.worker.poll();
-  expect(messages).toEqual(["LIGHTNING UNAVAILABLE: low_capacity; inspect receiver and admission evidence"]);
+  expect(messages).toEqual(["LIGHTNING UNAVAILABLE: not_synced; inspect receiver and admission evidence"]);
 });
 
 test("missing history alerts without a grace period and exposes no payment association", async () => {

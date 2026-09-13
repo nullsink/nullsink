@@ -139,7 +139,7 @@ export function makeLightningPayments(options: {
   async function run(): Promise<void> {
     const startedGeneration = generation;
     try {
-      if (!(await receiver.getInfo()).ready) { invalidate("unavailable"); return; }
+      if (!(await receiver.getInfo()).ready) { invalidate("not_synced"); return; }
       const initial = orders.openOrders("lightning");
       if (initial.length > MAX_LIGHTNING_OPEN_ORDERS) { invalidate("busy"); return; }
       const results: Result[] = [];

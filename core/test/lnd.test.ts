@@ -76,8 +76,18 @@ test("sync readiness is explicit and a lagging node cannot mint an invoice", asy
   expect(await rig().client.getInfo()).toEqual({ ready: true });
   const { client, calls } = rig({ "/v1/getinfo": { ...INFO, synced_to_chain: false } });
   expect(await client.getInfo()).toEqual({ ready: false });
-  await expect(client.createInvoice(2001)).rejects.toMatchObject({ code: "unavailable" });
+  await expect(client.createInvoice(2001)).rejects.toMatchObject({ code: "not_synced", message: "LND not_synced" });
   expect(calls.every(({ url }) => url.pathname === "/v1/getinfo")).toBe(true);
+});
+
+test.each([
+  new Error("private connection details"),
+  new Response("private receiver details", { status: 503 }),
+])("failed readiness requests cannot mint an invoice and remain unavailable: %j", async (failure) => {
+  const { client, calls } = rig({ "/v1/getinfo": failure });
+  await expect(client.createInvoice(2001)).rejects.toMatchObject({ code: "unavailable", message: "LND unavailable" });
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.url.pathname).toBe("/v1/getinfo");
 });
 
 test.each([

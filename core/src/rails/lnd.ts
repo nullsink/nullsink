@@ -9,7 +9,7 @@ const MAX_INVOICE_LENGTH = 8_192;
 const MAX_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 
 export class LndError extends Error {
-  constructor(readonly code: "unavailable" | "invalid_response" | "wrong_node" | "missing_invoice") {
+  constructor(readonly code: "unavailable" | "not_synced" | "invalid_response" | "wrong_node" | "missing_invoice") {
     super(`LND ${code}`); // Never include node response bodies, invoices, credentials or customer data.
   }
 }
@@ -149,7 +149,7 @@ export function makeLnd(options: LndOptions) {
 
   async function createInvoice(amountSats: number): Promise<LightningInvoice> {
     const expectedMsat = safe(safe(amountSats, true) * MSATS_PER_SAT, true);
-    if (!(await getInfo()).ready) throw new LndError("unavailable");
+    if (!(await getInfo()).ready) throw new LndError("not_synced");
     const result = object(await request("/v1/invoices", {
       memo: "nullsink", value: String(amountSats), expiry: String(LIGHTNING_INVOICE_SECONDS), private: true,
     }));

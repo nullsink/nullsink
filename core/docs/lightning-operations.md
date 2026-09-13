@@ -42,13 +42,20 @@ Add these global settings to `bitcoin.conf` (outside its network sections):
 ```ini
 # Keep existing RPC users unchanged; restrict only this new backend identity.
 rpcwhitelistdefault=0
-rpcwhitelist=nullsink-lnd:estimatesmartfee,getblock,getblockchaininfo,getblockhash,getblockheader,getdeploymentinfo,getinfo,getmempoolinfo,getnetworkinfo,getnodeaddresses,getpeerinfo,getrawmempool,getrawtransaction,gettxout,gettxspendingprevout,sendrawtransaction,submitpackage,testmempoolaccept,uptime
+rpcwhitelist=nullsink-lnd:estimatesmartfee,getblock,getblockchaininfo,getblockhash,getblockheader,getdeploymentinfo,getinfo,getmempoolinfo,getnetworkinfo,getnodeaddresses,getpeerinfo,getrawmempool,getrawtransaction,gettxout,gettxspendingprevout,getzmqnotifications,sendrawtransaction,submitpackage,testmempoolaccept,uptime
+
+# Native notifications to LND on the same host; match lnd.conf.example.
+zmqpubrawblock=tcp://127.0.0.1:28332
+zmqpubrawtx=tcp://127.0.0.1:28333
 ```
 
 Use one complete whitelist line per identity: repeated lines intersect. This list
 matches the pinned LND backend, including polling, pruned-block discovery and
 transaction/package submission. `getinfo` is an intentional compatibility probe:
 the client needs Core's method-not-found response before trying `getnetworkinfo`.
+`getzmqnotifications` is a read-only [ZMQ startup check in pinned LND](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/chainreg/chainregistry.go#L441-L458).
+Without this permission, LND can open ZMQ subscribers then exit with HTTP 403
+before chain control completes, as observed during staging qualification.
 Restart Bitcoin Core after the change. Verify LND sync, fee estimation and channel
 funding, and verify its credential receives HTTP 403 for `listwallets` and
 `getwalletinfo`; the existing watch-only rail must still work with its own user.
@@ -59,9 +66,18 @@ for whitelist defaults and intersection behavior, and the pinned
 and [btcwallet backend](https://github.com/btcsuite/btcwallet/blob/v0.16.19/chain/bitcoind_client.go)
 when requalifying the method list.
 
-The template uses signet RPC port 38332 and RPC polling. Review the single
-app-peer REST rule in `node-box/nftables.conf`, enabling it only after wallet
-initialization below; gRPC remains loopback.
+The template uses signet RPC port 38332 plus Core's native ZMQ block/transaction
+notifications, as documented by [LND](https://docs.lightning.engineering/lightning-network-tools/lnd/run-lnd)
+and [BTCPay](https://github.com/btcpayserver/btcpayserver-docker/blob/master/docker-compose-generator/docker-fragments/bitcoin-lnd.yml).
+Core and LND share the host and network namespace: Core publishes `rawblock` on
+`tcp://127.0.0.1:28332` and `rawtx` on `tcp://127.0.0.1:28333`; LND subscribes to
+the same endpoints with `bitcoind.rpcpolling=false`. RPC still supplies backend
+queries, fee estimates and transaction submission. Keep the existing pruning,
+RPC authorization and wallet settings. No bridge or extra daemon is needed.
+ZMQ has no authentication; these listeners must stay loopback with no public or
+WireGuard firewall opening. Review the single app-peer REST rule in
+`node-box/nftables.conf`, enabling it only after wallet initialization below;
+gRPC remains loopback.
 The [pinned LND config](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/sample-lnd.conf)
 defines these network, listener, TLS and backend options.
 
@@ -78,6 +94,62 @@ prefix for subsequent node-local commands below, including `unlock` after restar
 unlock; a reboot may keep receiving unavailable until the owner responds. Monitor
 that outage through the app alerts and the host's existing dead-man coverage.
 Changing network requires a separate wallet/datadir and fresh qualification.
+
+## Migrate an existing receiver from RPC polling
+
+Arrange a signet maintenance window with the wallet owner available to unlock
+LND. Pause admission as described below and privately save both installed configs
+with their ownership/modes. Record Core's current chain/pruning state and LND's
+identity, height and `synced_to_chain`. Check `sudo ss -ltnp` for port conflicts
+before reserving 28332/28333; if occupied by another service, choose two free
+loopback ports and change both configurations together.
+
+Merge the two Core publisher lines above into `/var/lib/bitcoind/bitcoin.conf`;
+in `/etc/nullsink-lnd/lnd.conf`, replace `bitcoind.rpcpolling=true` with `false`
+and add the two matching `bitcoind.zmqpubraw*` lines from the template. Check
+service arguments and included configs for overrides or duplicate options.
+Add only `getzmqnotifications` to the existing `nullsink-lnd` RPC whitelist line;
+retain its other restrictions and the existing credentials, listeners, pruning
+and datadirs.
+This migration uses the existing LND wallet: do not run `create` or restore a
+wallet/database backup.
+
+```sh
+sudo systemctl stop lnd
+sudo systemctl restart bitcoind
+sudo -u nullsink bitcoin-cli -datadir=/var/lib/bitcoind getblockchaininfo
+sudo -u nullsink bitcoin-cli -datadir=/var/lib/bitcoind -rpcuser=nullsink-lnd -stdinrpcpass getzmqnotifications
+```
+
+Wait for Core RPC readiness and confirm the expected chain with
+`initialblockdownload=false`. `getzmqnotifications` must report `pubrawblock` and
+`pubrawtx` at the two loopback addresses, and `ss -ltnp` must show those listeners
+only on `127.0.0.1`. For the second command, enter the existing LND RPC password
+at the hidden prompt. This preflight must succeed with LND's restricted identity;
+success using Core's operator cookie alone does not verify LND's startup access.
+Then start and unlock the same receiver:
+
+```sh
+sudo systemctl start lnd
+sudo -u nullsink-lnd lncli --lnddir=/var/lib/nullsink-lnd --network=signet unlock
+sudo -u nullsink-lnd lncli --lnddir=/var/lib/nullsink-lnd --network=signet getinfo
+```
+
+Retain dated staging evidence of native ZMQ startup in LND's journal and Core/LND
+block progress across restart/reconnection, recording actual observed block counts,
+tip heights/hashes, notification lag and `synced_to_chain=false` intervals.
+Transient sync transitions remain possible. Confirm sync, node identity, channel
+and API health, the watch-only Bitcoin rail and RPC denials above, and that
+payments reconciliation resumes.
+Qualify an issued invoice through the restart under the existing staging payment
+procedure before restoring the previous admission setting. This transport change
+does not establish mainnet qualification or change application invoice polling.
+
+If qualification fails, keep admission paused, stop LND, restore both saved
+configs with their original ownership/modes, restart Core and wait for its RPC,
+then start and owner-unlock LND. Verify the previous RPC polling backend and
+reconciliation recover. Roll back configurations only; retain current wallet and
+channel state.
 
 ## Give payments only its four RPCs
 
@@ -134,6 +206,12 @@ The existing ten-minute `status-check.timer` pages through its usual alert sink:
 | `LIGHTNING UNAVAILABLE` | Inspect the bounded reason in the local payments journal. Check unlock/sync/TLS/private access, then capacity. Wrong-node or missing-invoice incidents require repair before a deliberate payments restart acknowledges the latch. Never point outstanding orders at a replacement node. |
 | `LIGHTNING UNRESOLVED` | A retained invoice is at least 15 minutes past its stored expiry (60 minutes after creation for new invoices; 30 minutes for legacy 15-minute invoices). Compare its local mapping with authoritative node evidence; OPEN/ACCEPTED or missing evidence cannot be deleted because time elapsed. |
 | `CREDIT OUTBOX STALLED` | Existing ten-minute outbox-age alert: repair the ledger/credit socket and verify duplicate-safe delivery. Do not reissue customer credit manually. |
+
+The local journal reason `not_synced` means the expected node answered successfully
+but reported `synced_to_chain=false`; it can occur during normal sync transitions.
+`unavailable` means a request or other unexpected reconciliation failure; it includes
+HTTP, connection, TLS and timeout errors. Both keep admission closed until
+reconciliation and capacity evidence recover.
 
 Receiver/capacity faults persisting one minute emit a marker; identity/history
 incidents emit without that grace. Markers repeat at most once a minute while
