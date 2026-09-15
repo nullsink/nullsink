@@ -107,17 +107,19 @@ export function makeBuy(d: PaymentsEndpointDeps) {
       metrics.recordReject("orders"); // at the open-order cap, reservation gate
       return deny(503, "busy_try_later");
     }
-    const releaseLightning = r.paymentKind === "lightning_invoice"
+    const lightningReservation = r.paymentKind === "lightning_invoice"
       ? lightningAdmission?.reserve(expectedAtomic)
       : undefined;
-    if (r.paymentKind === "lightning_invoice" && !releaseLightning) return deny(503, "rail_unavailable");
+    if (r.paymentKind === "lightning_invoice" && !lightningReservation) return deny(503, "rail_unavailable");
     pendingCreates++;
     try {
       let instructions;
       try {
-        // Only the amount crosses into receiver creation. Labels/descriptions are fixed inside the rail;
+        // The ticket already binds the exact quoted amount. Receiver descriptions are fixed;
         // the temporary payment-to-key association belongs exclusively to pending.db.
-        instructions = await r.createPayment(expectedAtomic);
+        instructions = r.paymentKind === "lightning_invoice"
+          ? await lightningReservation!.create()
+          : await r.createPayment(expectedAtomic);
         if (instructions.paymentKind !== r.paymentKind) throw new Error("payment instruction kind mismatch");
       } catch (err) {
         log.warn("buy", `createPayment failed: ${log.errMsg(err)}`);
@@ -143,7 +145,7 @@ export function makeBuy(d: PaymentsEndpointDeps) {
         MAX_OPEN_ORDERS,
       );
       if (!claimed) {
-        log.warn("buy", `slot race lost at cap; orphaned order index ${instructions.orderIndex}`);
+        log.warn("buy", "slot race lost at cap; created payment could not be retained");
         metrics.recordReject("orders"); // cross-process claim lost at the cap
         return deny(503, "busy_try_later");
       }
@@ -163,7 +165,7 @@ export function makeBuy(d: PaymentsEndpointDeps) {
       });
     } finally {
       pendingCreates--;
-      releaseLightning?.();
+      lightningReservation?.release();
     }
   };
 }

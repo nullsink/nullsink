@@ -14,7 +14,7 @@ import { deny } from "./http";
 import { makeOrderStatus } from "./ledger/orderstatus";
 import { settle } from "./ledger/settle";
 import { makeSocketSender, drainCreditOutboxOverSocket, oldestUnackedAgeMs, makeCreditDrain } from "./credit-sender";
-import { selectRails, type PayRail } from "./rails";
+import { selectRails } from "./rails";
 import type { Incoming, AddressPayRail } from "./rails/types";
 import { makeLnd, type LndOptions } from "./rails/lnd";
 import { makeLightningRail } from "./rails/lightning";
@@ -89,13 +89,13 @@ const orderStatus = makeOrderStatus();
 
 // Pay rail — the payment backend (per-order deposit detection + the quote source), selected by env. PAY_RAILS is
 // a comma list of active rails; the FIRST is the /buy default. Fail fast on an unknown name.
-const rails: Map<string, PayRail> = (() => {
+const { rails, lightningReceiver } = (() => {
   try {
     const names = process.env.PAY_RAILS ?? process.env.PAY_RAIL ?? "monero";
     const wantsLightning = names.split(",").some((name) => name.trim() === "lightning");
     if (!wantsLightning && orders.openOrders("lightning").length > 0)
       throw new Error("pending Lightning invoices require PAY_RAILS=lightning; pause admission instead of removing the rail");
-    if (!wantsLightning) return selectRails(names);
+    if (!wantsLightning) return { rails: selectRails(names), lightningReceiver: undefined };
     const required = (name: string): string => {
       const value = process.env[name];
       if (!value) throw new Error(`missing ${name}`);
@@ -109,7 +109,7 @@ const rails: Map<string, PayRail> = (() => {
       tlsCertificate: readFileSync(required("LND_TLS_CERT_PATH"), "utf8"),
       macaroonHex: readFileSync(required("LND_MACAROON_PATH")).toString("hex"),
     });
-    return selectRails(names, makeLightningRail(receiver));
+    return { rails: selectRails(names, makeLightningRail()), lightningReceiver: receiver };
   } catch (e) {
     log.error("boot", log.errMsg(e));
     process.exit(1);
@@ -123,12 +123,12 @@ log.info("boot", `pay rails: ${[...rails.keys()].join(", ")} (default ${DEFAULT_
 // the worker's latched incident; a complete fresh pass is still required before purchases can resume.
 const admissionEnv = process.env.LIGHTNING_ADMISSION_ENABLED ?? "false";
 if (admissionEnv !== "true" && admissionEnv !== "false") throw new Error("invalid LIGHTNING_ADMISSION_ENABLED");
-const lightningRail = rails.get("lightning");
-const lightning = lightningRail?.paymentKind === "lightning_invoice" ? makeLightningPayments({
-  receiver: lightningRail.receiver, orders, maxOpenOrders: MAX_OPEN_ORDERS,
+const lightning = lightningReceiver ? makeLightningPayments({
+  receiver: lightningReceiver, orders, maxOpenOrders: MAX_OPEN_ORDERS,
   enabled: admissionEnv === "true",
   onEnqueued(count) { metrics.recordCredit("enqueued", count); wakeCredit(); },
   onAlert(message) { log.error("poll", message); },
+  onSyncRecovered(durationMs) { log.info("poll", `Lightning sync recovered; observed transition lasted ${Math.round(durationMs)}ms between checks`); },
 }) : undefined;
 
 const handler = createPaymentsHandler({

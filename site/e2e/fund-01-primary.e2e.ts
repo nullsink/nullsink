@@ -65,6 +65,7 @@ test.describe("Fund primary paths", () => {
       page.locator("[data-copy-key]"),
       page.locator("[data-saved-input]"),
       page.locator("[data-continue-button]"),
+      page.locator("[data-edit-from-save]"),
       page.locator("[data-clear-from-save]"),
     ]) {
       await page.keyboard.press("Tab");

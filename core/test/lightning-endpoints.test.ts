@@ -3,7 +3,7 @@ import { createPaymentsHandler, type PaymentsHandlerDeps } from "../src/payments
 import { openOrderStore, type OrdersStore } from "../src/ledger/orders";
 import { MSATS_PER_BTC, MSATS_PER_SAT, SATS_PER_BTC } from "../src/rails/units";
 import { LndError } from "../src/rails/lnd";
-import type { PaymentInstructions, RailView } from "../src/rails/types";
+import type { LightningPayRail, PaymentInstructions, RailView } from "../src/rails/types";
 
 const HASH = "a".repeat(64);
 const PAYMENT_REF = "b".repeat(64);
@@ -19,7 +19,12 @@ const post = (path: string, body: unknown) => new Request(`https://payments.inva
 const buy = () => post("/buy", { hash: HASH, credit_usd: 2, rail: "lightning" });
 const status = (body: unknown = { hash: HASH, payment_ref: PAYMENT_REF }) => post("/order-status", body);
 
-function fixture(over: Partial<PaymentsHandlerDeps> = {}, railOver: Partial<RailView> = {}) {
+const invoiceInstructions = (): PaymentInstructions => ({
+  paymentKind: "lightning_invoice", address: INVOICE, orderIndex: 42, paymentRef: PAYMENT_REF, expiresAt: EXPIRES_AT,
+});
+
+function fixture(over: Partial<PaymentsHandlerDeps> = {}, railOver: Partial<LightningPayRail> = {},
+  create: (expected: number) => Promise<PaymentInstructions> = async () => invoiceInstructions()) {
   const orders = openOrderStore(":memory:");
   stores.push(orders);
   const created: number[] = [];
@@ -27,10 +32,6 @@ function fixture(over: Partial<PaymentsHandlerDeps> = {}, railOver: Partial<Rail
   const rail: RailView = {
     name: "lightning", paymentKind: "lightning_invoice", scale: MSATS_PER_BTC,
     unit: "BTC", confirmations: 0, rateUsd: async () => RATE,
-    createPayment: async (expected) => {
-      created.push(expected);
-      return { paymentKind: "lightning_invoice", address: INVOICE, orderIndex: 42, paymentRef: PAYMENT_REF, expiresAt: EXPIRES_AT };
-    },
     paymentUri: (invoice) => `lightning:${invoice}`,
     ...railOver,
   };
@@ -38,7 +39,10 @@ function fixture(over: Partial<PaymentsHandlerDeps> = {}, railOver: Partial<Rail
     orders, rails: new Map([["lightning", rail]]), defaultRail: "lightning",
     margin: 1.15, buyMinUsd: 2, buyMaxUsd: 100, orderTtlMs: 60_000,
     maxOpenOrders: 1_000, maxBuyBodyBytes: 4_096,
-    lightningAdmission: { available: () => true, reserve: () => () => { releases++; } },
+    lightningAdmission: { available: () => true, reserve: (expected) => ({
+      create: async () => { created.push(expected); return create(expected); },
+      release: () => { releases++; },
+    }) },
     ...over,
   };
   return { orders, rail, deps, created, releases: () => releases, handler: createPaymentsHandler(deps) };
@@ -84,7 +88,7 @@ test("Lightning creation fails closed when admission is missing or paused; /rail
 
 test("admission is reserved after the rate await, so a capacity change cannot mint an unreserved invoice", async () => {
   let ready = true;
-  const f = fixture({ lightningAdmission: { available: () => ready, reserve: () => ready ? () => {} : undefined } }, {
+  const f = fixture({ lightningAdmission: { available: () => ready, reserve: () => ready ? { create: async () => invoiceInstructions(), release: () => {} } : undefined } }, {
     rateUsd: async () => { ready = false; return RATE; },
   });
   const res = await f.handler(buy());
@@ -106,13 +110,16 @@ test("a reservation using the last slot is held through creation and released af
       if (reserved) return undefined;
       reserved = true;
       markReserved();
-      return () => { expect(f.orders.openCount()).toBe(1); reserved = false; };
+      return {
+        create: async () => {
+          calls++;
+          await pending;
+          expect(reserved).toBe(true);
+          return invoiceInstructions();
+        },
+        release: () => { expect(f.orders.openCount()).toBe(1); reserved = false; },
+      };
     },
-  } }, { createPayment: async (): Promise<PaymentInstructions> => {
-    calls++;
-    await pending;
-    expect(reserved).toBe(true);
-    return { paymentKind: "lightning_invoice", address: INVOICE, orderIndex: 42, paymentRef: PAYMENT_REF, expiresAt: EXPIRES_AT };
   } });
   const first = f.handler(buy());
   await onReservation;
@@ -124,6 +131,74 @@ test("a reservation using the last slot is held through creation and released af
   expect(reserved).toBe(false);
 });
 
+test.each(["lightning", "bitcoin"])("a pending %s create occupies the global slot for every rail", async (firstRail) => {
+  let finish!: () => void;
+  let markCreating!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const creating = new Promise<void>((resolve) => { markCreating = resolve; });
+  let creates = 0;
+  const f = fixture({ maxOpenOrders: 2 }, {}, async () => {
+    creates++;
+    markCreating();
+    await pending;
+    return invoiceInstructions();
+  });
+  // Lightning's durable cap leaves one slot for address rails; consume that slot first.
+  f.orders.tryAddOrder({ rail: "bitcoin", order_index: 9, address: "bc1qexisting", hash: HASH,
+    expected_atomic: 10_000, credit_micros: 2_000_000, received_atomic: 0,
+    created_at: Date.now(), rate_usd: RATE }, 2);
+  f.deps.rails.set("bitcoin", {
+    name: "bitcoin", paymentKind: "address", scale: SATS_PER_BTC, unit: "BTC", confirmations: 3,
+    rateUsd: async () => RATE, paymentUri: (address) => `bitcoin:${address}`,
+    createPayment: async () => {
+      creates++;
+      markCreating();
+      await pending;
+      return { paymentKind: "address", address: "bc1qexample", orderIndex: 1 };
+    },
+  });
+  const first = f.handler(post("/buy", { hash: HASH, credit_usd: 2, rail: firstRail }));
+  await creating;
+  const secondRail = firstRail === "lightning" ? "bitcoin" : "lightning";
+  const second = await f.handler(post("/buy", { hash: HASH, credit_usd: 2, rail: secondRail }));
+  expect(second.status).toBe(503);
+  expect(await second.json()).toEqual({ error: "busy_try_later" });
+  expect(creates).toBe(1);
+  finish();
+  expect((await first).status).toBe(200);
+  expect(f.orders.openCount()).toBe(2);
+  expect(f.releases()).toBe(firstRail === "lightning" ? 1 : 0);
+});
+
+test("a valid invoice is durably retained when admission closes after its request was dispatched", async () => {
+  let ready = true;
+  let released = false;
+  let finish!: () => void;
+  let markDispatched!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const dispatched = new Promise<void>((resolve) => { markDispatched = resolve; });
+  const f = fixture({ lightningAdmission: {
+    available: () => ready,
+    reserve: () => ({
+      create: async () => {
+        markDispatched();
+        await pending;
+        expect(released).toBe(false);
+        return invoiceInstructions();
+      },
+      release: () => { expect(f.orders.openCount()).toBe(1); released = true; },
+    }),
+  } });
+  const first = f.handler(buy());
+  await dispatched;
+  ready = false;
+  expect((await f.handler(buy())).status).toBe(503);
+  finish();
+  expect((await first).status).toBe(200);
+  expect(f.orders.openOrderByHashPaymentRef(HASH, PAYMENT_REF)?.address).toBe(INVOICE);
+  expect(released).toBe(true);
+});
+
 test("receiver failure and instruction-kind mismatch release admission without exposing or storing instructions", async () => {
   for (const createPayment of [
     async (): Promise<PaymentInstructions> => { throw new Error("receiver unavailable"); },
@@ -131,11 +206,12 @@ test("receiver failure and instruction-kind mismatch release admission without e
     async (): Promise<PaymentInstructions> => { throw new LndError("unavailable"); },
     async (): Promise<PaymentInstructions> => ({ paymentKind: "address", address: "wrong", orderIndex: 42 }),
   ]) {
-    const f = fixture({}, { createPayment });
+    const f = fixture({}, {}, createPayment);
     const res = await f.handler(buy());
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: "wallet_unavailable" });
     expect(f.releases()).toBe(1);
+    expect(f.created).toHaveLength(1); // An uncertain create must never be replayed automatically.
     expect(f.orders.openCount()).toBe(0);
   }
 });

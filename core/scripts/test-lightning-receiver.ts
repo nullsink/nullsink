@@ -1,6 +1,6 @@
 // Real receiver contract; never connects to an existing node. See docs/testing/lightning-receiver.md.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { makeLnd, type InvoiceWatch } from "../src/rails/lnd";
@@ -25,6 +25,9 @@ const lnd = resolve(lightningBin, "lnd");
 const lncli = resolve(lightningBin, "lncli");
 const children: Bun.Subprocess[] = [];
 const passes: string[] = [];
+const syncTransitions: { elapsedMs: number; phase: string; synced: boolean; available: boolean; issue: string | null }[] = [];
+const syncStartedAt = performance.now();
+let blockRelay: Awaited<ReturnType<typeof makeBlockRelay>> | undefined;
 type Json = Record<string, any>;
 type Node = { name: string; dir: string; p2p: number; rpc: number; rest: number; child?: Bun.Subprocess };
 
@@ -71,6 +74,31 @@ async function allocatePorts(count: number): Promise<number[]> {
   await Promise.all(reservations.map((server) => new Promise<void>((done) => server.close(() => done()))));
   return ports;
 }
+// Delay only the receiver's real Core block notifications. Bytes and RPC responses are unchanged.
+// The payer keeps a direct subscription so it can pay while the receiver catches up.
+async function makeBlockRelay(targetPort: number, listenPort: number) {
+  const pairs = new Map<Socket, Socket>();
+  let paused = false;
+  const server = createServer((downstream) => {
+    const upstream = createConnection({ host: "127.0.0.1", port: targetPort });
+    pairs.set(upstream, downstream);
+    upstream.pipe(downstream);
+    downstream.pipe(upstream);
+    if (paused) upstream.pause();
+    const close = () => { pairs.delete(upstream); upstream.destroy(); downstream.destroy(); };
+    upstream.on("error", close).on("close", close);
+    downstream.on("error", close).on("close", close);
+  });
+  await new Promise<void>((done, reject) => server.once("error", reject).listen(listenPort, "127.0.0.1", done));
+  return {
+    pause() { paused = true; for (const upstream of pairs.keys()) upstream.pause(); },
+    resume() { paused = false; for (const upstream of pairs.keys()) upstream.resume(); },
+    async close() {
+      for (const [upstream, downstream] of pairs) { upstream.destroy(); downstream.destroy(); }
+      await new Promise<void>((done) => server.close(() => done()));
+    },
+  };
+}
 function start(args: string[], label: string) {
   const log = Bun.file(join(work, `${label}.log`));
   const child = Bun.spawn(args, { stdout: log, stderr: log });
@@ -102,7 +130,7 @@ async function ready(node: Node) {
 async function main() {
   check((await run([bitcoind, `-datadir=${bitcoinDir}`, "-version"])).startsWith("Bitcoin Core daemon version v31.1.0"), "requires Bitcoin Core 31.1");
   check((await run([lnd, "--version"])).startsWith("lnd version 0.21.3-beta "), "requires LND 0.21.3-beta");
-  const ports = await allocatePorts(9);
+  const ports = await allocatePorts(10);
   const [rpc, zmqBlock, zmqTx] = ports as [number, number, number];
   writeFileSync(join(bitcoinDir, "bitcoin.conf"), [
     "regtest=1", "server=1", "listen=0", "networkactive=0", "dnsseed=0", "discover=0", "fallbackfee=0.0002",
@@ -114,6 +142,8 @@ async function main() {
     check(bitcoin.exitCode === null, "Bitcoin exited; see its private log");
     return JSON.parse(await btc("getblockchaininfo")).chain === "regtest";
   });
+  const receiverBlocks = await makeBlockRelay(zmqBlock, ports[9]!);
+  blockRelay = receiverBlocks;
   await btc("createwallet", "miner");
   const mineAddress = await btc("getnewaddress");
   const mine = (count: number) => btc("generatetoaddress", String(count), mineAddress);
@@ -127,7 +157,7 @@ async function main() {
       `rpclisten=127.0.0.1:${node.rpc}`, `restlisten=127.0.0.1:${node.rest}`, "tlsextraip=127.0.0.1",
       "[Bitcoin]", "bitcoin.active=1", "bitcoin.regtest=1", "bitcoin.node=bitcoind",
       "[Bitcoind]", `bitcoind.rpchost=127.0.0.1:${rpc}`, "bitcoind.rpcuser=regtest", `bitcoind.rpcpass=${rpcPassword}`,
-      `bitcoind.zmqpubrawblock=tcp://127.0.0.1:${zmqBlock}`, `bitcoind.zmqpubrawtx=tcp://127.0.0.1:${zmqTx}`, "",
+      "bitcoind.rpcpolling=false", `bitcoind.zmqpubrawblock=tcp://127.0.0.1:${name === "receiver" ? ports[9] : zmqBlock}`, `bitcoind.zmqpubrawtx=tcp://127.0.0.1:${zmqTx}`, "",
     ].join("\n"));
     launchNode(node);
     return node;
@@ -277,7 +307,7 @@ async function main() {
   try {
     const worker = makeLightningPayments({ receiver: client, orders, maxOpenOrders: 1000, enabled: true });
     await waitFor("application admission ready", async () => { await worker.poll(); return worker.available(); });
-    const rail = { ...makeLightningRail(client), rateUsd: async () => 100_000 };
+    const rail = { ...makeLightningRail(), rateUsd: async () => 100_000 };
     const handler = createPaymentsHandler({ orders, rails: new Map([["lightning", rail]]), defaultRail: "lightning",
       margin: 1.15, buyMinUsd: 2, buyMaxUsd: 100, orderTtlMs: 60_000, maxOpenOrders: 1000,
       maxBuyBodyBytes: 4096, lightningAdmission: worker });
@@ -308,6 +338,85 @@ async function main() {
     check(tombstone?.hash === "" && tombstone.micros === 0, "definite ACK scrubs delivery association");
     check(orders.listRevenue(0, Date.now() + 1).length === 1, "repeated poll books exactly one sale");
     pass("application quote -> durable invoice -> real payment -> credit socket, lost-ACK retry and scrub exactly once");
+
+    async function sample(phase: string) {
+      const synced = (await client.getInfo()).ready;
+      syncTransitions.push({ elapsedMs: Math.round(performance.now() - syncStartedAt), phase, synced,
+        available: worker.available(), issue: worker.status().issue });
+      return synced;
+    }
+    async function buyFor(keyHash: string) {
+      return handler(new Request("http://local/buy", {
+        method: "POST", body: JSON.stringify({ hash: keyHash, credit_usd: 2, rail: "lightning" }),
+      }));
+    }
+    async function settleOne(keyHash: string, sales: number) {
+      await worker.poll();
+      check(orders.openCount() === 0 && orders.unackedCreditCount() === 1 && balances.getBalance(keyHash) === null,
+        "false-sync settlement preserves one durable credit obligation");
+      await drainCreditOutboxOverSocket(orders, send, Date.now());
+      await worker.poll();
+      check(balances.getBalance(keyHash) === 2_000_000 && orders.unackedCreditCount() === 0 &&
+        orders.listRevenue(0, Date.now() + 1).length === sales, "false-sync payment credits and books exactly once");
+    }
+
+    await worker.poll();
+    check(await sample("short-healthy") && worker.available(), "short test starts with complete synced evidence");
+    receiverBlocks.pause();
+    try {
+      await mine(1);
+      await waitFor("real brief false sync", async () => !await sample("short-observe"), 5_000);
+      await worker.poll();
+      check(!await sample("short-false-pass") && worker.available(), "recent synced evidence tolerates a real false-sync pass");
+      const shortHash = "b".repeat(64);
+      const response = await buyFor(shortHash);
+      check(response.status === 200, "real false-sync checkout succeeds within the freshness window");
+      const invoice = await response.json() as Json;
+      await ready(payer);
+      check((await admin(payer, "payinvoice", "--force", "--json", invoice.pay_to)).status === "SUCCEEDED",
+        "invoice created during real false sync is payable on the fixture");
+      await settleOne(shortHash, 2);
+      check(!await sample("short-settled"), "settlement was reconciled before withheld notifications resumed");
+      pass("real brief false sync permits ticket checkout and authoritative settlement exactly once");
+    } finally { receiverBlocks.resume(); }
+    await ready(receiver);
+    await worker.poll();
+    check(await sample("short-recovered") && worker.available(), "full synced pass restores readiness after short hold");
+
+    const longHash = "c".repeat(64);
+    const longResponse = await buyFor(longHash);
+    check(longResponse.status === 200, "long hold retains an existing payable invoice");
+    const longInvoice = await longResponse.json() as Json;
+    await worker.poll();
+    check(await sample("long-healthy") && worker.available(), "long test starts with complete synced evidence");
+    receiverBlocks.pause();
+    try {
+      await mine(1);
+      await waitFor("real sustained false sync", async () => !await sample("long-observe"), 5_000);
+      await worker.poll();
+      check(!await sample("long-false-pass") && worker.available(), "sustained hold begins within tolerance");
+      // Keep capacity fresh with the normal five-second cadence; false passes must not renew sync.
+      for (let tick = 0; tick < 3; tick++) {
+        await Bun.sleep(5_250);
+        await worker.poll();
+        check(!await sample("long-held"), "receiver remains unsynced while notifications are withheld");
+      }
+      check(!worker.available() && worker.status().issue === "not_synced" && worker.reserve(2_300_000) === undefined,
+        "real sustained false sync expires creation eligibility despite refreshed capacity");
+      const discovery = await (await handler(new Request("http://local/rails"))).json() as Json;
+      check(discovery.rails[0].available === false, "cached discovery closes after sustained false sync");
+      check((await buyFor("d".repeat(64))).status === 503 && orders.openCount() === 1,
+        "closed checkout creates no additional order");
+      await ready(payer);
+      check((await admin(payer, "payinvoice", "--force", "--json", longInvoice.pay_to)).status === "SUCCEEDED",
+        "existing invoice remains payable on the fixture after admission closes");
+      await settleOne(longHash, 3);
+      check(!await sample("long-settled") && !worker.available(), "settlement continues while sync admission stays closed");
+      pass("real sustained false sync closes discovery/reservation/checkout after sync freshness expires while settlement credits once");
+    } finally { receiverBlocks.resume(); }
+    await ready(receiver);
+    await worker.poll();
+    check(await sample("long-recovered") && worker.available(), "full synced pass reopens admission after sustained hold");
   } finally {
     creditServer.stop();
     orders.db.close();
@@ -321,6 +430,7 @@ async function cleanup() {
   if (stopping) return;
   stopping = true;
   for (const child of [...children].reverse()) await stop(child);
+  await blockRelay?.close();
 }
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { void cleanup().then(() => process.exit(1)); });
 console.log(`Isolated regtest files: ${work}`);
@@ -331,5 +441,6 @@ try {
   process.exitCode = 1;
 } finally {
   await cleanup();
+  writeFileSync(join(work, "sync-transitions.json"), JSON.stringify(syncTransitions, null, 2) + "\n");
   writeFileSync(join(work, "result.json"), JSON.stringify({ passed: passes, complete: process.exitCode !== 1 }, null, 2) + "\n");
 }

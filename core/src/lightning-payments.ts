@@ -3,9 +3,11 @@ import { MAX_LIGHTNING_OPEN_ORDERS, type OrdersStore, type PendingOrder } from "
 import { settlePayments } from "./ledger/settle";
 import { LndError, type InvoiceObservation, type InvoiceWatch, type LightningChannel, type makeLnd } from "./rails/lnd";
 import { MSATS_PER_BTC, MSATS_PER_SAT } from "./rails/units";
+import type { LightningReservation } from "./rails/types";
 
 const CONCURRENCY = 5;
 const CAPACITY_TTL_MS = 15_000;
+const SYNC_TTL_MS = 15_000;
 const ALERT_INTERVAL_MS = 60_000;
 const UNRESOLVED_GRACE_MS = 15 * 60_000;
 const MAX_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
@@ -71,20 +73,28 @@ export function makeLightningPayments(options: {
   maxOpenOrders: number;
   enabled?: boolean;
   now?: () => number;
+  monotonicNow?: () => number;
   onEnqueued?: (count: number) => void;
   onAlert?: (message: string) => void;
+  onSyncRecovered?: (observedDurationMs: number) => void;
 }) {
   const { receiver, orders, maxOpenOrders, enabled = false } = options;
   const now = options.now ?? Date.now;
+  const elapsedNow = options.monotonicNow ?? (() => performance.now());
   integer(maxOpenOrders, true);
   const openLimit = Math.min(MAX_LIGHTNING_OPEN_ORDERS, maxOpenOrders - 1);
   const reservations = new Map<symbol, bigint>();
   let generation = 0;
+  let failureEpoch = 0;
+  let lastSyncedAt: number | undefined;
+  let receiverIssue: LndError["code"] | undefined;
+  let syncFaultSince: number | undefined;
   let snapshot: Capacity & { at: number } | undefined;
   let issue: Issue = "stale";
   // Missing history and node replacement require operator repair and a process restart to acknowledge it.
   // The latch only pauses creation: the expected node's valid retained invoices keep reconciling.
   let incident: "wrong_node" | "missing_invoice" | undefined;
+  let batchIdentityFailed = false;
   let flight: Promise<void> | undefined;
   let faultSince: number | undefined;
   let lastAlertAt = -Infinity;
@@ -92,15 +102,44 @@ export function makeLightningPayments(options: {
   function invalidate(reason: Issue): void {
     snapshot = undefined;
     issue = reason;
-    if (reason === "wrong_node" || reason === "missing_invoice") incident = reason;
+    // Capacity changes do not revoke already-held reservations. Receiver uncertainty does.
+    if (reason === "unavailable" || reason === "invalid_response" || reason === "wrong_node" || reason === "missing_invoice") {
+      failureEpoch++;
+      lastSyncedAt = undefined;
+      receiverIssue = reason;
+      faultSince ??= elapsedNow();
+    }
+    // An identity failure also invalidates the current batch. Missing history must not hide it.
+    if (reason === "wrong_node" || (reason === "missing_invoice" && incident !== "wrong_node")) incident = reason;
+    if (reason === "wrong_node") batchIdentityFailed = true;
+  }
+
+  function syncFresh(): boolean {
+    if (lastSyncedAt === undefined) return false;
+    const age = elapsedNow() - lastSyncedAt;
+    return age >= 0 && age < SYNC_TTL_MS;
+  }
+
+  function noteUnsynced(): void {
+    receiverIssue = "not_synced";
+    syncFaultSince ??= elapsedNow();
+    faultSince ??= elapsedNow();
+  }
+
+  function receiverFailure(error: unknown): LndError {
+    const failure = error instanceof LndError ? error : new LndError("unavailable");
+    invalidate(failure.code);
+    report();
+    return failure;
   }
 
   function remaining(expectedMsat?: number): { issue: Issue | null; room: bigint } {
     if (!enabled) return { issue: "paused", room: 0n };
     if (incident) return { issue: incident, room: 0n };
     if (!snapshot) return { issue, room: 0n };
-    const age = now() - snapshot.at;
+    const age = elapsedNow() - snapshot.at;
     if (age < 0 || age >= CAPACITY_TTL_MS) return { issue: "stale", room: 0n };
+    if (!syncFresh()) return { issue: receiverIssue === "not_synced" ? "not_synced" : "stale", room: 0n };
     const open = orders.openOrders("lightning");
     if (open.length + reservations.size >= openLimit || orders.openCount() + reservations.size >= maxOpenOrders)
       return { issue: "busy", room: 0n };
@@ -121,25 +160,61 @@ export function makeLightningPayments(options: {
 
   function available(): boolean { return remaining().issue === null; }
 
-  function reserve(expectedMsat: number): (() => void) | undefined {
+  function reserve(expectedMsat: number): LightningReservation | undefined {
     if (!Number.isSafeInteger(expectedMsat) || expectedMsat <= 0 || expectedMsat % MSATS_PER_SAT !== 0) return;
     const free = remaining(expectedMsat);
     if (free.issue || !snapshot || BigInt(expectedMsat) < snapshot.minimum || BigInt(expectedMsat) > free.room) return;
     const key = Symbol();
     reservations.set(key, BigInt(expectedMsat));
     generation++;
-    return () => {
-      if (reservations.delete(key)) {
-        generation++;
-        invalidate("stale"); // Success exposes a new watch; failure may have observed a degraded receiver.
-      }
+    const reservedEpoch = failureEpoch;
+    let used = false;
+    let creating = false;
+    return {
+      async create() {
+        if (used || !reservations.has(key)) throw new Error("Lightning reservation already used or released");
+        used = true; // Consume before any await: concurrent calls cannot dispatch two invoices.
+        creating = true;
+        try {
+          let info;
+          try { info = await receiver.getInfo(); }
+          catch (error) { throw receiverFailure(error); }
+          // A preflight read cannot renew readiness or undo a newer receiver failure.
+          if (reservedEpoch !== failureEpoch || incident || !enabled || !reservations.has(key))
+            throw new LndError("unavailable");
+          if (!info.ready) noteUnsynced();
+          if (!syncFresh()) throw new LndError("not_synced");
+          // Authorization ends at dispatch. Later faults must not discard a valid returned invoice.
+          try {
+            const invoice = await receiver.createInvoice(expectedMsat / MSATS_PER_SAT);
+            if (invoice.expectedMsat !== expectedMsat) throw new LndError("invalid_response");
+            return { paymentKind: "lightning_invoice", address: invoice.invoice, orderIndex: invoice.orderIndex,
+              paymentRef: invoice.paymentRef, expiresAt: invoice.expiresAt };
+          } catch (error) { throw receiverFailure(error); }
+        } finally {
+          creating = false;
+        }
+      },
+      release() {
+        if (creating) throw new Error("Lightning creation still in flight");
+        if (reservations.delete(key)) {
+          generation++;
+          invalidate("stale"); // A new watch needs reconciliation, but other held tickets remain valid.
+        }
+      },
     };
   }
 
   async function run(): Promise<void> {
+    // Polls are single-flight. A historical incident still permits a newly identity-verified batch.
+    batchIdentityFailed = false;
     const startedGeneration = generation;
+    const startedEpoch = failureEpoch;
+    const syncAt = elapsedNow();
     try {
-      if (!(await receiver.getInfo()).ready) { invalidate("not_synced"); return; }
+      const info = await receiver.getInfo(); // Identity/network verification precedes every invoice batch.
+      if (failureEpoch !== startedEpoch) return;
+      if (!info.ready) noteUnsynced();
       const initial = orders.openOrders("lightning");
       if (initial.length > MAX_LIGHTNING_OPEN_ORDERS) { invalidate("busy"); return; }
       const results: Result[] = [];
@@ -152,7 +227,7 @@ export function makeLightningPayments(options: {
             return { error: code };
           }
         })));
-        if (results.some((result) => "error" in result && result.error === "wrong_node")) return;
+        if (batchIdentityFailed) return;
       }
 
       let complete = results.every((result) => !("error" in result));
@@ -189,28 +264,42 @@ export function makeLightningPayments(options: {
       }
       if (enqueued > 0) options.onEnqueued?.(enqueued);
       if (!complete) { invalidate(failure ?? "stale"); return; }
+      if (failureEpoch !== startedEpoch) return;
       if (reservations.size > 0 || !sameOrders([...retained.values()], orders.openOrders("lightning")) || generation !== startedGeneration) {
         invalidate("stale"); return;
       }
       // This is the only capacity read. It starts after terminal writes; a creation overlapping it
       // invalidates this pass, so an older read cannot republish readiness for newly exposed invoices.
-      const at = now();
+      const at = elapsedNow();
       const usable = capacity(await receiver.listChannels());
+      if (failureEpoch !== startedEpoch) return;
       if (reservations.size > 0 || !sameOrders([...retained.values()], orders.openOrders("lightning")) || generation !== startedGeneration) {
         invalidate("stale"); return;
       }
       snapshot = { ...usable, at };
+      receiverIssue = info.ready ? undefined : "not_synced";
+      if (info.ready) {
+        lastSyncedAt = syncAt; // Only a complete clean pass publishes synced evidence, dated from its start.
+        if (syncFaultSince !== undefined) {
+          options.onSyncRecovered?.(Math.max(0, elapsedNow() - syncFaultSince));
+          syncFaultSince = undefined;
+        }
+      }
     } catch (error) {
       invalidate(error instanceof LndError ? error.code : "unavailable");
     }
   }
 
-  function status() { return { issue: incident ?? (snapshot ? remaining().issue : issue) }; }
+  function status() {
+    const receiverFailure = receiverIssue && receiverIssue !== "not_synced" ? receiverIssue : undefined;
+    const unsynced = receiverIssue === "not_synced" && !syncFresh() ? "not_synced" : undefined;
+    return { issue: incident ?? receiverFailure ?? unsynced ?? (snapshot ? remaining().issue : issue) };
+  }
 
   function report(): void {
     if (!options.onAlert) return;
-    const at = now();
-    const current = status().issue;
+    const at = elapsedNow();
+    const current = incident ?? receiverIssue ?? status().issue;
     // An intentional pause is quiet, but receiver errors still surface through status while paused.
     const actionable = current === "paused" ? null : current;
     // Changing error reasons does not reset a continuously unhealthy receiver's grace period.
@@ -218,7 +307,7 @@ export function makeLightningPayments(options: {
     else if (faultSince === undefined || at < faultSince) faultSince = at;
     if (at >= lastAlertAt && at - lastAlertAt < ALERT_INTERVAL_MS) return;
     const unresolved = orders.openOrders("lightning").some((order) =>
-      order.expires_at !== null && at - order.expires_at >= UNRESOLVED_GRACE_MS);
+      order.expires_at !== null && now() - order.expires_at >= UNRESOLVED_GRACE_MS);
     const receiverAlert = actionable && (actionable === "wrong_node" || actionable === "missing_invoice" ||
       at - faultSince! >= ALERT_INTERVAL_MS);
     if (receiverAlert) options.onAlert(`LIGHTNING UNAVAILABLE: ${actionable}; inspect receiver and admission evidence`);

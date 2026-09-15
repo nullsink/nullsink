@@ -43,6 +43,19 @@ describe("local bearer-key contract", () => {
 });
 
 describe("funding API boundary", () => {
+  test("discovery exposes numeric and HTTP-date Retry-After for its refresh scheduler", async () => {
+    for (const header of ["20", new Date(Date.now() + 30_000).toUTCString()]) {
+      globalThis.fetch = (() => Promise.resolve(json({ error: "rate_limited" }, {
+        status: 429, headers: { "retry-after": header },
+      }))) as typeof fetch;
+      const failed = await getRails().catch((failure: ApiFailure) => failure);
+      expect(failed).toMatchObject({ kind: "rate_limited", status: 429 });
+      const seconds = (failed as ApiFailure).retryAfterSec!;
+      expect(seconds).toBeGreaterThanOrEqual(header === "20" ? 20 : 29);
+      expect(seconds).toBeLessThanOrEqual(header === "20" ? 20 : 30);
+    }
+  });
+
   test("rails and configured purchase limits are accepted only as one valid contract", async () => {
     globalThis.fetch = (() => Promise.resolve(json({
       default: "monero",

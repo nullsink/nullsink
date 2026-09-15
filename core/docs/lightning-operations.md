@@ -208,15 +208,30 @@ The existing ten-minute `status-check.timer` pages through its usual alert sink:
 | `CREDIT OUTBOX STALLED` | Existing ten-minute outbox-age alert: repair the ledger/credit socket and verify duplicate-safe delivery. Do not reissue customer credit manually. |
 
 The local journal reason `not_synced` means the expected node answered successfully
-but reported `synced_to_chain=false`; it can occur during normal sync transitions.
-`unavailable` means a request or other unexpected reconciliation failure; it includes
-HTTP, connection, TLS and timeout errors. Both keep admission closed until
-reconciliation and capacity evidence recover.
+but reported `synced_to_chain=false`. Existing invoices still reconcile after node
+identity/network verification. New invoices remain eligible only while the last
+complete clean synced reconciliation is less than 15 seconds old and capacity,
+limits and incident checks pass. False responses never renew that window. At the
+boundary, discovery, reservation and the final pre-create check close admission
+without waiting for another poll. Startup requires a complete synced pass.
 
+This short tolerance includes the beginning of a real sync outage; it does not
+guarantee that a newly issued invoice is immediately payable. Keep ZMQ and qualify
+the limit under the staging procedure below. `unavailable` means a request or
+unexpected reconciliation failure, including HTTP, connection, TLS and timeout
+errors. These errors and malformed evidence close admission immediately; a full
+clean synced pass is required to recover. Identity/history incidents remain latched
+until repair and a deliberate restart.
+
+A tolerated sync transition produces an INFO recovery summary rather than a
+warning/recovery pair. Its duration is measured between observations, not the exact
+time LND remained unsynced. Admission closure still logs a warning. Receiver
+fault duration starts at the first unhealthy observation, even during the tolerance
+window or a manual pause; a true sync response alone cannot clear another fault.
 Receiver/capacity faults persisting one minute emit a marker; identity/history
 incidents emit without that grace. Markers repeat at most once a minute while
 actionable so they cannot age out of the monitor's fifteen-minute window. A manual
-pause alone is quiet. Alerts contain no payment identifiers or node balances.
+pause and paused capacity admission are quiet. Alerts contain no payment identifiers or node balances.
 Capacity admission is conservative and cannot guarantee routing. Use separate
 operator tools to inspect total wallet exposure and channels. Record the selected
 peer, inbound provisioning, fee ceiling, exposure limit and replenishment threshold
@@ -236,7 +251,12 @@ Record dated results and retained private evidence outside the repository:
    one API call. Measure invoice-to-spendable time and reconcile amounts/sales.
 2. Repeat through receiver/payment-service restart, ledger interruption/lost ACK,
    inadequate inbound capacity and manual pause with issued invoices. Exercise
-   partial MPP across expiry; no observation short of SETTLED credits money.
+   partial MPP across expiry; no observation short of SETTLED credits money. With an
+   outstanding invoice, observe new-block processing and a controlled longer backend
+   interruption. Record sampled sync state and admission transitions: brief false
+   states may stay eligible, repeated false cannot extend the 15-second window, and
+   hard request failures close immediately. Confirm existing settlements still yield
+   exactly one credit and admission recovers only after a full clean synced pass.
 3. Measure polling with 50 Lightning orders alongside the deployed global cap,
    unresolved invoices and exhausted slots. The 50 bound is provisional; lower
    it if service time cannot keep capacity evidence fresh. Record actual operator

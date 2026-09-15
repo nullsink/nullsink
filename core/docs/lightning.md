@@ -26,18 +26,41 @@ status responses identify `rail` and `payment_kind`. Lightning status can be sco
 by `{hash, payment_ref}`; address rails retain `{hash, address}`. Closed status is
 opaque: the balance remains authoritative for delivered credit.
 
-The worker polls with five concurrent lookups on a five-second tick. Only a valid
-SETTLED invoice creates credit; only CANCELED deletes an unpaid order. Local expiry,
+The single-flight worker polls with five concurrent lookups on a five-second tick.
+Each pass verifies the expected node and network before looking up retained invoices,
+even while LND reports `synced_to_chain=false`. Only a valid SETTLED invoice creates
+credit; only CANCELED deletes an unpaid order. Local expiry,
 ACCEPTED, missing evidence and transport failures retain the order. Settlement
 atomically records the sale and outbox obligation and retires tracking. The separate
 sender retries ambiguous delivery; only a definite ledger acknowledgement scrubs
 its payload. Ledger duplicate protection remains unchanged.
 
-New invoices require fresh receiver/capacity evidence, enough room for existing
-orders plus concurrent creates, and fewer than `min(50, MAX_OPEN_ORDERS - 1)` open
-Lightning orders. Snapshot age is limited to 15 seconds. Capacity is an admission
-estimate, not a routing guarantee; any uncertainty pauses new invoices. `/rails`
-exposes availability without node balances or request-time node calls.
+New invoices require a complete clean synced reconciliation less than 15 seconds
+old, capacity evidence less than 15 seconds old, enough room for existing orders
+plus concurrent creates, and fewer than `min(50, MAX_OPEN_ORDERS - 1)` open Lightning
+orders. Both ages use a monotonic clock; synced evidence is dated from the start of
+the pass's GetInfo request. False-sync passes may refresh capacity and settle
+invoices, but cannot renew sync evidence. Startup stays closed until a full synced
+pass succeeds. Transport errors, malformed evidence, wrong identity and missing
+history close admission immediately; stale responses cannot undo newer failures.
+
+This permits creation during a brief known sync gap, including the beginning of a
+longer outage. The 15-second limit is an application policy requiring staging
+qualification, not a guarantee of immediate payability. ZMQ remains the node's
+notification transport; it cannot eliminate all internal block-processing delays.
+
+Only the worker's single-use reservation ticket can create a Lightning invoice;
+the rail exposes metadata and pricing. `/buy` reserves capacity and a global slot
+synchronously, then holds both through fresh identity verification, the final sync
+freshness guard, one invoice request and durable order insertion. Per-create reads
+never renew readiness. A later receiver failure blocks unsent tickets but does not
+discard a valid invoice whose request already started. Ambiguous creation is never
+automatically retried.
+
+`/rails` exposes cached availability without node balances or request-time node
+calls. The funding form refreshes availability in place, retaining the key, amount
+and selected method while updating purchase terms. Short tolerated sync transitions
+produce an informational recovery summary; sustained faults retain their alerts.
 
 Run the [isolated receiver/application test](testing/lightning-receiver.md).
 The [operations runbook](lightning-operations.md) covers the node templates,

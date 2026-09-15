@@ -158,8 +158,10 @@ import FundingProgress from "./FundingProgress.astro";
         <input data-saved-input type="checkbox" />
         <span>I saved this exact key somewhere private.</span>
       </label>
+      <p class="fund-field__hint" data-save-availability aria-live="polite"></p>
       <div class="fund-actions">
         <button class="fund-button fund-button--primary" data-continue-button type="button">Request payment address</button>
+        <button class="fund-button" data-edit-from-save type="button">Edit funding details</button>
         <button class="fund-button" data-clear-from-save type="button">Cancel and clear key</button>
       </div>
       <p class="fund-form-error" data-save-error role="alert"></p>

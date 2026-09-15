@@ -44,28 +44,12 @@ test("the catalog covers built-in rails and the explicitly configured Lightning 
 });
 
 
-test("Lightning uses the configured receiver and rejects fractional-sat quotes", async () => {
+test("Lightning metadata is selectable without exposing receiver or invoice creation capabilities", async () => {
   const { makeLightningRail } = await import("../src/rails/lightning");
-  let calls = 0;
-  const receiver = {
-    async getInfo() { return { ready: true }; },
-    async listChannels() { return []; },
-    async lookupInvoice() { return { state: "pending" as const, detected: false }; },
-    async createInvoice(sats: number) {
-      calls++;
-      expect(sats).toBe(2001);
-      return { orderIndex: 1, expectedMsat: 2_001_000, paymentRef: "a".repeat(64),
-        invoice: "lnbc1testinvoice", expiresAt: 1_800_000_000_000 };
-    },
-  };
-  const lightning = makeLightningRail(receiver);
+  const lightning = makeLightningRail();
   expect(selectRails("bitcoin,lightning", lightning).get("lightning")).toBe(lightning);
-  await expect(lightning.createPayment(2_001_000)).resolves.toEqual({
-    paymentKind: "lightning_invoice", address: "lnbc1testinvoice", orderIndex: 1,
-    paymentRef: "a".repeat(64), expiresAt: 1_800_000_000_000,
-  });
+  expect(lightning.paymentKind).toBe("lightning_invoice");
   expect(lightning.paymentUri("lnbc1testinvoice", "0.00002001")).toBe("lightning:lnbc1testinvoice");
-  for (const invalid of [0, -1, 1001, NaN, Number.MAX_SAFE_INTEGER + 1])
-    await expect(lightning.createPayment(invalid)).rejects.toThrow("invalid Lightning quote");
-  expect(calls).toBe(1);
+  expect("receiver" in lightning).toBe(false);
+  expect("createPayment" in lightning).toBe(false);
 });
