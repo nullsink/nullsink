@@ -47,6 +47,7 @@ test.describe("Funding availability recovery", () => {
     await page.clock.runFor(5_001);
     await expect(lightning).toBeDisabled();
     await expect(lightning).toBeChecked();
+    await expect(page.locator("[data-rail-hint]")).toBeVisible();
     await expect(page.locator("[data-fund-button]")).toBeDisabled();
     await expect(page.locator("[data-amount-input]")).toHaveValue("42.50");
     await expect(page.locator("[data-amount-input]")).toBeFocused();
@@ -59,6 +60,7 @@ test.describe("Funding availability recovery", () => {
     await page.clock.runFor(5_001);
     await expect(lightning).toBeEnabled();
     await expect(lightning).toBeChecked();
+    await expect(page.locator("[data-rail-hint]")).toBeHidden();
     await expect(page.locator("[data-fund-button]")).toBeDisabled();
     await page.locator("[data-amount-input]").fill("75");
     await expect(page.locator("[data-price-fee]")).toHaveText("20%");
@@ -147,12 +149,21 @@ test.describe("Funding availability recovery", () => {
     const config = configuration();
     for (const rail of config.rails) rail.available = false;
     let fail = true;
-    await page.route(/\/rails$/, (route) => fail
-      ? route.fulfill({ status: 503, json: { error: "unavailable" } })
-      : route.fulfill({ json: config }));
+    let releaseInitial!: () => void;
+    const initialGate = new Promise<void>((resolve) => { releaseInitial = resolve; });
+    await page.route(/\/rails$/, async (route) => {
+      await initialGate;
+      return fail
+        ? route.fulfill({ status: 503, json: { error: "unavailable" } })
+        : route.fulfill({ json: config });
+    });
     await page.clock.install();
     await page.goto("/fund/");
+    await expect(page.locator("[data-rail-hint]")).toContainText("Loading payment methods and limits");
+    await expect(page.locator("[data-rail-hint]")).toBeVisible();
+    releaseInitial();
     await expect(page.locator("[data-rail-hint]")).toContainText("Retrying automatically");
+    await expect(page.locator("[data-rail-hint]")).toBeVisible();
     await pauseClock(page);
     await page.locator("[data-key-input]").fill(FUND_MOCK_DEMO_KEY);
     await page.locator("[data-terms-input]").check();
@@ -193,6 +204,7 @@ test.describe("Funding availability recovery", () => {
     await page.clock.runFor(5_001);
     await expect(page.locator("[data-fund-button]")).toBeDisabled();
     await expect(page.locator("[data-rail-hint]")).toContainText("Retrying automatically");
+    await expect(page.locator("[data-rail-hint]")).toBeVisible();
     expect(reads).toBe(2);
     fail = false;
     await setVisible(page, false);
@@ -222,9 +234,15 @@ test.describe("Funding availability recovery", () => {
     });
     await page.clock.install();
     await openFund(page);
+    await page.locator("[data-rail-option][value='lightning']").check();
+    await expect(page.locator("[data-rail-hint]")).toBeHidden();
+    const fieldHeight = await page.locator("[data-rail-field]").evaluate((field) => field.getBoundingClientRect().height);
     await pauseClock(page);
     await page.clock.runFor(5_001);
     await expect.poll(() => reads).toBe(2);
+    await expect(page.locator("[data-rail-options]")).toHaveAttribute("aria-busy", "true");
+    await expect(page.locator("[data-rail-hint]")).toBeHidden();
+    expect(await page.locator("[data-rail-field]").evaluate((field) => field.getBoundingClientRect().height)).toBe(fieldHeight);
     await page.clock.runFor(5_000);
     expect(reads).toBe(2);
     await setVisible(page, false);

@@ -297,7 +297,7 @@
   color: var(--danger);
 }
 
-.fund-field:has([data-rail-options][aria-busy="false"]) [data-rail-hint]:not(.fund-field__hint--danger) {
+.fund-field:has([data-rail-option]) [data-rail-hint]:not(.fund-field__hint--danger) {
   display: none;
 }
 
