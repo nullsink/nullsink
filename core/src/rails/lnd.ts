@@ -1,6 +1,6 @@
 // LND's private REST boundary. No environment reads, order store, customer identifiers or spend methods.
 // The payments worker must verify getInfo() before using a batch of observations; this client holds no
-// readiness cache. Creation verifies identity itself before asking the receiver to mint an invoice.
+// readiness cache. The payments reservation verifies identity and authorizes creation before calling this adapter.
 import type { Incoming } from "./types";
 import { MSATS_PER_SAT } from "./units";
 
@@ -149,7 +149,6 @@ export function makeLnd(options: LndOptions) {
 
   async function createInvoice(amountSats: number): Promise<LightningInvoice> {
     const expectedMsat = safe(safe(amountSats, true) * MSATS_PER_SAT, true);
-    if (!(await getInfo()).ready) throw new LndError("not_synced");
     const result = object(await request("/v1/invoices", {
       memo: "nullsink", value: String(amountSats), expiry: String(LIGHTNING_INVOICE_SECONDS), private: true,
     }));

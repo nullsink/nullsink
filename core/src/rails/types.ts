@@ -1,10 +1,15 @@
 // Common payment instructions. Custody stays with each rail's receiver; this contract exposes no spend authority.
-import type { makeLnd } from "./lnd";
 
 export type NewAddress = { address: string; orderIndex: number };
 export type PaymentInstructions =
   | (NewAddress & { paymentKind: "address" })
   | (NewAddress & { paymentKind: "lightning_invoice"; paymentRef: string; expiresAt: number });
+
+// A single-use creation capability. The worker binds its amount and authorization at reservation time.
+export type LightningReservation = {
+  create(): Promise<PaymentInstructions>;
+  release(): void;
+};
 
 // A confirmed-or-confirming incoming deposit, already normalised by the rail. The rail computes finality
 // (`final`) by its own rule and supplies an opaque `idempotencyKey` unique per creditable unit, so the
@@ -30,22 +35,20 @@ type RailBase = {
   unit: string;
   rateUsd(): Promise<number>;
   paymentUri(address: string, amount: string): string;
-  createPayment(expectedAtomic: number): Promise<PaymentInstructions>;
 };
 
 export type AddressPayRail = RailBase & {
   paymentKind: "address";
+  createPayment(expectedAtomic: number): Promise<PaymentInstructions>;
   incomingTransfers(orderIndices?: number[]): Promise<Incoming[]>;
 };
 
 export type LightningPayRail = RailBase & {
   paymentKind: "lightning_invoice";
-  receiver: ReturnType<typeof makeLnd>;
 };
 
 export type PayRail = AddressPayRail | LightningPayRail;
 
-// The HTTP layer receives creation/quote capabilities; receiver observation stays with the worker.
-export type RailView = Pick<PayRail,
-  "name" | "paymentKind" | "scale" | "unit" | "confirmations" | "rateUsd" | "paymentUri" | "createPayment"
->;
+// Address creation belongs to its rail; Lightning creation belongs exclusively to a reservation.
+// Receiver observation and the raw invoice API stay with the worker.
+export type RailView = Omit<AddressPayRail, "incomingTransfers"> | LightningPayRail;

@@ -50,7 +50,13 @@ test.describe("Fund Lightning", () => {
 
   test("admission closing after selection creates no invoice and does not retry", async ({ page, fundMock }) => {
     await beginLightningKey(page);
-    await requestNewQuote(page, fundMock, "lightning_unavailable");
+    // Close admission when the POST reaches the receiver, after the form's latest discovery.
+    // Periodic discovery can otherwise observe the change first and correctly disable this button.
+    await page.route(/\/buy$/, async (route) => {
+      await fundMock.setMode("lightning_unavailable");
+      await route.fallback();
+    });
+    await requestNewQuote(page, fundMock);
     await expect(page.locator("[data-stage='save']")).toBeVisible();
     await expect(page.locator("[data-save-error]")).toContainText(/payment rail.*unavailable/i);
     await expect(page.locator("[data-save-error]")).toContainText("No payment instructions were created");

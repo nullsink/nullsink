@@ -2,7 +2,7 @@
 // handler.ts and payments-handler.ts each build their service's dependency bag and pass it to that trust domain's
 // endpoint factories (endpoints/proxy.ts, endpoints/payments.ts). Each endpoint factory destructures only what it needs. Kept narrow on purpose (ISP): the endpoints see
 // the rail registry + the order/balance store methods + the limits, never the full handler internals.
-import type { RailView } from "../rails/types";
+import type { LightningReservation, RailView } from "../rails/types";
 import type { MeteringLedgerPort } from "../ledger/port";
 import type { OrdersStore } from "../ledger/orders";
 import type { OrderProgress } from "../ledger/orderstatus";
@@ -21,7 +21,7 @@ export type ProxyEndpointDeps = {
 // the order commits or creation fails, including across receiver I/O.
 export type LightningAdmission = {
   available(): boolean;
-  reserve(expectedMsat: number): (() => void) | undefined;
+  reserve(expectedMsat: number): LightningReservation | undefined;
 };
 
 // Deps for the PAYMENTS TRUST DOMAIN endpoints (POST /buy, POST /order-status, GET /rails) — built by the payments

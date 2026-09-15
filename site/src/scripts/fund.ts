@@ -35,6 +35,8 @@ import { createFundClipboard } from "./fund-copy";
 
 const POLL_MS = 45_000;
 const LIGHTNING_POLL_MS = 5_000;
+const RAILS_POLL_MS = 5_000;
+const RAILS_RETRY_MESSAGE = "Payment methods and limits are unavailable. Retrying automatically.";
 const EXPIRY_TICK_MS = 30_000;
 const RAIL_LABELS: Record<string, string> = {
   monero: "Monero",
@@ -111,6 +113,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   const continueButton = required<HTMLButtonElement>("[data-continue-button]");
   const clearFromSaveButton = required<HTMLButtonElement>("[data-clear-from-save]");
   const saveError = required<HTMLElement>("[data-save-error]");
+  const saveAvailability = required<HTMLElement>("[data-save-availability]");
+  const editFromSaveButton = required<HTMLButtonElement>("[data-edit-from-save]");
   const payable = required<HTMLElement>("[data-payable]");
   const payTitle = required<HTMLElement>("[data-pay-title]");
   const payIntro = required<HTMLElement>("[data-pay-intro]");
@@ -159,6 +163,12 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   const clearCompleteButton = required<HTMLButtonElement>("[data-clear-complete]");
 
   let rails: RailsResponse | null = null;
+  let railsVerified = false;
+  let railsBusy = false;
+  let railsGeneration = 0;
+  let railsRetryAt = 0;
+  let railsTimer: number | undefined;
+  let editingSavedOrder = false;
   let order: ActiveOrder | null = null;
   let stage: Stage = "setup";
   let statusBusy = false;
@@ -191,6 +201,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     const heading = root.querySelector<HTMLElement>(`[data-stage="${next}"] h2`);
     if (next !== "setup") heading?.focus({ preventScroll: true });
     root.scrollIntoView({ block: "start" });
+    restartRailsRefresh();
+    updateSaveAvailability();
   }
 
   function clearTimers(): void {
@@ -245,6 +257,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     quoteBusy = false;
     setupBusy = false;
     recoveredStatus = null;
+    editingSavedOrder = false;
     keyInput.value = preserveToken;
     generatedKey.textContent = "";
     setGeneratedKeyVisible(false);
@@ -287,7 +300,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         : "Leave blank to create a new key.";
     keyHint.classList.toggle("fund-key-hint--new", value.length === 0);
     fundButton.textContent = malformed ? "Fix key format" : valid ? "Add credit" : "Create key";
-    fundButton.disabled = rails === null || selectedRail() === null || malformed || quoteBusy || setupBusy;
+    const validAmount = rails && parseCreditAmount(amountInput.value, rails.purchase.min_usd, rails.purchase.max_usd) !== null;
+    fundButton.disabled = !validAmount || selectedRail() === null || malformed || quoteBusy || setupBusy;
     recoverButton.disabled = !valid || statusBusy || setupBusy;
   }
 
@@ -349,44 +363,86 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   }
 
   function selectedRail(): string | null {
+    if (!railsVerified) return null;
     return root.querySelector<HTMLInputElement>("[data-rail-option]:checked:not(:disabled)")?.value ?? null;
   }
 
-  async function loadRails(): Promise<void> {
-    rails = null;
-    amountLimits.hidden = true;
-    amountMin.textContent = "";
-    amountMax.textContent = "";
-    railField.disabled = true;
-    railOptions.setAttribute("aria-busy", "true");
-    railHint.textContent = "Loading payment methods and limits…";
-    railHint.classList.remove("fund-field__hint--danger");
-    amountInput.disabled = true;
-    updateKeyState();
-    try {
-      rails = await getRails();
-      const { min_usd: min, max_usd: max } = rails.purchase;
-      amountInput.min = String(min);
-      amountInput.max = String(max);
-      amountMin.textContent = USD_PRESET.format(min);
-      amountMax.textContent = USD_PRESET.format(max);
-      amountLimits.hidden = false;
-      amountInput.value = String(Math.min(max, Math.max(min, 10)));
-      amountInput.disabled = false;
-      renderAmountPresets(min, max);
-      const orderedRails = rails.rails.toSorted((a, b) => (RAIL_ORDER[a.name] ?? 3) - (RAIL_ORDER[b.name] ?? 3));
-      const initialRail = orderedRails.find((rail) => rail.name === rails?.default && rail.available !== false)
-        ?? orderedRails.find((rail) => rail.available !== false);
-      railOptions.replaceChildren(...orderedRails.map((rail) => {
+  function preInvoiceFormVisible(): boolean {
+    return document.visibilityState === "visible" && (stage === "setup" || stage === "save") && !quoteBusy;
+  }
+
+  function scheduleRailsRefresh(delay = RAILS_POLL_MS): void {
+    if (railsTimer !== undefined) window.clearTimeout(railsTimer);
+    railsTimer = undefined;
+    if (!preInvoiceFormVisible() || railsBusy) return;
+    railsTimer = window.setTimeout(() => void refreshRails(), Math.min(2_147_483_647, Math.max(delay, railsRetryAt - Date.now())));
+  }
+
+  function restartRailsRefresh(): void {
+    // Stage/visibility changes invalidate old results, even if the user returns before they arrive.
+    railsGeneration += 1;
+    scheduleRailsRefresh(0);
+  }
+
+  function purchaseUnavailable(activeOrder: ActiveOrder): string | null {
+    if (!railsVerified || !rails) return RAILS_RETRY_MESSAGE;
+    if (!rails.rails.some((rail) => rail.name === activeOrder.rail && rail.available !== false)) {
+      return `${RAIL_LABELS[activeOrder.rail] ?? activeOrder.rail} is temporarily unavailable. Retrying automatically; your selection is saved.`;
+    }
+    const { min_usd: min, max_usd: max } = rails.purchase;
+    if (parseCreditAmount(String(activeOrder.creditUsd), min, max) === null) {
+      return `Purchase limits changed. Edit funding details and enter an amount from ${USD_PRESET.format(min)} to ${USD_PRESET.format(max)}.`;
+    }
+    return null;
+  }
+
+  function updateSaveAvailability(): void {
+    if (stage !== "save" || !order) return;
+    const unavailable = purchaseUnavailable(order);
+    continueButton.disabled = quoteBusy || unavailable !== null;
+    editFromSaveButton.disabled = quoteBusy;
+    saveAvailability.classList.toggle("fund-field__hint--danger", unavailable !== null);
+    let message = unavailable;
+    if (!message && rails) {
+      const [, , total] = fundingPricePreview(order.creditUsd, rails.purchase.markup_multiplier);
+      message = `${USD_CREDIT.format(order.creditUsd)} credit · ${RAIL_LABELS[order.rail] ?? order.rail} · ${formatFundingFeePercent(rails.purchase.markup_multiplier)} fee · ${USD_CREDIT.format(total)} total`;
+    }
+    if (saveAvailability.textContent !== message) saveAvailability.textContent = message;
+  }
+
+  function renderRails(next: RailsResponse): void {
+    // Avoid rebuilding presets or repeating live announcements when discovery is unchanged.
+    if (railsVerified && JSON.stringify(next) === JSON.stringify(rails)) return;
+    const initial = rails === null;
+    const previousPurchase = rails?.purchase;
+    const selected = root.querySelector<HTMLInputElement>("[data-rail-option]:checked")?.value;
+    rails = next;
+    railsVerified = true;
+    const { min_usd: min, max_usd: max } = next.purchase;
+    amountInput.min = String(min);
+    amountInput.max = String(max);
+    amountMin.textContent = USD_PRESET.format(min);
+    amountMax.textContent = USD_PRESET.format(max);
+    amountLimits.hidden = false;
+    if (initial) amountInput.value = String(Math.min(max, Math.max(min, 10)));
+    amountInput.disabled = false;
+    if (initial || previousPurchase?.min_usd !== min || previousPurchase?.max_usd !== max) renderAmountPresets(min, max);
+    const orderedRails = next.rails.toSorted((a, b) => (RAIL_ORDER[a.name] ?? 3) - (RAIL_ORDER[b.name] ?? 3));
+    const initialRail = orderedRails.find((rail) => rail.name === next.default && rail.available !== false)
+      ?? orderedRails.find((rail) => rail.available !== false)
+      ?? orderedRails.find((rail) => rail.name === next.default);
+    // Keep controls stable across refreshes so focus, checked state, and customer input survive.
+    for (const rail of orderedRails) {
+      let input = [...railOptions.querySelectorAll<HTMLInputElement>("[data-rail-option]")].find((input) => input.value === rail.name);
+      if (!input) {
         const label = document.createElement("label");
         label.className = "fund-rail-option";
-        const input = document.createElement("input");
+        input = document.createElement("input");
         input.type = "radio";
         input.name = "fund-rail";
         input.value = rail.name;
         input.dataset.railOption = "";
-        input.disabled = rail.available === false;
-        input.checked = rail.name === initialRail?.name;
+        input.checked = rail.name === (selected ?? initialRail?.name);
         const name = document.createElement("strong");
         name.textContent = RAIL_LABELS[rail.name] ?? rail.name;
         if (rail.name === "lightning") {
@@ -395,33 +451,68 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
           beta.textContent = "BETA";
           name.append(" ", beta);
         }
-        const detail = document.createElement("span");
-        const confirmationUnit = rail.confirmations === 1 ? "confirmation" : "confirmations";
-        const disclosure = RAIL_DISCLOSURES[rail.name] ?? "On-chain payment";
-        detail.textContent = rail.available === false
-          ? "Temporarily unavailable"
-          : rail.payment_kind === "lightning_invoice"
-            ? "Pay a single-use invoice"
-            : `${disclosure} · ${rail.confirmations} ${confirmationUnit}`;
-        label.append(input, name, detail);
-        return label;
-      }));
-      railField.disabled = false;
-      railOptions.setAttribute("aria-busy", "false");
-      railHint.textContent = initialRail ? "Choose one payment method."
-        : "Payment methods are temporarily unavailable. You can still check an existing key. Reload to try again.";
-      railHint.classList.toggle("fund-field__hint--danger", !initialRail);
-      validateAmount();
-    } catch {
-      amountPresets.hidden = true;
-      amountPresetList.replaceChildren();
-      railOptions.replaceChildren();
-      railOptions.setAttribute("aria-busy", "false");
-      showAmountMessage("Service fee unavailable.", true);
-      railHint.classList.add("fund-field__hint--danger");
-      railHint.textContent = "Payment methods and limits are unavailable. Funding is disabled. Reload this page to try again.";
+        label.append(input, name, document.createElement("span"));
+        railOptions.append(label);
+      }
+      input.disabled = rail.available === false;
+      const detail = input.parentElement!.lastElementChild!;
+      const confirmationUnit = rail.confirmations === 1 ? "confirmation" : "confirmations";
+      const disclosure = RAIL_DISCLOSURES[rail.name] ?? "On-chain payment";
+      detail.textContent = rail.available === false
+        ? "Temporarily unavailable"
+        : rail.payment_kind === "lightning_invoice"
+          ? "Pay a single-use invoice"
+          : `${disclosure} · ${rail.confirmations} ${confirmationUnit}`;
     }
-    updateKeyState();
+    for (const input of railOptions.querySelectorAll<HTMLInputElement>("[data-rail-option]")) {
+      if (next.rails.some((rail) => rail.name === input.value)) continue;
+      input.disabled = true;
+      input.parentElement!.lastElementChild!.textContent = "Temporarily unavailable";
+    }
+    railField.disabled = false;
+    updateRailHint();
+    validateAmount();
+  }
+
+  function updateRailHint(): void {
+    if (!railsVerified) return;
+    const available = selectedRail() !== null;
+    railHint.textContent = available ? "Choose one payment method."
+      : "Your payment method is temporarily unavailable. Retrying automatically; your selection is saved. You can still check an existing key.";
+    railHint.classList.toggle("fund-field__hint--danger", !available);
+  }
+
+  async function refreshRails(): Promise<void> {
+    if (railsBusy || !preInvoiceFormVisible()) return;
+    if (Date.now() < railsRetryAt) {
+      scheduleRailsRefresh(0);
+      return;
+    }
+    const generation = railsGeneration;
+    railsBusy = true;
+    railOptions.setAttribute("aria-busy", "true");
+    try {
+      const next = await getRails();
+      if (generation !== railsGeneration || !preInvoiceFormVisible()) return;
+      renderRails(next);
+    } catch (caught) {
+      const failure = asFailure(caught);
+      if (failure.retryAfterSec) railsRetryAt = Math.max(railsRetryAt, Date.now() + failure.retryAfterSec * 1_000);
+      if (generation !== railsGeneration || !preInvoiceFormVisible()) return;
+      railsVerified = false;
+      railField.disabled = true;
+      if (!rails) showAmountMessage("Service fee unavailable.", true);
+      railHint.classList.add("fund-field__hint--danger");
+      railHint.textContent = RAILS_RETRY_MESSAGE;
+    } finally {
+      railsBusy = false;
+      railOptions.setAttribute("aria-busy", "false");
+      if (generation === railsGeneration && preInvoiceFormVisible()) {
+        updateKeyState();
+        updateSaveAvailability();
+      }
+      scheduleRailsRefresh(generation === railsGeneration ? RAILS_POLL_MS : 0);
+    }
   }
 
   function clearPaymentQr(): void {
@@ -461,9 +552,19 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   async function requestAndShowQuote(errorTarget: HTMLElement): Promise<void> {
     if (!order || quoteBusy || statusBusy) return;
     const activeOrder = order;
+    if (stage === "setup" || stage === "save") {
+      const unavailable = purchaseUnavailable(activeOrder);
+      if (unavailable) {
+        errorTarget.textContent = `${unavailable} No payment instructions were created.`;
+        updateSaveAvailability();
+        return;
+      }
+    }
     let shouldTrack = false;
     let recoveryContext: string | null = null;
     quoteBusy = true;
+    restartRailsRefresh();
+    editFromSaveButton.disabled = true;
     errorTarget.textContent = "";
     continueButton.disabled = true;
     clearFromSaveButton.disabled = true;
@@ -497,6 +598,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       checkButton.disabled = false;
       updateKeyState();
       updateNewQuoteControl();
+      updateSaveAvailability();
+      restartRailsRefresh();
     }
     if (recoveryContext !== null) enterRecovery(recoveryContext);
     else if (shouldTrack) startTracking();
@@ -869,6 +972,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     fundButton.textContent = "Creating key…";
     try {
       const token = generateToken();
+      savedInput.checked = false;
       const hash = await hashToken(token);
       order = { token, hash, creditUsd, rail, paymentSeen: false, confirmed: false, statusReadFailed: false };
       continueButton.textContent = rail === "lightning" ? "Request Lightning invoice" : "Request payment address";
@@ -886,7 +990,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   setupForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (setupBusy) return;
+    if (stage !== "setup" || setupBusy) return;
     setExistingKeyVisible(false);
     setupError.textContent = "";
     const supplied = keyInput.value.trim();
@@ -906,6 +1010,15 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       keyInput.focus();
       return;
     }
+    if (editingSavedOrder && order?.token === supplied) {
+      order.creditUsd = amount;
+      order.rail = rail;
+      continueButton.textContent = rail === "lightning" ? "Request Lightning invoice" : "Request payment address";
+      editingSavedOrder = false;
+      showStage("save");
+      return;
+    }
+    editingSavedOrder = false;
     setupBusy = true;
     setupForm.setAttribute("aria-busy", "true");
     updateKeyState();
@@ -955,11 +1068,17 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   });
 
   keyInput.addEventListener("input", updateKeyState);
-  railOptions.addEventListener("change", updateKeyState);
+  railOptions.addEventListener("change", () => {
+    updateRailHint();
+    updateKeyState();
+  });
   existingKeyToggle.addEventListener("click", () => {
     setExistingKeyVisible(existingKeyToggle.getAttribute("aria-pressed") !== "true");
   });
-  amountInput.addEventListener("input", validateAmount);
+  amountInput.addEventListener("input", () => {
+    validateAmount();
+    updateKeyState();
+  });
   amountPresetList.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest<HTMLButtonElement>("[data-amount-preset]");
@@ -990,6 +1109,15 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   });
   checkButton.addEventListener("click", () => void checkStatus(false));
   recoveryCheck.addEventListener("click", () => void checkStatus(true));
+  editFromSaveButton.addEventListener("click", () => {
+    if (!order || quoteBusy) return;
+    editingSavedOrder = true;
+    keyInput.value = order.token;
+    setExistingKeyVisible(false);
+    showStage("setup");
+    updateKeyState();
+    amountInput.focus({ preventScroll: true });
+  });
   clearFromSaveButton.addEventListener("click", () => reset());
   recoveryNewQuote.addEventListener("click", () => {
     if (
@@ -1011,6 +1139,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   returnFromRecoveryButton.addEventListener("click", () => reset(order?.token ?? ""));
   clearCompleteButton.addEventListener("click", () => reset());
   document.addEventListener("visibilitychange", () => {
+    restartRailsRefresh();
     if (document.visibilityState !== "visible" || !order) return;
     if (stage === "pay") updateExpiry();
     if (stage === "pay" || stage === "recover") void checkStatus(stage === "recover");
@@ -1018,7 +1147,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   initNotice?.setAttribute("hidden", "");
   root.hidden = false;
-  void loadRails();
+  railHint.textContent = "Loading payment methods and limits…";
+  updateKeyState();
+  restartRailsRefresh();
 }
 
 const fundingRoot = document.querySelector<HTMLElement>("[data-fund-app]");

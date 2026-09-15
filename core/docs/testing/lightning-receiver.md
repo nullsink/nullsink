@@ -5,8 +5,10 @@ Core **31.1** and two LND **v0.21.3-beta** nodes, mines worthless regtest coins,
 opens local channels, and checks the real REST contract. It takes no existing
 node URL or wallet path. All listeners bind to `127.0.0.1`; Bitcoin networking is
 disabled. Data, credentials and logs stay in a new mode-0700 temporary directory.
-The harness stops its child nodes on success, failure, SIGINT or SIGTERM and
-prints the directory containing `result.json` and diagnostic logs. Do not run
+The harness stops its child nodes and closes its local relay on success, failure,
+SIGINT or SIGTERM and prints the directory containing `result.json` and diagnostic
+logs. `sync-transitions.json` records sampled sync and admission states without
+payment identifiers. Do not run
 it against production binaries with modified defaults or reuse its wallets.
 
 ## Obtain and verify the pinned binaries
@@ -29,7 +31,7 @@ curl --fail --location --output ziggie1984.asc https://raw.githubusercontent.com
 mkdir -m 700 gnupg
 gpg --homedir ./gnupg --no-autostart --import fanquake.gpg ziggie1984.asc
 gpg --homedir ./gnupg --no-autostart --fingerprint
-gpg --homedir ./gnupg --no-autostart --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS
+gpg --homedir ./gnupg --no-autostart --status-fd 1 --proc-all-sigs --verify SHA256SUMS.asc SHA256SUMS
 gpg --homedir ./gnupg --no-autostart --status-fd 1 --verify manifest-ziggie1984-v0.21.3-beta.sig manifest-v0.21.3-beta.txt
 shasum -a 256 --ignore-missing --check SHA256SUMS
 shasum -a 256 --ignore-missing --check manifest-v0.21.3-beta.txt
@@ -40,7 +42,8 @@ Require a valid Bitcoin signature whose **primary fingerprint** is
 `CFB16E21C950F67FA95E558F2EEB9F5CC09526C1`), and a valid LND signature from
 `5F75437E11695F86D50C11BB1AFF9C4DCED6D666` (ziggie1984). The Bitcoin manifest has
 other signatures: importing just this key produces exit 2 / `NO_PUBKEY` for
-those signers. That is not sufficient evidence by itself; check the expected
+those signers. `--proc-all-sigs` ensures GPG continues past an unknown signer to
+the expected signature. A nonzero exit is not sufficient evidence by itself; check the expected
 `VALIDSIG` fingerprint and both archive `OK` results. These fingerprints are
 published by the [Bitcoin verification instructions](https://bitcoincore.org/en/download/)
 and the [tag-pinned LND signer key](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/scripts/keys/ziggie1984.asc).
@@ -94,6 +97,34 @@ invoice/channel field samples to `observed-fields.json` beside its result.
 - Ordinary unpaid expiry becomes authoritative `CANCELED`; a same-data restart
   preserves identity, credential and settled evidence and restores expiry of an
   invoice whose deadline passed while offline.
+- A transparent localhost TCP relay can withhold only the receiver's Core block
+  notifications while Core advances and the payer receives blocks normally. Real
+  GetInfo responses must become false; neither RPC responses nor worker clocks are
+  replaced. A short hold permits ticket-created checkout and exactly one settlement.
+  A longer hold keeps capacity fresh with repeated false passes, then verifies
+  discovery, reservation and checkout close while an existing invoice still settles
+  once. Releasing the queued block restores admission after a complete synced pass.
+
+## Sync transition qualification, 2026-09-14
+
+All eleven checks passed with the verified pinned archives and Bun 1.4.2. The
+receiver stayed one block behind Core during each hold. Times below are sampled
+elapsed time since the first observed false response in each independent phase:
+
+| Phase / observation | Elapsed | Synced | Admission |
+| --- | --- | --- | --- |
+| Short hold: new invoice paid and credited once | 0.734 s | false | available |
+| Short hold: full recovery after release | 0.797 s | true | available |
+| Long hold: latest eligible sample | 10.529 s | false | available |
+| Long hold: closed with refreshed capacity | 15.792 s | false | unavailable |
+| Long hold: existing invoice credited once | 16.148 s | false | unavailable |
+| Long hold: full recovery after release | 16.492 s | true | available |
+
+This proves the observed behavior on the isolated fixture. Exact 15-second boundary
+checks remain in the unit tests; these samples do not measure the precise closing
+instant. Local direct-channel payments do not establish production route behavior
+or guarantee payability during every sync fault. Public-network staging and the
+remaining recovery gates still apply.
 
 LND deliberately omits private-channel hints for an unadvertised peer. The test
 uses an additional public channel between the same two nodes to make its peer

@@ -72,20 +72,19 @@ test.each([
   expect(() => rig({}, options)).toThrow(LndError);
 });
 
-test("sync readiness is explicit and a lagging node cannot mint an invoice", async () => {
+test("verified sync evidence is explicit; creation policy belongs to the payment service", async () => {
   expect(await rig().client.getInfo()).toEqual({ ready: true });
   const { client, calls } = rig({ "/v1/getinfo": { ...INFO, synced_to_chain: false } });
   expect(await client.getInfo()).toEqual({ ready: false });
-  await expect(client.createInvoice(2001)).rejects.toMatchObject({ code: "not_synced", message: "LND not_synced" });
-  expect(calls.every(({ url }) => url.pathname === "/v1/getinfo")).toBe(true);
+  expect(calls).toHaveLength(1);
 });
 
 test.each([
   new Error("private connection details"),
   new Response("private receiver details", { status: 503 }),
-])("failed readiness requests cannot mint an invoice and remain unavailable: %j", async (failure) => {
+])("failed readiness requests remain unavailable and do not mint: %j", async (failure) => {
   const { client, calls } = rig({ "/v1/getinfo": failure });
-  await expect(client.createInvoice(2001)).rejects.toMatchObject({ code: "unavailable", message: "LND unavailable" });
+  await expect(client.getInfo()).rejects.toMatchObject({ code: "unavailable", message: "LND unavailable" });
   expect(calls).toHaveLength(1);
   expect(calls[0]!.url.pathname).toBe("/v1/getinfo");
 });
@@ -95,9 +94,9 @@ test.each([
   { chains: [{ chain: "bitcoin", network: "mainnet" }] },
   { chains: [{ chain: "litecoin", network: "regtest" }] },
   { chains: [] }, { chains: [...INFO.chains, ...INFO.chains] },
-])("wrong node/network prevents creation before a payment request is minted: %j", async (patch) => {
+])("identity/network verification rejects the wrong receiver before any mutation: %j", async (patch) => {
   const { client, calls } = rig({ "/v1/getinfo": { ...INFO, ...patch } });
-  await expect(client.createInvoice(2001)).rejects.toMatchObject({ code: "wrong_node" });
+  await expect(client.getInfo()).rejects.toMatchObject({ code: "wrong_node" });
   expect(calls).toHaveLength(1);
 });
 
@@ -112,8 +111,8 @@ test("creation binds a whole-sat quote to authoritative lookup and requests priv
     ...WATCH, invoice: INVOICE, expiresAt: (1_788_868_800 + 2700) * 1000,
   });
   expect(calls.map(({ url, init }) => `${init.method} ${url.pathname}`))
-    .toEqual(["GET /v1/getinfo", "POST /v1/invoices", `GET ${LOOKUP}`]);
-  expect(JSON.parse(calls[1]!.init.body as string)).toEqual({ memo: "nullsink", value: "2001", expiry: "2700", private: true });
+    .toEqual(["POST /v1/invoices", `GET ${LOOKUP}`]);
+  expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ memo: "nullsink", value: "2001", expiry: "2700", private: true });
 });
 
 test.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER, 9_007_199_254_741])(
