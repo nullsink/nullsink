@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.20.5](https://gitlab.com/c99e/nullsink/-/compare/v1.20.4...v1.20.5) (2026-09-15)
+
+### Bug Fixes
+
+* **site:** remove loaded funding placeholders ([b384ae8](https://gitlab.com/c99e/nullsink/-/commit/b384ae85f3835a5ea22fe95aeb3f289ffec1955b))
+
 ## [1.20.4](https://gitlab.com/c99e/nullsink/-/compare/v1.20.3...v1.20.4) (2026-09-15)
 
 ### Bug Fixes
