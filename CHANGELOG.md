@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.20.4](https://gitlab.com/c99e/nullsink/-/compare/v1.20.3...v1.20.4) (2026-09-15)
+
+### Bug Fixes
+
+* **lightning:** tolerate brief sync gaps and refresh checkout availability ([264d44c](https://gitlab.com/c99e/nullsink/-/commit/264d44c54a5a65ab61cfbcdfee701de758216005))
+
 ## [1.20.3](https://gitlab.com/c99e/nullsink/-/compare/v1.20.2...v1.20.3) (2026-09-15)
 
 ### Bug Fixes
