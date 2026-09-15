@@ -431,6 +431,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     const initialRail = orderedRails.find((rail) => rail.name === next.default && rail.available !== false)
       ?? orderedRails.find((rail) => rail.available !== false)
       ?? orderedRails.find((rail) => rail.name === next.default);
+    if (initial) railOptions.replaceChildren();
     // Keep controls stable across refreshes so focus, checked state, and customer input survive.
     for (const rail of orderedRails) {
       let input = [...railOptions.querySelectorAll<HTMLInputElement>("[data-rail-option]")].find((input) => input.value === rail.name);

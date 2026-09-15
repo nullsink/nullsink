@@ -27,11 +27,14 @@ async function setVisible(page: Page, visible: boolean): Promise<void> {
 }
 
 test.describe("Funding availability recovery", () => {
-  test("refresh preserves inputs and selection, updates terms, and revalidates without clamping", async ({ page, fundMock }) => {
+  test("refresh preserves inputs and selection, updates terms, and revalidates without clamping", async ({ page, fundMock }, testInfo) => {
     const config = configuration();
     await page.route(/\/rails$/, (route) => route.fulfill({ json: config }));
     await page.clock.install();
     await openFund(page);
+    await expect(page.locator(".fund-rail-option--loading")).toHaveCount(0);
+    await expect(page.locator("[data-rail-options] > *")).toHaveCount(config.rails.length);
+    await page.locator("[data-rail-field]").screenshot({ path: testInfo.outputPath("loaded-payment-methods.png") });
     await pauseClock(page);
     await page.locator("[data-key-input]").fill(FUND_MOCK_DEMO_KEY);
     await page.locator("[data-amount-input]").fill("42.50");
@@ -61,6 +64,7 @@ test.describe("Funding availability recovery", () => {
     await expect(page.locator("[data-price-fee]")).toHaveText("20%");
     await expect(page.locator("[data-price-total]")).toHaveText("$90.00");
     await expect(page.locator("[data-fund-button]")).toBeEnabled();
+    await expect(page.locator("[data-rail-options] > *")).toHaveCount(config.rails.length);
     expect(fundMock.requestsFor("/buy")).toHaveLength(0);
   });
 
@@ -157,6 +161,8 @@ test.describe("Funding availability recovery", () => {
     const monero = page.locator("[data-rail-option][value='monero']");
     await expect(monero).toBeChecked();
     await expect(monero).toBeDisabled();
+    await expect(page.locator(".fund-rail-option--loading")).toHaveCount(0);
+    await expect(page.locator("[data-rail-options] > *")).toHaveCount(config.rails.length);
     await expect(page.locator("[data-fund-button]")).toBeDisabled();
     config.rails[0]!.available = true;
     await page.clock.runFor(5_001);
