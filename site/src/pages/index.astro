@@ -20,15 +20,15 @@ const entryPoints = [
     ordinal: "01",
     label: "Models",
     title: "Choose a model",
-    detail: `Compare ${modelCount} model IDs by price, open or proprietary weights, and TEE-hosted or first-party execution.`,
+    detail: `Compare ${modelCount} models by price, supported request formats, and where your requests are processed.`,
     action: "Browse models",
     href: "/models/",
   },
   {
     ordinal: "02",
     label: "Fund",
-    title: "Fund a key",
-    detail: "Create a bearer key, add credit to one you hold, or check its balance and open payment.",
+    title: "Add API credit",
+    detail: "Pay with Monero, Bitcoin or Lightning. Checkout shows current payment methods, limits, and the funding fee.",
     action: "Open fund",
     href: "/fund/",
   },
@@ -36,7 +36,7 @@ const entryPoints = [
     ordinal: "03",
     label: "Docs",
     title: "Send a request",
-    detail: "Start with curl, then review authentication, output caps, billing holds, errors, and retries.",
+    detail: "Connect your client or try a curl example. Learn how authentication, usage charges, and retries work.",
     action: "Read API docs",
     href: "/api/",
   },
@@ -46,17 +46,17 @@ const providers = modelProviderList;
 ---
 
 <TerminalLayout
-  title="nullsink: prepaid model API"
-  description="Prepaid bearer-key access to selected Anthropic, OpenAI, and Tinfoil models without an account."
-  productLabel="PREPAID MODEL API"
+  title="Accountless AI API Access"
+  description="Use Anthropic, OpenAI, and Tinfoil models with one prepaid API key. No account required. Add credit with Monero, Bitcoin or Lightning."
+  productLabel="PREPAID AI API"
   headingId="home-title"
   currentPrimary="home"
 >
   <Fragment slot="hero">
-    <h1 id="home-title">Anonymous<br />AI API Access</h1>
+    <h1 id="home-title">Accountless<br />AI API Access</h1>
     <p class="deck">
-      One prepaid bearer key across selected {providers} models. Use the request format your client
-      already speaks.
+      No signup or email required. Use selected {providers} models with one prepaid API key.
+      Add credit, connect your tools, and pay for what you use.
     </p>
   </Fragment>
 
@@ -73,7 +73,7 @@ const providers = modelProviderList;
   <section id="start" class="home-section" aria-labelledby="start-title">
     <header class="section-head">
       <h2 id="start-title">Start here</h2>
-      <p>Choose a model ID, fund the bearer key, then send a request through its listed nullsink route.</p>
+      <p>Create an API key, add credit, then connect your client to a supported model.</p>
     </header>
     <div class="start-grid">
       {entryPoints.map((entry) => (
@@ -87,6 +87,7 @@ const providers = modelProviderList;
         </a>
       ))}
     </div>
+    <p class="home-pricing">A service fee is added when you fund. API usage is charged at the <a href="/models/">listed model rates</a>.</p>
   </section>
 
   <aside class="home-guides" aria-labelledby="home-guides-title">
@@ -97,13 +98,14 @@ const providers = modelProviderList;
   <div class="contract-grid">
     <section class="contract-panel" aria-labelledby="data-title">
       <header class="contract-panel__head">
-        <span>Service boundary</span>
-        <h2 id="data-title">Data handling</h2>
+        <span>Privacy overview</span>
+        <h2 id="data-title">Data handling at a glance</h2>
       </header>
+      <p class="contract-note">See our <a href="/privacy/">Privacy Policy</a> for the full details of stored records, backups, and retention.</p>
       <dl class="data-list">
         <div>
           <dt>Stored</dt>
-          <dd>A SHA-256 hash of the bearer key, its prepaid balance, and temporary payment state while credit is being delivered.</dd>
+          <dd>A SHA-256 hash of the API key, its prepaid balance, and temporary payment state while credit is being delivered.</dd>
         </div>
         <div>
           <dt>Not stored</dt>
@@ -116,17 +118,17 @@ const providers = modelProviderList;
       </dl>
       <p class="contract-note">
         Network infrastructure can still observe connection metadata. Provider terms and data handling still
-        apply. <a href="/privacy/">Read Privacy <span aria-hidden="true">→</span></a>
+        apply. <a href="/trust/">Understand the trust model <span aria-hidden="true">→</span></a>
       </p>
     </section>
 
     <section class="contract-panel funding-panel" aria-labelledby="funding-title">
       <header class="contract-panel__head">
-        <span>Bearer credit</span>
+        <span>Your API key</span>
         <h2 id="funding-title">Before funding</h2>
       </header>
       <ul class="funding-rules">
-        <li><strong>Anyone holding the key can spend.</strong>The bearer key authorizes the full available balance.</li>
+        <li><strong>Anyone with your API key can spend its balance.</strong>Keep it private and save it securely.</li>
         <li><strong>There is no key recovery.</strong>nullsink cannot reset, recover, transfer, or reissue a lost key.</li>
         <li><strong>Credit is API-only.</strong>Unused credit is non-transferable, non-cash, and non-refundable. Crypto payments are final.</li>
         <li><strong>The service is experimental.</strong>Start with only the amount you are prepared to lose.</li>

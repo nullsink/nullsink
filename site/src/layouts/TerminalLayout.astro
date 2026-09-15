@@ -9,8 +9,8 @@ import {
 import "../styles/terminal-shell.css";
 
 interface Props {
+  // Page-specific wording. Add the brand only when absent; social cards keep the supplied title.
   title: string;
-  socialTitle?: string;
   description: string;
   productLabel: string;
   headingId: string;
@@ -24,7 +24,6 @@ interface Props {
 
 const {
   title,
-  socialTitle = title,
   description,
   productLabel,
   headingId,
@@ -32,11 +31,12 @@ const {
   currentFooter,
   noindex = false,
   ogType = "website",
-  ogImage = { src: "/og.png", width: 1200, height: 630, alt: "nullsink — prepaid model API", type: "image/png" },
+  ogImage = { src: "/og.png", width: 1200, height: 630, alt: "nullsink logo", type: "image/png" },
   heroTone = "cobalt",
 } = Astro.props;
 
 const pageUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site) : undefined;
+const documentTitle = /\bnullsink\b/i.test(title) ? title : `${title} | nullsink`;
 const canonical = !noindex ? pageUrl : undefined;
 const socialImage = Astro.site ? new URL(ogImage.src, Astro.site) : undefined;
 const version = `v${corePackage.version}`;
@@ -57,7 +57,7 @@ const footerRoutes = launchRoutes.filter((route) => route.placement === "footer"
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <meta property="og:title" content={socialTitle} />
+    <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content={ogType} />
     <meta property="og:site_name" content="nullsink" />
@@ -69,11 +69,11 @@ const footerRoutes = launchRoutes.filter((route) => route.placement === "footer"
     <meta property="og:image:height" content={String(ogImage.height)} />
     <meta property="og:image:alt" content={ogImage.alt} />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={socialTitle} />
+    <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     {socialImage && <meta name="twitter:image" content={socialImage} />}
     <meta name="twitter:image:alt" content={ogImage.alt} />
-    <title>{title}</title>
+    <title>{documentTitle}</title>
     <slot name="head" />
   </head>
   <body>

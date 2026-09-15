@@ -58,7 +58,7 @@ test.describe("Fund Lightning", () => {
     });
     await requestNewQuote(page, fundMock);
     await expect(page.locator("[data-stage='save']")).toBeVisible();
-    await expect(page.locator("[data-save-error]")).toContainText(/payment rail.*unavailable/i);
+    await expect(page.locator("[data-save-error]")).toContainText(/payment method.*unavailable/i);
     await expect(page.locator("[data-save-error]")).toContainText("No payment instructions were created");
     await expect(page.locator("[data-stage='pay']")).toBeHidden();
     await expect(page.locator("[data-quote-address]")).toHaveText("—");

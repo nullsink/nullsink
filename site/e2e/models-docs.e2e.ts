@@ -4,7 +4,7 @@ test.describe("Models catalogue", () => {
   test("filters by provider and model, restores history, and clears", async ({ page }) => {
     await page.goto("/models/");
     const form = page.getByRole("search", { name: "Filter model catalogue" });
-    const query = page.getByLabel("Model ID or nullsink route");
+    const query = page.getByLabel("Model ID or API endpoint");
     const provider = page.getByLabel("Provider", { exact: true });
     const apply = page.getByRole("button", { name: "Apply" });
     const rows = page.locator("[data-model-row]");

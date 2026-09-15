@@ -30,7 +30,7 @@ test("the Models route contains the compact committed model projection", async (
   assert.match(modelsCss, /@media \(forced-colors: active\)[\s\S]*?\.filters > :is\(\.submit, \.clear\):focus-visible\s*\{[^}]*outline:\s*3px solid Highlight[^}]*outline-offset:\s*-3px/);
   assert.doesNotMatch(html, /provider-jump|data-provider-jumps?/);
   assert.match(html, /TEE-hosted/);
-  assert.match(html, /First-party API/);
+  assert.match(html, /Model provider API/);
   assert.match(html, /Open-weight models/);
   assert.match(html, /Proprietary models/);
   assert.match(html, /\/v1\/messages/);
@@ -47,16 +47,14 @@ test("the Models route contains the compact committed model projection", async (
   assert.equal(html.match(/Official pricing ↗/g)?.length, 1);
   assert.match(modelsCss, /\.rate-note\s*\{/);
   assert.match(modelsCss, /\.rate-matrix \.context-tier-row > th,/);
-  assert.match(html, /priced IDs/);
+  assert.match(html, new RegExp(`${modelIds.length} of ${modelIds.length} models`));
   assert.match(html, /href="https:\/\/models\.dev\/"/);
-  assert.match(html, /Base model and price data comes from/);
-  assert.match(html, /normalizes complete rate cards into its committed pricebook/);
+  assert.match(html, /Model details and base prices come from/);
   assert.match(html, /class="catalogue-rate-unit">All rates shown are USD per 1M tokens\.<\/span>/);
   assert.match(modelsCss, /\.catalogue-rate-unit\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)[^}]*font-weight:\s*900/);
-  assert.match(html, /nullsink chooses the providers shown and projects their configured IDs/);
-  assert.match(html, /live configured IDs and rates/);
-  assert.match(html, /upstream availability may still change/i);
-  assert.match(html, /nullsink routes?/);
+  assert.match(html, /configured model IDs and rates/);
+  assert.match(html, /temporarily unavailable at its provider/i);
+  assert.match(html, /API endpoints?/);
   assert.doesNotMatch(html, /Compatible routes?/);
   assert.match(html, /data-copy-model=/);
   assert.ok(source, "the page-scoped Models module is missing");
@@ -71,7 +69,6 @@ test("the Models route contains the compact committed model projection", async (
   assert.match(modelsSource, /window\.history\.pushState/);
   assert.match(modelsSource, /navigator\.clipboard/);
   assert.match(modelsSource, /selectModelId/);
-  assert.match(modelsSource, /priced IDs/);
   assert.match(modelsSource, /applyFilters\(initialFilters\);\s*catalogueForm\.hidden = false;/);
   assert.doesNotMatch(modelsSource, /providerJumps?|jumpLinks|provider-jump/);
   assert.doesNotMatch(modelsCss, /\.provider-jump/);

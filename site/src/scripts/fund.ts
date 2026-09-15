@@ -224,7 +224,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   function onBeforeUnload(event: BeforeUnloadEvent): void {
     if (!order) return;
     event.preventDefault();
-    event.returnValue = "A bearer key and payment state are held in this tab.";
+    event.returnValue = "Your API key and payment progress are held in this tab.";
   }
 
   function guardNavigation(enabled: boolean): void {
@@ -275,7 +275,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     setupError.textContent = "";
     saveError.textContent = "";
     payError.textContent = "";
-    recoveryContext.textContent = "Status and balance can be recovered from the key. The previous payment instructions cannot be restored here.";
+    recoveryContext.textContent = "Use your API key to check your balance and any payment in progress. The previous payment instructions cannot be restored here.";
     recoveryExpiryRow.hidden = true;
     recoveryExpiry.textContent = "—";
     recoveryNewQuote.hidden = true;
@@ -294,9 +294,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     root.dataset.target = valid ? "existing" : "new";
     keyInput.setAttribute("aria-invalid", malformed ? "true" : "false");
     keyHint.textContent = malformed
-      ? "This does not match the canonical nullsink key format. Fix it before funding."
+      ? "This API key’s format is invalid. Check that you copied the complete key before funding."
       : valid
-        ? "Valid key format. Actions now target this key."
+        ? "Valid key format. You can add credit or check the balance for this key."
         : "Leave blank to create a new key.";
     keyHint.classList.toggle("fund-key-hint--new", value.length === 0);
     fundButton.textContent = malformed ? "Fix key format" : valid ? "Add credit" : "Create key";
@@ -629,7 +629,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     copyAddressButton.disabled = false;
     paymentStatus.textContent = "Watching this order…";
     delete paymentStatus.dataset.state;
-    paymentDetail.textContent = "Waiting for payment. Keep this page open to follow its progress.";
+    paymentDetail.textContent = "Waiting for payment. Keep this page open to follow its progress. If you already paid, do not send another payment.";
     payError.textContent = "";
     payTitle.textContent = "Pay the exact quote";
     payIntro.textContent = lightning ? "Scan the invoice or open it in your Lightning wallet. Pay it once." : "This address is single-use.";
@@ -839,7 +839,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     paymentDetail.hidden = false;
     if (state === "closed") {
       paymentStatus.textContent = "Order closed. Waiting for a visible balance…";
-      paymentDetail.textContent = "The order link closed before this tab observed confirmation. Credit may still be crossing to the balance ledger, or the order may have expired. Automatic checks continue; keep the key and do not resend.";
+      paymentDetail.textContent = "This order closed before this tab received confirmation. Credit may still be added to your balance, or the order may have expired. Automatic checks continue; keep the key and do not resend.";
     } else {
       paymentStatus.textContent = "Payment confirmed. Credit is being applied.";
       paymentDetail.textContent = balance === null
@@ -933,7 +933,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     updateKeyState();
   }
 
-  function enterRecovery(context = "Status and balance can be recovered from the key. The previous payment instructions cannot be restored here."): void {
+  function enterRecovery(context = "Use your API key to check your balance and any payment in progress. The previous payment instructions cannot be restored here."): void {
     if (!order) return;
     clearPaymentQr();
     guardNavigation(true);
@@ -981,7 +981,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       guardNavigation(true);
       showStage("save");
     } catch {
-      setupError.textContent = "This browser could not create the local key hash. No quote was requested.";
+      setupError.textContent = "This browser could not prepare your new API key. No quote was requested.";
       order = null;
       guardNavigation(false);
     } finally {
@@ -998,11 +998,11 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     const amount = validateAmount();
     const rail = selectedRail();
     if (!rails || amount === null || !rail) {
-      setupError.textContent = "Load the live payment configuration and enter an amount within its range.";
+      setupError.textContent = "Wait for payment methods and limits to load, then choose a method and enter an amount within the shown range.";
       return;
     }
     if (!termsInput.checked) {
-      setupError.textContent = "Confirm the key-custody warning and terms before requesting a quote.";
+      setupError.textContent = "Accept the API key warning and terms before requesting a quote.";
       termsInput.focus();
       return;
     }

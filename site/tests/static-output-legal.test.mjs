@@ -12,12 +12,12 @@ test("legal pages are canonical publishable documents", async () => {
     assert.doesNotMatch(html, /\bDraft\b|Not ready for publication|Counsel review|Operator and counsel review/i);
     assert.doesNotMatch(html, /class="review-(?:note|inline)"/);
     assert.doesNotMatch(html, /Technical audit/);
-    assert.match(html, /<dt>Effective date<\/dt><dd><time datetime="2026-08-28">28 August 2026<\/time><\/dd>/);
+    assert.match(html, /<dt>Effective date<\/dt><dd><time datetime="2026-09-15">15 September 2026<\/time><\/dd>/);
     assert.match(html, /href="\/\.well-known\/security\.txt"/);
   }
   assert.match(privacy, /No identity profile or model-content history/);
   assert.match(privacy, /Payment deduplication markers and revenue records/);
-  assert.match(privacy, /Funding uses Bitcoin or Monero; Bitcoin is public on-chain/);
+  assert.match(privacy, /Funding uses Monero, on-chain Bitcoin, or Bitcoin Lightning/);
   assert.match(privacy, /Payment deduplication markers are retained to prevent duplicate credit/);
   assert.doesNotMatch(privacy, /Payment activity reaches|scrubbed outbox tombstones|Logical scrubbing|SQLite pages|WAL files/);
   assert.match(privacy, /No retained prompt or model-response content/);
@@ -26,7 +26,7 @@ test("legal pages are canonical publishable documents", async () => {
   assert.match(privacy, /90 days/);
   assert.match(terms, /Possession is authority/);
   assert.match(terms, /credits the first qualifying payment it detects/);
-  assert.match(terms, /active payment rails, limits, funding markup, confirmation depth/);
+  assert.match(terms, /available payment methods, limits, funding fee, confirmation requirements/);
   assert.match(terms, /Before a formal dispute/);
   assert.match(terms, /severability, non-waiver, assignment with a service transfer/);
   assert.doesNotMatch(terms, /\bexperimental\b/i);

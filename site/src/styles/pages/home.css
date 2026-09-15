@@ -1,3 +1,13 @@
+.masthead #home-title {
+  line-height: 0.86;
+}
+
+@media (max-width: 600px) {
+  .masthead #home-title {
+    font-size: clamp(40px, 16vw, 64px);
+  }
+}
+
 .wire-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -146,6 +156,9 @@
   border: 1px solid var(--line);
   background: var(--surface);
 }
+
+.home-pricing { margin:16px 0 0; color:var(--muted); font-size:12px; line-height:1.6; }
+.home-pricing a { color:var(--signal); }
 
 .contract-panel__head {
   padding: 17px;

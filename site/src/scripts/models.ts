@@ -108,7 +108,7 @@ if (form && queryInput && providerSelect && resultCount && emptyState) {
       if (labelElement) labelElement.textContent = count === 1 ? "ID" : "IDs";
     }
 
-    const label = `${visibleCount} of ${total} priced IDs`;
+    const label = `${visibleCount} of ${total} models`;
     catalogueResultCount.value = label;
     catalogueResultCount.textContent = label;
     catalogueEmptyState.hidden = visibleCount !== 0;

@@ -72,7 +72,8 @@ test("guide search metadata describes the visible article and keeps social title
 
     const escaped = (value) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     assert.ok(html.includes(`<h1 id="guide-title">${escaped(article.headline)}</h1>`));
-    assert.ok(html.includes(`<title>${escaped(article.headline)} | nullsink</title>`));
+    const documentTitle = /\bnullsink\b/i.test(article.headline) ? article.headline : `${article.headline} | nullsink`;
+    assert.ok(html.includes(`<title>${escaped(documentTitle)}</title>`));
     assert.equal(meta("og:title"), escaped(article.headline));
     assert.equal(meta("twitter:title"), meta("og:title"));
     assert.equal(meta("description"), escaped(article.description));
@@ -82,9 +83,9 @@ test("guide search metadata describes the visible article and keeps social title
     else assert.equal(article.image, undefined, "guides without a cover should not claim a generic logo as their article image");
   }
   const directory = await readSiteText("dist/guides/index.html");
-  assert.match(directory, /<title>Articles \| nullsink<\/title>/);
-  assert.match(directory, /property="og:title" content="Articles"/);
-  assert.match(directory, /name="twitter:title" content="Articles"/);
+  assert.match(directory, /<title>AI API Guides and Product Updates \| nullsink<\/title>/);
+  assert.match(directory, /property="og:title" content="AI API Guides and Product Updates"/);
+  assert.match(directory, /name="twitter:title" content="AI API Guides and Product Updates"/);
 });
 
 test("guide covers reserve space, load responsively, and remain decorative in directory links", async () => {

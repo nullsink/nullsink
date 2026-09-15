@@ -9,6 +9,7 @@ const pages = [
   ["fund", "fund", "fund"],
   ["models", "models", "models"],
   ["docs", "api", "api"],
+  ["trust", "trust", "legal"],
   ["privacy", "privacy", "legal"],
   ["terms", "terms", "legal"],
   ["not-found", "404", "not-found"],
@@ -18,13 +19,14 @@ const source = (relative: string) => readFileSync(new URL(relative, import.meta.
 
 describe("canonical terminal launch architecture", () => {
   test("has one canonical route contract for the launch surface", () => {
-    expect(launchRoutes.map(({ id }) => id)).toEqual(["home", "fund", "models", "docs", "guides", "privacy", "terms"]);
+    expect(launchRoutes.map(({ id }) => id)).toEqual(["home", "fund", "models", "docs", "guides", "trust", "privacy", "terms"]);
     expect(Object.fromEntries(launchRoutes.map((route) => [route.id, route.canonicalHref]))).toEqual({
       home:"/",
       fund:"/fund/",
       models:"/models/",
       docs:"/api/",
       guides:"/guides/",
+      trust:"/trust/",
       privacy:"/privacy/",
       terms:"/terms/",
     });
