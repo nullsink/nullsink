@@ -35,6 +35,10 @@ test.describe("Fund primary paths", () => {
     await expect(monero.locator("xpath=..")).toContainText("Private by default");
     await expect(bitcoin.locator("xpath=..")).toContainText("Public ledger");
     await amountInput.focus();
+    for (const direction of ["Increase", "Decrease"]) {
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("button", { name: `${direction} credit amount by $1` })).toBeFocused();
+    }
     for (const amount of ["$10", "$25", "$50", "$100"]) {
       await page.keyboard.press("Tab");
       await expect(page.getByRole("button", { name: amount, exact: true })).toBeFocused();

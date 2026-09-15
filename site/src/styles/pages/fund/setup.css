@@ -161,7 +161,7 @@
 }
 
 .amount-control {
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
 }
 
@@ -180,6 +180,7 @@
 }
 
 .fund-field input[type="number"] {
+  appearance: textfield;
   width: 100%;
   height: 56px;
   padding: 0 13px 0 5px;
@@ -190,6 +191,48 @@
   font-size: 24px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+.fund-field input[type="number"]::-webkit-inner-spin-button,
+.fund-field input[type="number"]::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.amount-stepper {
+  display: grid;
+  align-self: stretch;
+  border-left: 1px solid var(--line);
+}
+
+.amount-stepper button {
+  width: 32px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--paper);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.amount-stepper button + button {
+  border-top: 1px solid var(--line);
+}
+
+.amount-stepper button:hover:not(:disabled) {
+  background: var(--signal);
+  color: var(--ink);
+}
+
+.amount-stepper button:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+
+.amount-stepper button:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
 }
 
 .fund-field input:disabled {

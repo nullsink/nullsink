@@ -85,6 +85,10 @@ import FundingProgress from "./FundingProgress.astro";
                     aria-describedby="terminal-amount-hint"
                     disabled
                   />
+                  <div class="amount-stepper">
+                    <button type="button" data-amount-step="up" aria-label="Increase credit amount by $1" aria-controls="terminal-amount" disabled>↑</button>
+                    <button type="button" data-amount-step="down" aria-label="Decrease credit amount by $1" aria-controls="terminal-amount" disabled>↓</button>
+                  </div>
                 </div>
                 <div class="amount-presets" data-amount-presets hidden>
                   <span id="terminal-amount-presets-label" class="sr-only">Preset credit amounts</span>
