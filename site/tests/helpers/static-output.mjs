@@ -8,6 +8,7 @@ export const launchRoutes = [
   { id:"models", file:"models/index.html", href:"/models/", current:"primary", script:"models", indexable:true },
   { id:"docs", file:"api/index.html", href:"/api/", current:"primary", script:"api", indexable:true },
   { id:"guides", file:"guides/index.html", href:"/guides/", current:"primary", script:null, indexable:true },
+  { id:"trust", file:"trust/index.html", href:"/trust/", current:"footer", script:null, indexable:true },
   { id:"privacy", file:"privacy/index.html", href:"/privacy/", current:"footer", script:null, indexable:true },
   { id:"terms", file:"terms/index.html", href:"/terms/", current:"footer", script:null, indexable:true },
 ];

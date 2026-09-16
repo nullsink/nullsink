@@ -38,7 +38,7 @@ export function ambiguousQuoteMessage(error: ApiFailure): string {
     : error.kind === "invalid_response"
       ? "The quote response could not be verified."
       : "The connection ended before the quote response arrived.";
-  return `${lead} The service may have created an order, but this tab did not receive its payment instructions. Nothing was automatically retried. Keep this key and check the recovered status before deciding what to do.`;
+  return `${lead} The service may have created an order, but this tab did not receive its payment instructions. Nothing was automatically retried. Keep your API key and check the payment status before deciding what to do.`;
 }
 
 export function quoteOutcomeIsAmbiguous(error: ApiFailure): boolean {
@@ -52,8 +52,8 @@ export function quoteFailureMessage(error: ApiFailure): string {
     case "rate_unavailable": return "A live price is unavailable. No payment instructions were created; try again shortly.";
     case "busy_try_later": return "The payment service is busy. No payment instructions were created; try again shortly.";
     case "wallet_unavailable": return "The payment wallet is unavailable. No payment instructions were created; try again shortly.";
-    case "rail_unavailable": return "That payment rail is temporarily unavailable. No payment instructions were created. Choose another available rail or try again later.";
-    case "unknown_rail": return "That payment rail is no longer active. Reload the live rails before trying again.";
+    case "rail_unavailable": return "That payment method is temporarily unavailable. No payment instructions were created. Choose another available method or try again later.";
+    case "unknown_rail": return "That payment method is no longer active. Available methods refresh automatically. Edit your funding details to choose another method.";
     case "invalid_amount": return "That amount is outside the payment service’s current limits.";
     default: return serviceFailureMessage(error);
   }
@@ -112,7 +112,7 @@ export function recoveryStatusDetail(status: OrderStatus, expired: boolean | nul
     return "A Lightning payment is in progress. The original invoice cannot be restored here. Keep this key and wait for the available balance; do not resend.";
   }
   if (status.state === "waiting") {
-    if (expired && status.payment_kind === "address") return "No payment is detected. The previous payment instructions cannot be restored. If you did not pay, use the explicit action below to return.";
+    if (expired && status.payment_kind === "address") return "No payment is detected. The previous payment instructions cannot be restored. If you did not pay, use the button below to return to funding. If you already paid, keep your key and do not send another payment.";
     return "No payment is detected. The previous payment instructions cannot be restored here. Keep this key and check again; do not request another quote based on this status.";
   }
   return "The original payment instructions cannot be restored here. Payment was detected; do not resend.";
@@ -136,5 +136,5 @@ export function statusDetail(status: OrderStatus): string {
       return `${status.received} ${status.unit} detected (${relation}; expected ${status.expected} ${status.unit}). Credit is determined by the service. Do not resend.`;
     }
   }
-  return "Status uses the key hash; only the balance read receives the raw key.";
+  return "Checking payment progress. Keep this page open to follow its status. If you already paid, do not send another payment.";
 }

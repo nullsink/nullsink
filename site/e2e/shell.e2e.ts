@@ -9,6 +9,7 @@ const canonicalPages = [
   { path: "/api/", current: "Docs" },
   { path: "/guides/", current: "Articles" },
   ...publishedGuidePaths.map((path) => ({ path, current: "Articles" })),
+  { path: "/trust/", current: "Trust model" },
   { path: "/privacy/", current: "Privacy" },
   { path: "/terms/", current: "Terms" },
 ] as const;

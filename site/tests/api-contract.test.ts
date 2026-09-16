@@ -178,7 +178,7 @@ describe("Inference API documentation projection", () => {
     expect(copy).toContain("Clean 2xx has no parseable usage");
     expect(copy).toContain("otherwise full refund");
     expect(api.billing.outputCapPolicy).toContain("strict by default");
-    expect(api.billing.states.flat().join(" ")).toContain("token-count preflight");
+    expect(api.billing.states.flat().join(" ")).toContain("token-count request");
     expect(api.billing.states.flat().join(" ")).toContain("before generation starts");
   });
 

@@ -1,17 +1,17 @@
 ---
-title: Use Claude Code with Monero through nullsink
-description: Fund a prepaid key, save your connection settings, and run your first coding task through nullsink.
+title: Use Claude Code with Monero
+description: Pay for Claude Code with Monero using prepaid API credit. Fund an API key without a nullsink account, save your settings, and run your first coding task.
 topic: Coding agents
 cover:
   src: ../../assets/guides/claude-code-cover.png
   alt: Two abstract figures in cobalt, cream and black, with hands adjusting a bright yellow necktie.
 publishedAt: 2026-09-05
-updatedAt: 2026-09-12
+updatedAt: 2026-09-15
 testedWith: Claude Code 2.1.260 · macOS 26.6.2 · Sonnet 4.6
 draft: false
 ---
 
-Pay for Claude Code usage with Monero using a prepaid nullsink key. This guide shows you how to fund it, connect Claude Code, and run your first task. No nullsink account or card is required; Anthropic still receives your prompts.
+Pay for Claude Code usage with Monero using a prepaid nullsink API key. This guide shows you how to fund it, connect Claude Code, and run your first task. No nullsink account or card is required; Anthropic still receives your prompts.
 
 [Fund a key](/fund/) · [Already funded? Connect Claude Code](#connect-claude-code)
 
@@ -23,10 +23,12 @@ At verification, nullsink accepted $2–$100 of API credit per top-up with a 10%
 
 ## Fund your key
 
-1. Open [Fund](/fund/), create a key, and save it. You will use this same key to spend credit and top it up again.
-2. Choose the amount of API credit and Monero as the payment method.
-3. Send the quoted XMR amount once to the address shown, before the payment deadline. Use a fresh quote for a future top-up.
+1. Open [Fund](/fund/). Choose the amount of API credit and **Monero** as the payment method, then review the service fee and funding rules.
+2. Accept the terms and select **Create key**. Save the API key somewhere private and confirm that you saved it; anyone with it can spend its balance, and nullsink cannot recover it.
+3. Select **Request payment address**. Send the quoted XMR amount once to the address shown, before the payment deadline.
 4. Wait for confirmation and credit delivery. Continue when the funding page shows your available balance.
+
+If you already have an API key, enter it in **Existing key** before choosing your funding details. You can then request a quote for that key without creating a new one. Use a fresh quote for every top-up.
 
 The live Monero setting was **10 confirmations** when checked. Use the requirement shown at checkout, and do not send another payment because the first is still confirming. You can install and configure the client while you wait.
 
@@ -137,7 +139,7 @@ To undo the default setup, remove the nullsink connection entries from your user
 |---|---|
 | Payment detected, credit still unavailable | Let confirmation and delivery finish; check the existing payment. Do not pay again to resolve a pending state. |
 | Login prompt, wrong base URL or wrong model | Check the settings file for the profile you launched and restart. Settings-file `env` values can override shell exports; remove conflicting gateway settings. |
-| Invalid key | Check the saved key and remove conflicting credentials. If both authentication headers reach nullsink, its `x-api-key` takes precedence over its bearer header. |
+| Invalid key | Check the saved key and remove conflicting credentials. If both authentication headers reach nullsink, its `x-api-key` takes precedence over its `Authorization: Bearer` header. |
 | Model unavailable | Check the [current catalog](/models/) and use a full model ID. Availability can change. |
 | Insufficient balance | Let other active requests finish, reduce maximum output tokens, or add credit. The upfront hold can exceed the final charge; see [why credit can be insufficient](/api/#insufficient-balance). |
 | Unsupported option or server tool | Return to the basic local-tool workflow. nullsink rejects Anthropic's fee-bearing server-side web-search/code-execution tools and some premium options. See [API behavior](/api/#behavior). |
@@ -146,10 +148,10 @@ For customization problems, `claude --safe-mode` temporarily disables hooks, plu
 
 ## What this setup keeps private
 
-nullsink requires no identity-bearing account and does not retain prompt or response bodies. It receives the request in memory and forwards the content to Anthropic, including code read by Claude's tools. Identifiers in content or metadata can still reach the provider. [nullsink privacy policy](/privacy/)
+nullsink requires no identity-bearing account. It receives the request in memory and forwards the content to Anthropic, including code read by Claude's tools. Identifiers in content or metadata can still reach the provider. See the [trust model](/trust/) for who can see what and the [Privacy Policy](/privacy/) for stored records and retention.
 
 Claude Code stores local session records. Telemetry opt-outs do not change Anthropic's inference retention or guarantee that every client connection goes through nullsink; updates and integrations can make their own connections. [Claude Code data usage](https://code.claude.com/docs/en/data-usage)
 
 We verified terminal use, ordinary file/test tools, streaming and a resumed conversation with an existing funded key. We did not make or time a new Monero payment. The production test used isolated client profiles; the persistent-settings method above follows Claude Code's documented configuration.
 
-Open your project, connect Claude Code, and start with one small task. If you need help, contact [admin@nullsink.is](mailto:admin@nullsink.is) with your client version, model and redacted error text. Keep your bearer key and private source code out of support messages.
+Open your project, connect Claude Code, and start with one small task. If you need help, contact [admin@nullsink.is](mailto:admin@nullsink.is) with your client version, model and redacted error text. Keep your API key and private source code out of support messages.

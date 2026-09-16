@@ -7,15 +7,15 @@ const fundMockEnabled = import.meta.env.DEV && process.env.FUND_MOCK === "1";
 ---
 
 <TerminalLayout
-  title="Fund a nullsink key"
-  description="Create a nullsink bearer key, add prepaid API credit to an existing key, or check its current balance and open payment."
+  title="Add Prepaid API Credit"
+  description="Create an API key or top up with Monero, Bitcoin or Lightning. Review the funding fee and payment deadline, or check your balance and payment status."
   productLabel="PREPAID API CREDIT"
   headingId="fund-title"
   currentPrimary="fund"
 >
   <Fragment slot="hero">
-    <h1 id="fund-title">Fund a key.</h1>
-    <p class="deck">Create or add credit, or check a key you hold.</p>
+    <h1 id="fund-title">Fund an API key.</h1>
+    <p class="deck">Add prepaid credit to a new or existing API key, or check its balance and payment status.</p>
   </Fragment>
 
   {fundMockEnabled && (

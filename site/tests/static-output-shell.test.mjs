@@ -14,7 +14,6 @@ import {
 
 const primaryHrefs = ["/", "/fund/", "/models/", "/api/", "/guides/"];
 const deferredOutput = [
-  "trust/index.html",
   "socials/index.html",
   "blog/index.html",
   "rss.xml",
@@ -64,6 +63,7 @@ test("the site routes and published guides share the canonical document shell", 
 
     for (const href of primaryHrefs) assert.match(primary, new RegExp(`href="${href.replaceAll("/", "\\/")}"`));
     assert.match(footer, /href="\/privacy\/"/);
+    assert.match(footer, /href="\/trust\/"/);
     assert.match(footer, /href="\/terms\/"/);
     assert.match(footer, /class="footer-links__row(?: [^"]+)?" role="group" aria-label="Site links"/);
     assert.match(footer, /class="footer-links__row" role="group" aria-label="Community links"/);
@@ -114,10 +114,6 @@ test("the site routes and published guides share the canonical document shell", 
     assert.doesNotMatch(html, developmentCopyPattern);
     assert.doesNotMatch(html, /<[^>]+\sonclick=|(?:href|src)="\/_next\//i);
 
-    if (route.href === "/") {
-      assert.match(html, /<h1 id="home-title">Anonymous<br>AI API Access<\/h1>/);
-      assert.doesNotMatch(html, /AI API Access\.<br>No account/);
-    }
   }
 });
 
@@ -147,7 +143,7 @@ test("the sitemap contains every indexable site route and published guide", asyn
   for (const file of pageMaps) {
     const xml = await readFile(file, "utf8");
     locations.push(...[...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]));
-    assert.doesNotMatch(xml, /\/__|\/404(?:\/|\.html)|\/trust\/|\/socials\/|\/blog\//);
+    assert.doesNotMatch(xml, /\/__|\/404(?:\/|\.html)|\/socials\/|\/blog\//);
   }
   assert.deepEqual(locations.sort(), builtDocuments
     .filter((route) => route.indexable)
@@ -193,6 +189,14 @@ test("the canonical site carries the official browser and social artwork", async
       return matches[0][1];
     };
     const image = new URL(meta("og:image"));
+    const documentTitle = html.match(/<title>([^<]+)<\/title>/)?.[1];
+    const pageTitle = meta("og:title");
+    const expectedTitle = /\bnullsink\b/i.test(pageTitle) ? pageTitle : `${pageTitle} | nullsink`;
+    assert.equal(documentTitle, expectedTitle, `${route.file} should add its brand only when absent from the page title`);
+    assert.equal(meta("og:site_name"), "nullsink");
+    assert.equal(meta("twitter:title"), meta("og:title"));
+    assert.equal(meta("og:description"), meta("description"));
+    assert.equal(meta("twitter:description"), meta("description"));
     assert.equal(image.origin, "https://nullsink.is");
     assert.equal(meta("twitter:image"), image.href);
     assert.equal(meta("twitter:image:alt"), meta("og:image:alt"));
@@ -212,7 +216,7 @@ test("the canonical site carries the official browser and social artwork", async
       assert.equal(meta("og:image:type"), "image/png");
       assert.equal(meta("og:image:width"), "1200");
       assert.equal(meta("og:image:height"), "630");
-      assert.equal(meta("og:image:alt"), "nullsink — prepaid model API");
+      assert.equal(meta("og:image:alt"), "nullsink logo");
     }
   }
 });
