@@ -49,7 +49,9 @@ push_options=(
   -o merge_request.remove_source_branch
 )
 if [[ -n "${MR_DESCRIPTION:-}" ]]; then
-  push_options+=(-o "merge_request.description=$MR_DESCRIPTION")
+  # Git forbids literal line feeds in push options; GitLab decodes escaped \n in descriptions.
+  description="${MR_DESCRIPTION//$'\n'/\\n}"
+  push_options+=(-o "merge_request.description=$description")
 fi
 
 git push --force "$push_url" "HEAD:refs/heads/$branch" "${push_options[@]}"
