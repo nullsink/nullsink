@@ -3,6 +3,7 @@
 // UPSTREAM headers never reach the client (scrubRespHeaders, the relay path). The money/forward logic stays
 // in the handler; only the header plumbing lives here.
 import type { Provider } from "../providers";
+export const INFERENCE_BILLING_OUTCOME_HEADER = "nullsink-billing-outcome";
 
 // Never forward upstream: the client's auth (we inject our own), `anthropic-beta` (premium betas; a
 // flat-rate-safe subset is re-added by buildUpstreamHeaders — see providers/anthropic.ts), the client's org id
@@ -23,6 +24,7 @@ const STRIP = new Set([
   "x-request-id", // client-supplied trace id; the upstream issues its own request-id on the response
   "origin", // caller-page fingerprint; no upstream gates on it, and the Tinfoil verifying proxy 403s it
   "referer",
+  INFERENCE_BILLING_OUTCOME_HEADER, // reserved response metadata; a caller cannot supply a billing result
 ]);
 
 // The Stainless-generated Anthropic AND OpenAI SDKs attach an `x-stainless-*` header cluster (os, arch, lang,
@@ -68,5 +70,6 @@ export function scrubRespHeaders(upstream: Response): Headers {
   h.delete("anthropic-organization-id");
   h.delete("openai-organization"); // never leak our OpenAI org id back to the client
   h.delete("openai-project");
+  h.delete(INFERENCE_BILLING_OUTCOME_HEADER); // only nullsink can assert its confirmed ledger outcome
   return h;
 }

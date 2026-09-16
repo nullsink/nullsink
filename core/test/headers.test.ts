@@ -108,6 +108,16 @@ test("forward path honors provider.extraStrip (e.g. OpenAI org/project)", () => 
   expect(out.get("content-type")).toBe("application/json");
 });
 
+test("reserved billing outcome is stripped in both directions without stripping unrelated headers", () => {
+  const headers = { "Nullsink-Billing-Outcome": "charged", "nullsink-client-option": "preserved" };
+  const forwarded = buildUpstreamHeaders(fakeProvider(), reqWith(headers));
+  const relayed = scrubRespHeaders(new Response("body", { headers }));
+  for (const result of [forwarded, relayed]) {
+    expect(result.has("nullsink-billing-outcome")).toBe(false);
+    expect(result.get("nullsink-client-option")).toBe("preserved");
+  }
+});
+
 test("anthropic-beta: premium stripped, flat-rate-safe subset re-added via forwardBeta", () => {
   // provider keeps only "context-editing", drops everything else
   const provider = fakeProvider({

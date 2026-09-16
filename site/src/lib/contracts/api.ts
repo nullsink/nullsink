@@ -4,6 +4,7 @@ import {
   MAX_INFERENCE_BODY_BYTES,
   type InferenceEndpointId,
 } from "../../../../core/src/contracts/public-api";
+import { INFERENCE_BILLING_OUTCOME_HEADER } from "../../../../core/src/http/headers";
 import { apiErrorBody } from "../../../../core/src/http/errors";
 import { modelProviders } from "../models/catalog";
 
@@ -150,6 +151,7 @@ export function createApiReference(origin: string) {
       ],
     },
     errors: {
+      billingOutcomeHeader: INFERENCE_BILLING_OUTCOME_HEADER,
       anthropicShape: prettyError("anthropic", 400, "max_tokens_required"),
       openAIShape: prettyError("openai", 400, "max_tokens_required"),
       ownShape: JSON.stringify({ error: "invalid_token" }, null, 2),
@@ -169,7 +171,7 @@ export function createApiReference(origin: string) {
         { code: "rate_limited", status: "429", envelope: "own", meaning: "A nullsink public-read throttle is busy.", retry: "Yes, back off", creditEffect: "No hold" },
         { code: "invalid_max_tokens", status: "400", envelope: "native", meaning: "The output cap cannot be safely used to reserve credit.", retry: "Change request", creditEffect: "No spend" },
         { code: "upstream_unreachable", status: "502", envelope: "native", meaning: "The upstream connection failed, or a buffered 2xx response body broke.", retry: "Yes", creditEffect: "Full refund before 2xx; input-only charge after 2xx" },
-        { code: "service_unavailable", status: "503", envelope: "native", meaning: "Cost estimation was unavailable, operator credentials or billing were masked, or the public edge could not reach the proxy.", retry: "Use header", creditEffect: "No debit before reservation; full refund if a hold exists" },
+        { code: "service_unavailable", status: "503", envelope: "native", meaning: "Cost estimation was unavailable, operator credentials or billing were masked, or the public edge could not complete the exchange with the proxy.", retry: "Use header", creditEffect: "No charge before reservation; masked provider errors refund the hold. An edge failure does not establish the billing outcome." },
         { code: "upstream_timeout", status: "504", envelope: "native", meaning: "The upstream call or buffered 2xx response body exceeded its time limit.", retry: "Yes", creditEffect: "Full refund before 2xx; input-only charge after 2xx" },
       ],
       retryPolicy: "For relayed provider errors, nullsink preserves an upstream x-should-retry value of true or false. If the header is absent or invalid, the defaults below apply. Model-not-found errors and masked operator credential or billing errors remain terminal. Retry-After is preserved on relayed responses; use it with bounded retries and backoff.",
