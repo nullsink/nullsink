@@ -125,6 +125,11 @@ function startStub(world: "proxy" | "payments") {
           if (path === "/balance") headers.set("cache-control", "public, max-age=3600");
           if (path === "/rails") headers.set("cache-control", "no-store");
           if (status === 429) headers.set("retry-after", "7");
+          const billingOutcome = req.headers.get("x-stub-billing-outcome");
+          if (billingOutcome) {
+            headers.set("nullsink-billing-outcome", billingOutcome);
+            headers.set("x-should-retry", "true");
+          }
           return new Response(body, { status, headers });
         },
       });
@@ -262,6 +267,22 @@ async function exerciseHealthyEdge(): Promise<void> {
   expectHeader(got, "retry-after", "7", "OpenAI upstream 429 passthrough");
   expectHeaderAbsent(got, "x-should-retry", "OpenAI upstream 429 passthrough");
 
+  // Confirmed billing metadata belongs to the proxy response. Caddy must preserve it on application
+  // failures, while its own outage responses below cannot assert what happened in the ledger.
+  for (const path of ["/v1/messages", "/v1/chat/completions", "/v1/responses"]) {
+    for (const [status, outcome] of [[502, "not_charged"], [504, "charged"]] as const) {
+      const label = `${path} confirmed billing ${outcome}`;
+      got = await request(path, {
+        method: "POST",
+        headers: { "x-stub-status": String(status), "x-stub-billing-outcome": outcome },
+        body: smallBody,
+      });
+      expectResponse(got, status, `{"error":"upstream_${status}"}`, label);
+      expectHeader(got, "nullsink-billing-outcome", outcome, label);
+      expectHeader(got, "x-should-retry", "true", label);
+    }
+  }
+
   got = await request("/buy", {
     method: "POST",
     headers: { "content-type": "application/json", "x-stub-status": "422" },
@@ -289,6 +310,7 @@ async function exerciseHealthyEdge(): Promise<void> {
     "Anthropic edge body cap",
   );
   expectHeader(got, "x-should-retry", "false", "Anthropic edge body cap");
+  expectHeaderAbsent(got, "nullsink-billing-outcome", "Anthropic edge body cap");
   expectJson(got, "Anthropic edge body cap");
 
   for (const path of ["/v1/chat/completions", "/v1/responses"]) {
@@ -300,6 +322,7 @@ async function exerciseHealthyEdge(): Promise<void> {
       `${path} edge body cap`,
     );
     expectHeader(got, "x-should-retry", "false", `${path} edge body cap`);
+    expectHeaderAbsent(got, "nullsink-billing-outcome", `${path} edge body cap`);
     expectJson(got, `${path} edge body cap`);
   }
 
@@ -328,6 +351,7 @@ async function exerciseRefusedUpstreams(): Promise<void> {
     "Anthropic edge outage",
   );
   expectHeader(got, "x-should-retry", "true", "Anthropic edge outage");
+  expectHeaderAbsent(got, "nullsink-billing-outcome", "Anthropic edge outage");
   expectJson(got, "Anthropic edge outage");
 
   for (const path of ["/v1/chat/completions", "/v1/responses"]) {
@@ -339,6 +363,7 @@ async function exerciseRefusedUpstreams(): Promise<void> {
       `${path} edge outage`,
     );
     expectHeader(got, "x-should-retry", "true", `${path} edge outage`);
+    expectHeaderAbsent(got, "nullsink-billing-outcome", `${path} edge outage`);
     expectJson(got, `${path} edge outage`);
   }
 

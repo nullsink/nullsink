@@ -14,7 +14,7 @@ import * as log from "./log";
 import * as metrics from "./metrics";
 import { selectProviders, resolveProvider, type Provider } from "./providers";
 import { makeProxyEndpoints } from "./endpoints/proxy";
-import { deny, denyApi, apiErrorBody, NO_API_KEY, INSUFFICIENT_BALANCE, scrubRespHeaders, buildUpstreamHeaders } from "./http";
+import { deny, denyApi, apiErrorBody, NO_API_KEY, INSUFFICIENT_BALANCE, INFERENCE_BILLING_OUTCOME_HEADER, scrubRespHeaders, buildUpstreamHeaders } from "./http";
 import { isValidHoldResult, type HoldEstimator, type HoldResult } from "./hold";
 import type { MeteringLedgerPort } from "./ledger/port";
 import type { TokenBucket } from "./ratelimit";
@@ -752,11 +752,13 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       // Snapshot the transport cause before awaiting settlement: a slow ledger must not let the independent
       // wall-clock signal expire later and relabel an earlier connection/read failure as a timeout.
       const timedOut = isTimeoutError(err) || isTimeoutError(upstreamSignal?.reason);
+      let charged: number;
       if (bufferedReadFailedAfterOk) {
         const inputFloor = acceptedInputFloor();
-        metrics.recordFailure("bufferedInputFloor", await billActual(inputFloor, "estimated"));
+        charged = await billActual(inputFloor, "estimated");
+        metrics.recordFailure("bufferedInputFloor", charged);
       } else {
-        await billActual(0); // no accepted buffered work to substantiate — refund in full
+        charged = await billActual(0); // no accepted buffered work to substantiate — refund in full
       }
       metrics.recordUpstream(timedOut ? "timeout" : "unreachable"); // transport-failure trend (distinct from a returned non-2xx)
       // Client-visible and either refunded or input-floor billed → WARN, not ERROR.
@@ -772,7 +774,13 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       const code = timedOut ? "upstream_timeout" : "upstream_unreachable";
       return new Response(apiErrorBody(provider.id, status, code), {
         status,
-        headers: { "content-type": "application/json", "x-should-retry": "true" },
+        headers: {
+          "content-type": "application/json",
+          "x-should-retry": "true",
+          // Only this local JSON error reports a confirmed debit. Unknown settlement never reaches here;
+          // already-started SSE streams settle separately and cannot report their final outcome in headers.
+          [INFERENCE_BILLING_OUTCOME_HEADER]: charged === 0 ? "not_charged" : "charged",
+        },
       });
     }
   }

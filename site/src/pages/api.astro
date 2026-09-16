@@ -158,6 +158,16 @@ const balanceCurl = `curl ${origin}${api.reads.balance.path} \\\n  -H 'x-api-key
 
       <section id="errors" class="docs-section" aria-labelledby="errors-title">
         <header class="section-head"><span>06</span><div><h2 id="errors-title">Errors and retries</h2><p>Validation errors on supported generation endpoints use the selected provider’s error format. Routing failures, nullsink read endpoints, and unexpected service failures can return a compact <code>{`{ error }`}</code> body. Provider errors that are safe to expose keep their original format. Follow <code>x-should-retry</code> when the header is present.</p></div></header>
+        <p><code>x-should-retry: true</code> means another attempt may help. It does not mean the previous attempt was free or refunded. Each retry is a new request that may incur a charge, even when its body is identical to an earlier request.</p>
+        <div class="subhead"><h3 id="billing-outcome">Confirmed billing outcome</h3></div>
+        <p>On nullsink-generated inference JSON <code>502</code> and <code>504</code> errors, <code>{api.errors.billingOutcomeHeader}</code> reports the outcome only after nullsink confirms settlement. This includes <code>stream: true</code> requests that fail before the event stream starts.</p>
+        <div class="table-scroll" role="region" aria-label="Billing outcome response header; scroll horizontally" data-scroll-region>
+          <table><caption>{api.errors.billingOutcomeHeader}</caption><thead><tr><th>Value</th><th>Meaning for this attempt</th></tr></thead><tbody>
+            <tr><th scope="row"><code>not_charged</code></th><td>The request settled with no charge.</td></tr>
+            <tr><th scope="row"><code>charged</code></th><td>The request settled with a charge.</td></tr>
+          </tbody></table>
+        </div>
+        <p>A missing or unrecognized value makes no assertion about billing. The header is absent on other response paths, including relayed provider errors, and on active streams. If no response arrives or settlement cannot be confirmed, the request may already have incurred a charge. A stream that fails or is interrupted may also incur a partial or input-only charge; see <a href="#billing">billing and reserved credit</a>.</p>
         <div class="table-scroll" role="region" aria-label="Documented API errors; scroll horizontally" data-scroll-region>
           <table class="error-table"><caption>Stable nullsink-generated codes</caption><thead><tr><th>Code</th><th>Status</th><th>Meaning</th><th>Next action</th><th>Credit effect</th></tr></thead><tbody>{api.errors.codes.map((error) => <tr><th scope="row"><code>{error.code}</code></th><td>{error.status}</td><td>{error.meaning}</td><td>{error.retry}</td><td>{error.creditEffect}</td></tr>)}</tbody></table>
         </div>
@@ -170,6 +180,7 @@ const balanceCurl = `curl ${origin}${api.reads.balance.path} \\\n  -H 'x-api-key
 
       <section id="clients" class="docs-section" aria-labelledby="clients-title">
         <header class="section-head"><span>07</span><div><h2 id="clients-title">Client setup</h2><p>Use the provider’s SDK with your nullsink API key, base URL, model, and maximum output tokens.</p></div></header>
+        <p>SDKs may retry automatically before your application sees an error. The <a href="#billing-outcome">billing outcome header</a> does not change that behavior. Review your client’s retry settings, and disable automatic retries if your application needs to decide whether to make another potentially billable attempt.</p>
         <div class="client-grid">
           <TerminalCodePanel id="anthropic-client" label="Anthropic SDK / TypeScript" meta="Messages" code={api.recipes.anthropicTypeScript} announcement="Copied Anthropic SDK setup." />
           <TerminalCodePanel id="openai-client" label="OpenAI SDK / TypeScript" meta="Responses" code={api.recipes.openAITypeScript} announcement="Copied OpenAI SDK setup." />
