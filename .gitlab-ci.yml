@@ -124,9 +124,11 @@ prepare-release:
   script:
     - version="$(bun .gitlab/scripts/prepare-release.ts)"
     - if [ -z "$version" ]; then echo "no release-triggering commits since the current tag"; exit 0; fi
-    - 'MR_DESCRIPTION="Release v${version}. Review the generated notes in [CHANGELOG.md](${CI_PROJECT_URL}/-/blob/release/main/CHANGELOG.md)." bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release"'
+    - MR_DESCRIPTION="$(bun .gitlab/scripts/release-notes.ts "$version")"
+    - export MR_DESCRIPTION
+    - 'bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release v${version}"'
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /(^|\n)chore\(main\): release(\n|$)/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'
 
 # Create two schedules in GitLab's UI and choose the corresponding schedule_task input for each.
 sync-prices:
@@ -164,6 +166,7 @@ check-pins:
 
 # Merging the generated release MR builds, signs, packages, and publishes the release in this same pipeline.
 # The exact release marker can be the commit subject after a squash/fast-forward or a line in a merge commit.
+# Accept the legacy unversioned marker for pending release MRs; versioned markers must match the package.
 # The Releases API creates the vX.Y.Z tag at this exact commit; tag pipelines are intentionally disabled to
 # avoid building twice. Generic Packages provide durable backing storage for the public release links.
 publish-release:
@@ -179,7 +182,7 @@ publish-release:
     - bash .gitlab/scripts/install-cosign.sh
   script:
     - TAG="v$(bun -e 'console.log((await Bun.file("core/package.json").json()).version)')"
-    - 'printf "%s\n" "$CI_COMMIT_MESSAGE" | grep -qx "chore(main): release"'
+    - 'printf "%s\n" "$CI_COMMIT_MESSAGE" | grep -Fxq -e "chore(main): release" -e "chore(main): release ${TAG}"'
     - printf 'export const BUILD_VERSION = "%s";\n' "$TAG" > core/src/version.ts
     - bun --filter './core' build
     - bun --filter './core' build:nsk
@@ -193,4 +196,4 @@ publish-release:
     - COSIGN_YES=true cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json
     - bun .gitlab/scripts/publish-release.ts "$TAG"
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE =~ /(^|\n)chore\(main\): release(\n|$)/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE =~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'

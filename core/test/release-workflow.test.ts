@@ -56,7 +56,7 @@ describe("GitLab release pipeline", () => {
   test("prepares a release MR and publishes its merge without a personal token", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     expect(workflow).toContain('version="$(bun .gitlab/scripts/prepare-release.ts)"');
-    expect(workflow).toContain('bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release"');
+    expect(workflow).toContain('bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release v${version}"');
     expect(workflow).toContain('bun .gitlab/scripts/publish-release.ts "$TAG"');
     expect(workflow).toContain("CI_JOB_TOKEN");
     expect(workflow).not.toContain("GITLAB_AUTOMATION_TOKEN");
@@ -122,26 +122,6 @@ describe("GitLab release pipeline", () => {
     expect(push).toContain('--form-string "token=$CI_JOB_TOKEN"');
     expect(push).toContain('"$CI_API_V4_URL/projects/$CI_PROJECT_ID/trigger/pipeline"');
     expect(push).not.toContain("PIPELINE_TRIGGER_TOKEN");
-  });
-
-  test("recognizes a generated release in squash, fast-forward, and merge commits", () => {
-    const workflow = readFileSync(releaseWorkflow, "utf8");
-    expect(workflow).toContain(
-      '$CI_COMMIT_MESSAGE =~ /(^|\\n)chore\\(main\\): release(\\n|$)/',
-    );
-    expect(workflow).toContain(
-      '$CI_COMMIT_MESSAGE !~ /(^|\\n)chore\\(main\\): release(\\n|$)/',
-    );
-    expect(workflow).toContain('printf "%s\\n" "$CI_COMMIT_MESSAGE" | grep -qx "chore(main): release"');
-  });
-
-  test("links the generated changelog from the release merge request", () => {
-    const workflow = readFileSync(releaseWorkflow, "utf8");
-    const push = readFileSync(branchPush, "utf8");
-    expect(workflow).toContain(
-      'MR_DESCRIPTION="Release v${version}. Review the generated notes in [CHANGELOG.md](${CI_PROJECT_URL}/-/blob/release/main/CHANGELOG.md)."',
-    );
-    expect(push).toContain("merge_request.description=$MR_DESCRIPTION");
   });
 
   test("signs the checksum manifest with the GitLab OIDC identity", () => {

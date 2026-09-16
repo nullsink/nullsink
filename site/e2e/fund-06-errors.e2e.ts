@@ -71,9 +71,15 @@ test("recovery keeps a failed balance independent from a closed status and honor
   await expect(page.locator("[data-recovery-error]")).toContainText("balance could not be refreshed");
   const check = page.locator("[data-recovery-check]");
   await expect(check).toBeEnabled();
-  await page.clock.runFor(119_000);
+  // Let each mocked status read settle before advancing through another request deadline.
+  for (const elapsed of [45_001, 45_001, 28_998]) {
+    await page.clock.runFor(elapsed);
+    await expect(check).toBeEnabled();
+  }
   await changeVisibility(page);
+  await expect(check).toBeEnabled();
   await check.dispatchEvent("click");
+  await expect(check).toBeEnabled();
   expect(balanceReads).toBe(1);
   expect(statusReads).toBeGreaterThan(1);
   unavailable = false;
