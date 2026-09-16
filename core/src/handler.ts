@@ -113,8 +113,8 @@ function relayOrSanitizeUpstream(provider: { id: string }, upstream: Response, t
   const s = upstream.status;
   const relay = (retryable: boolean) => {
     const headers = scrubRespHeaders(upstream);
-    // Keep the existing explicit retry contract for transient statuses even when the upstream omitted it.
-    // This changes no body/status detail and prevents stock SDKs from treating an overload as terminal.
+    // The caller chooses whether upstream advice or a nullsink terminal override applies. Always expose
+    // a valid hint without changing the response body/status or the upstream Retry-After delay.
     headers.set("x-should-retry", retryable ? "true" : "false");
     return new Response(text, { status: s, statusText: upstream.statusText, headers });
   };
@@ -145,7 +145,6 @@ function relayOrSanitizeUpstream(provider: { id: string }, upstream: Response, t
   // Everything else is transparent. Keep the existing aggregate taxonomy so operational metrics and the
   // served↔request reconciliation remain stable while the caller gets the provider's real explanation.
   const throttled = s === 429;
-  const overloaded = s === 529;
   if (throttled) metrics.recordUpstream("throttle");
   else if (s >= 500) metrics.recordUpstream("server");
   else if (s === 400 || s === 413 || s === 422) metrics.recordUpstream("relayed4xx");
@@ -154,7 +153,12 @@ function relayOrSanitizeUpstream(provider: { id: string }, upstream: Response, t
   if (!(s === 400 || s === 413 || s === 422)) {
     log.error("upstream", `relayed ${s} (refunded; exact detail returned to caller)`);
   }
-  return relay(throttled || overloaded || s >= 500);
+  // Match the stock Anthropic/OpenAI SDK policy: exact provider hints take precedence on relayed errors;
+  // absent or malformed hints fall back to transient statuses. Auth/billing and model failures above stay
+  // terminal even if the provider says otherwise. A retry hint describes recovery, not a billing outcome.
+  const retryHint = upstream.headers.get("x-should-retry");
+  const retryable = retryHint === "true" || (retryHint !== "false" && (s === 408 || s === 409 || throttled || s >= 500));
+  return relay(retryable);
 }
 
 export type ProxyHandlerDeps = {

@@ -232,6 +232,8 @@ test.describe("Fund money-safety scenarios", () => {
     await expect(page.locator("[data-wallet-link]")).toHaveAttribute("href", walletUri ?? "");
     await expect(page.locator("[data-payment-qr-toggle]")).toHaveCount(0);
     await expect(page.locator("[data-payment-qr-panel]")).toBeHidden();
+    await page.locator("[data-check-button]").click();
+    await expect(page.locator("[data-pay-error]")).toContainText("payment QR could not be generated");
   });
 
   test("an unverifiable quote response is not retried and moves to safe recovery", async ({ page }) => {

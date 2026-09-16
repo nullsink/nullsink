@@ -172,10 +172,13 @@ export function createApiReference(origin: string) {
         { code: "service_unavailable", status: "503", envelope: "native", meaning: "Cost estimation was unavailable, operator credentials or billing were masked, or the public edge could not reach the proxy.", retry: "Use header", creditEffect: "No debit before reservation; full refund if a hold exists" },
         { code: "upstream_timeout", status: "504", envelope: "native", meaning: "The upstream call or buffered 2xx response body exceeded its time limit.", retry: "Yes", creditEffect: "Full refund before 2xx; input-only charge after 2xx" },
       ],
+      retryPolicy: "For relayed provider errors, nullsink preserves an upstream x-should-retry value of true or false. If the header is absent or invalid, the defaults below apply. Model-not-found errors and masked operator credential or billing errors remain terminal. Retry-After is preserved on relayed responses; use it with bounded retries and backoff.",
       relayedStatuses: [
-        { status: "429", meaning: "Provider throttle", body: "Provider status, body, and code preserved", retry: "x-should-retry: true", creditEffect: "Full refund" },
-        { status: "529 / non-private 5xx", meaning: "Provider overload or server response", body: "Provider status, body, and code preserved", retry: "x-should-retry: true", creditEffect: "Full refund" },
-        { status: "Other non-private non-2xx", meaning: "Provider rejected the request", body: "Provider status, body, and code preserved", retry: "x-should-retry: false", creditEffect: "Full refund" },
+        { status: "408 / 409", meaning: "Provider request timeout or conflict", body: "Provider status, body, and code preserved", retry: "Provider hint; otherwise true", creditEffect: "Full refund" },
+        { status: "429", meaning: "Provider throttle", body: "Provider status, body, and code preserved", retry: "Provider hint; otherwise true", creditEffect: "Full refund" },
+        { status: "529 / non-private 5xx", meaning: "Provider overload or server response", body: "Provider status, body, and code preserved", retry: "Provider hint; otherwise true", creditEffect: "Full refund" },
+        { status: "404 / model_not_found", meaning: "Provider cannot serve the requested model", body: "Provider status, body, and code preserved", retry: "false; change model", creditEffect: "Full refund" },
+        { status: "Other non-private non-2xx", meaning: "Provider rejected the request", body: "Provider status, body, and code preserved", retry: "Provider hint; otherwise false", creditEffect: "Full refund" },
       ],
     },
     recipes: {

@@ -162,6 +162,7 @@ const balanceCurl = `curl ${origin}${api.reads.balance.path} \\\n  -H 'x-api-key
           <table class="error-table"><caption>Stable nullsink-generated codes</caption><thead><tr><th>Code</th><th>Status</th><th>Meaning</th><th>Next action</th><th>Credit effect</th></tr></thead><tbody>{api.errors.codes.map((error) => <tr><th scope="row"><code>{error.code}</code></th><td>{error.status}</td><td>{error.meaning}</td><td>{error.retry}</td><td>{error.creditEffect}</td></tr>)}</tbody></table>
         </div>
         <div class="subhead"><h3>Relayed provider errors</h3><p>No nullsink code is invented</p></div>
+        <p>{api.errors.retryPolicy}</p>
         <div class="table-scroll" role="region" aria-label="Relayed provider errors; scroll horizontally" data-scroll-region>
           <table><caption>Provider responses returned without renaming</caption><thead><tr><th>Status</th><th>Meaning</th><th>Body</th><th>Retry</th><th>Credit effect</th></tr></thead><tbody>{api.errors.relayedStatuses.map((error) => <tr><th scope="row">{error.status}</th><td>{error.meaning}</td><td>{error.body}</td><td><code>{error.retry}</code></td><td>{error.creditEffect}</td></tr>)}</tbody></table>
         </div>

@@ -1,4 +1,5 @@
 import {
+  asFailure,
   getBalance,
   getOrderStatus,
   getRails,
@@ -9,7 +10,6 @@ import {
 } from "../lib/fund/contracts";
 import {
   ambiguousQuoteMessage,
-  asFailure,
   balanceFailureMessage,
   formatTimeLeft,
   paymentAmountDisplay,
@@ -32,6 +32,7 @@ import {
   paymentBalanceOutcome,
 } from "../lib/fund/state";
 import { createFundClipboard } from "./fund-copy";
+import { createRetryPolicy } from "../lib/fund/retry";
 
 const POLL_MS = 45_000;
 const LIGHTNING_POLL_MS = 5_000;
@@ -167,15 +168,23 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   let railsVerified = false;
   let railsBusy = false;
   let railsGeneration = 0;
-  let railsRetryAt = 0;
   let railsTimer: number | undefined;
+  const railsRetry = createRetryPolicy();
+  const statusRetry = createRetryPolicy();
+  const balanceRetry = createRetryPolicy();
+  const quoteRetry = createRetryPolicy();
+  let retryControlsTimer: number | undefined;
+  const paymentErrors = { qr: "", status: "", balance: "", quote: "" };
+  const recoveryErrors = { qr: "", status: "", balance: "", quote: "" };
+  let nextStatusReadAt = 0;
+  let nextBalanceReadAt = 0;
   let editingSavedOrder = false;
   let order: ActiveOrder | null = null;
   let stage: Stage = "setup";
   let statusBusy = false;
   let quoteBusy = false;
   let setupBusy = false;
-  let recoveredStatus: OrderStatus | null = null;
+  let observedStatus: OrderStatus | null = null;
   let navigationGuarded = false;
   let paymentQrUri: string | null = null;
   let paymentQrGeneration = 0;
@@ -183,6 +192,32 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   let pollTimer: number | undefined;
   const retargetedLinks = new Map<HTMLAnchorElement, { target: string | null; rel: string | null }>();
   const copyValue = createFundClipboard(copyStatus);
+
+  function showFailure(recovered: boolean, source: keyof typeof paymentErrors, message: string): void {
+    const errors = recovered ? recoveryErrors : paymentErrors;
+    errors[source] = message;
+    const target = recovered ? recoveryError : payError;
+    const text = Object.values(errors).filter(Boolean).join(" ");
+    // Preserve independent failures and announce only changed messages during background polling.
+    if (target.textContent !== text) target.textContent = text;
+  }
+
+  function clearFailures(): void {
+    for (const errors of [paymentErrors, recoveryErrors]) errors.qr = errors.status = errors.balance = errors.quote = "";
+    payError.textContent = recoveryError.textContent = "";
+  }
+
+  function updateRetryControls(): void {
+    updateKeyState();
+    updateSaveAvailability();
+    updateNewQuoteControl();
+    checkButton.disabled = statusBusy || quoteBusy || !canCheck(false);
+    recoveryCheck.disabled = statusBusy || quoteBusy || !canCheck(true);
+    if (retryControlsTimer !== undefined) window.clearTimeout(retryControlsTimer);
+    const waits = [railsRetry, statusRetry, balanceRetry, quoteRetry].map((retry) => retry.remainingMs()).filter((ms) => ms > 0);
+    retryControlsTimer = waits.length
+      ? window.setTimeout(updateRetryControls, Math.min(2_147_483_647, ...waits)) : undefined;
+  }
 
   function setExistingKeyVisible(visible: boolean): void {
     keyInput.type = visible ? "text" : "password";
@@ -257,7 +292,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     statusBusy = false;
     quoteBusy = false;
     setupBusy = false;
-    recoveredStatus = null;
+    observedStatus = null;
     editingSavedOrder = false;
     keyInput.value = preserveToken;
     generatedKey.textContent = "";
@@ -275,7 +310,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     clearPaymentQr();
     setupError.textContent = "";
     saveError.textContent = "";
-    payError.textContent = "";
+    clearFailures();
     recoveryContext.textContent = "Use your API key to check your balance and any payment in progress. The previous payment instructions cannot be restored here.";
     recoveryExpiryRow.hidden = true;
     recoveryExpiry.textContent = "—";
@@ -302,8 +337,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     keyHint.classList.toggle("fund-key-hint--new", value.length === 0);
     fundButton.textContent = malformed ? "Fix key format" : valid ? "Add credit" : "Create key";
     const validAmount = rails && parseCreditAmount(amountInput.value, rails.purchase.min_usd, rails.purchase.max_usd) !== null;
-    fundButton.disabled = !validAmount || selectedRail() === null || malformed || quoteBusy || setupBusy;
-    recoverButton.disabled = !valid || statusBusy || setupBusy;
+    fundButton.disabled = !validAmount || selectedRail() === null || malformed || quoteBusy || setupBusy ||
+      quoteRetry.remainingMs() > 0 || (valid && balanceRetry.remainingMs() > 0);
+    recoverButton.disabled = !valid || statusBusy || setupBusy || (balanceRetry.remainingMs() > 0 && statusRetry.remainingMs() > 0);
   }
 
   function renderAmountPresets(min: number, max: number): void {
@@ -376,7 +412,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     if (railsTimer !== undefined) window.clearTimeout(railsTimer);
     railsTimer = undefined;
     if (!preInvoiceFormVisible() || railsBusy) return;
-    railsTimer = window.setTimeout(() => void refreshRails(), Math.min(2_147_483_647, Math.max(delay, railsRetryAt - Date.now())));
+    railsTimer = window.setTimeout(() => void refreshRails(), railsRetry.delayMs(delay));
   }
 
   function restartRailsRefresh(): void {
@@ -400,7 +436,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   function updateSaveAvailability(): void {
     if (stage !== "save" || !order) return;
     const unavailable = purchaseUnavailable(order);
-    continueButton.disabled = quoteBusy || unavailable !== null;
+    continueButton.disabled = quoteBusy || unavailable !== null || quoteRetry.remainingMs() > 0;
     editFromSaveButton.disabled = quoteBusy;
     saveAvailability.classList.toggle("fund-field__hint--danger", unavailable !== null);
     let message = unavailable;
@@ -487,7 +523,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   async function refreshRails(): Promise<void> {
     if (railsBusy || !preInvoiceFormVisible()) return;
-    if (Date.now() < railsRetryAt) {
+    if (railsRetry.remainingMs() > 0) {
       scheduleRailsRefresh(0);
       return;
     }
@@ -495,12 +531,10 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     railsBusy = true;
     railOptions.setAttribute("aria-busy", "true");
     try {
-      const next = await getRails();
+      const next = await railsRetry.run(getRails);
       if (generation !== railsGeneration || !preInvoiceFormVisible()) return;
       renderRails(next);
-    } catch (caught) {
-      const failure = asFailure(caught);
-      if (failure.retryAfterSec) railsRetryAt = Math.max(railsRetryAt, Date.now() + failure.retryAfterSec * 1_000);
+    } catch {
       if (generation !== railsGeneration || !preInvoiceFormVisible()) return;
       railsVerified = false;
       railField.disabled = true;
@@ -511,8 +545,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       railsBusy = false;
       railOptions.setAttribute("aria-busy", "false");
       if (generation === railsGeneration && preInvoiceFormVisible()) {
-        updateKeyState();
-        updateSaveAvailability();
+        updateRetryControls();
       }
       scheduleRailsRefresh(generation === railsGeneration ? RAILS_POLL_MS : 0);
     }
@@ -524,6 +557,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     paymentQrCode.replaceChildren();
     paymentQrPanel.hidden = true;
     paymentQrPanel.removeAttribute("aria-busy");
+    showFailure(false, "qr", "");
   }
 
   function preparePaymentQr(uri: string): void {
@@ -536,7 +570,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   async function showPaymentQr(uri: string): Promise<void> {
     const generation = ++paymentQrGeneration;
-    payError.textContent = "";
+    showFailure(false, "qr", "");
     try {
       const { createPaymentQr } = await import("../lib/fund/payment-qr");
       if (paymentQrUri !== uri || paymentQrGeneration !== generation) return;
@@ -545,7 +579,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     } catch {
       if (paymentQrUri === uri && paymentQrGeneration === generation) {
         paymentQrPanel.hidden = true;
-        payError.textContent = "The payment QR could not be generated. Copy the payment instructions above or open your wallet instead.";
+        showFailure(false, "qr", "The payment QR could not be generated. Copy the payment instructions above or open your wallet instead.");
       }
     } finally {
       if (paymentQrUri === uri && paymentQrGeneration === generation) paymentQrPanel.removeAttribute("aria-busy");
@@ -553,7 +587,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   }
 
   async function requestAndShowQuote(errorTarget: HTMLElement): Promise<void> {
-    if (!order || quoteBusy || statusBusy) return;
+    if (!order || quoteBusy || statusBusy || quoteRetry.remainingMs() > 0) return;
     const activeOrder = order;
     if (stage === "setup" || stage === "save") {
       const unavailable = purchaseUnavailable(activeOrder);
@@ -568,19 +602,21 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     quoteBusy = true;
     restartRailsRefresh();
     editFromSaveButton.disabled = true;
-    errorTarget.textContent = "";
+    if (errorTarget === payError) showFailure(false, "quote", "");
+    else errorTarget.textContent = "";
     continueButton.disabled = true;
     clearFromSaveButton.disabled = true;
     fundButton.disabled = true;
     checkButton.disabled = true;
     updateNewQuoteControl();
     try {
-      const quote = await requestQuote(activeOrder.hash, activeOrder.creditUsd, activeOrder.rail);
+      const quote = await quoteRetry.run(() => requestQuote(activeOrder.hash, activeOrder.creditUsd, activeOrder.rail));
       if (order !== activeOrder) return;
       activeOrder.quote = quote;
       activeOrder.paymentSeen = false;
       activeOrder.confirmed = false;
       activeOrder.statusReadFailed = false;
+      observedStatus = null;
       renderQuote(quote);
       guardNavigation(true);
       showStage("pay");
@@ -591,7 +627,9 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       if (quoteOutcomeIsAmbiguous(quoteFailure)) {
         recoveryContext = ambiguousQuoteMessage(quoteFailure);
       } else {
-        errorTarget.textContent = quoteFailureMessage(quoteFailure);
+        const message = quoteFailureMessage(quoteFailure);
+        if (errorTarget === payError) showFailure(false, "quote", message);
+        else errorTarget.textContent = message;
       }
     } finally {
       if (order !== activeOrder) return;
@@ -599,9 +637,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       continueButton.disabled = false;
       clearFromSaveButton.disabled = false;
       checkButton.disabled = false;
-      updateKeyState();
-      updateNewQuoteControl();
-      updateSaveAvailability();
+      updateRetryControls();
       restartRailsRefresh();
     }
     if (recoveryContext !== null) enterRecovery(recoveryContext);
@@ -632,7 +668,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     paymentStatus.textContent = "Watching this order…";
     delete paymentStatus.dataset.state;
     paymentDetail.textContent = "Waiting for payment. Keep this page open to follow its progress. If you already paid, do not send another payment.";
-    payError.textContent = "";
+    clearFailures();
     payTitle.textContent = "Pay the exact quote";
     payIntro.textContent = lightning ? "Scan the invoice or open it in your Lightning wallet. Pay it once." : "This address is single-use.";
     paymentRule.textContent = lightning ? "One invoice · pay once · use a Lightning wallet"
@@ -683,7 +719,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       })
     );
     newQuoteButton.hidden = !canReplace;
-    newQuoteButton.disabled = statusBusy || quoteBusy;
+    newQuoteButton.disabled = statusBusy || quoteBusy || quoteRetry.remainingMs() > 0;
   }
 
   function renderRecoveryExpiry(status: OrderStatus): boolean | null {
@@ -756,6 +792,8 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   }
 
   function renderStatus(status: OrderStatus, recovered: boolean): void {
+    observedStatus = status;
+    if (!recovered && status.state !== "waiting") showFailure(false, "quote", "");
     const title = recovered ? recoveryStatus : paymentStatus;
     const detail = recovered ? recoveryDetail : paymentDetail;
     const expired = !recovered && quoteExpired();
@@ -785,12 +823,11 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
         title.textContent = "Confirmed. Reading the current balance…";
         break;
       case "closed":
-        title.textContent = "Order closed. Reading the current balance…";
+        title.textContent = recovered ? "No open payment" : "Order closed. Reading the current balance…";
         break;
     }
     detail.textContent = statusDetail(status);
     if (recovered) {
-      recoveredStatus = status;
       const recoveredExpired = renderRecoveryExpiry(status);
       detail.textContent = recoveryStatusDetail(status, recoveredExpired);
       updateRecoveryNewQuoteControl(status, recoveredExpired);
@@ -801,11 +838,12 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     if (order !== activeOrder) return;
     let balance: number | null;
     try {
-      balance = await getBalance(activeOrder.token);
+      balance = await balanceRetry.run(() => getBalance(activeOrder.token));
       if (order !== activeOrder) return;
+      showFailure(false, "balance", "");
     } catch (caught) {
       if (order !== activeOrder) return;
-      payError.textContent = balanceFailureMessage(asFailure(caught), state);
+      showFailure(false, "balance", balanceFailureMessage(asFailure(caught), state));
       return;
     }
     const outcome = paymentBalanceOutcome({
@@ -853,78 +891,107 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   async function refreshRecoveryBalance(activeOrder: ActiveOrder): Promise<boolean> {
     if (order !== activeOrder) return false;
     try {
-      const balance = await getBalance(activeOrder.token);
+      const balance = await balanceRetry.run(() => getBalance(activeOrder.token));
       if (order !== activeOrder) return false;
+      showFailure(true, "balance", "");
       recoveryBalance.textContent = balance === null ? "No balance found" : USD_BALANCE.format(balance);
     } catch (caught) {
       if (order !== activeOrder) return false;
       recoveryBalance.textContent = "Unavailable";
-      recoveryError.textContent = `${serviceFailureMessage(asFailure(caught))} The balance could not be refreshed.`;
+      showFailure(true, "balance", `${serviceFailureMessage(asFailure(caught))} The balance could not be refreshed.`);
     }
     return true;
   }
 
-  async function checkStatus(recovered = stage === "recover"): Promise<void> {
-    if (!order || statusBusy || quoteBusy) return;
-    const activeOrder = order;
-    statusBusy = true;
-    const button = recovered ? recoveryCheck : checkButton;
-    const errorTarget = recovered ? recoveryError : payError;
-    button.disabled = true;
-    updateNewQuoteControl();
-    errorTarget.textContent = "";
-    if (recovered) {
-      recoveredStatus = null;
-      recoveryNewQuote.hidden = true;
-      if (!await refreshRecoveryBalance(activeOrder)) return;
-    }
+  function needsBalance(recovered: boolean): boolean {
+    return recovered || observedStatus?.state === "finalizing" || observedStatus?.state === "closed";
+  }
+
+  function canCheck(recovered: boolean): boolean {
+    return order !== null && (statusRetry.remainingMs() === 0 || (needsBalance(recovered) && balanceRetry.remainingMs() === 0));
+  }
+
+  function pollInterval(recovered: boolean): number {
+    const kind = recovered ? observedStatus?.payment_kind : order?.quote?.payment_kind;
+    return kind === "lightning_invoice" ? LIGHTNING_POLL_MS : POLL_MS;
+  }
+
+  async function refreshPaymentStatus(activeOrder: ActiveOrder, recovered: boolean): Promise<void> {
     try {
       const quote = activeOrder.quote;
       const selector = recovered || !quote ? undefined
         : quote.payment_kind === "lightning_invoice" ? { payment_ref: quote.payment_ref! } : { address: quote.pay_to };
-      const status = await getOrderStatus(activeOrder.hash, selector);
+      const status = await statusRetry.run(async () => {
+        const next = await getOrderStatus(activeOrder.hash, selector);
+        if (!recovered && next.state !== "closed" && next.rail !== undefined && next.rail !== activeOrder.rail) {
+          throw { kind: "invalid_response", status: 0, code: "invalid_response" };
+        }
+        return next;
+      });
       if (order !== activeOrder) return;
-      if (!recovered && status.state !== "closed" && status.rail !== undefined && status.rail !== activeOrder.rail) {
-        throw { kind: "invalid_response", status: 0, code: "invalid_response" };
-      }
       activeOrder.statusReadFailed = false;
+      showFailure(recovered, "status", "");
       if (status.state !== "waiting" && status.state !== "closed") activeOrder.paymentSeen = true;
       if (status.state === "finalizing") activeOrder.confirmed = true;
       renderStatus(status, recovered);
-      if (recovered) {
-        if (status.state === "closed") {
-          recoveryStatus.textContent = "No open payment";
-          recoveryDetail.textContent = "No open payment details remain. The balance above is current, but it is not a receipt for a specific top-up.";
-        }
-      } else if (status.state === "finalizing" || status.state === "closed") {
-        await readBalanceAfterPayment(activeOrder, status.state);
-      }
     } catch (caught) {
       if (order !== activeOrder) return;
       activeOrder.statusReadFailed = true;
       const failure = recovered ? recoveryStatusFailureMessage(asFailure(caught)) : statusFailureMessage(asFailure(caught));
       if (recovered) recoveryStatus.textContent = "Payment status unavailable";
-      errorTarget.textContent = `${errorTarget.textContent} ${failure}`.trim();
+      showFailure(recovered, "status", failure);
+    }
+  }
+
+  async function checkStatus(recovered = stage === "recover", automatic = false): Promise<void> {
+    if (!order || statusBusy || quoteBusy || !canCheck(recovered)) return;
+    const activeOrder = order;
+    const statusReady = statusRetry.remainingMs() === 0 && (!automatic || Date.now() >= nextStatusReadAt);
+    const balanceReady = balanceRetry.remainingMs() === 0 && (!automatic || Date.now() >= nextBalanceReadAt);
+    statusBusy = true;
+    updateRetryControls();
+    let balanceReadAt: number | undefined;
+    try {
+      if (recovered && balanceReady) {
+        if (!await refreshRecoveryBalance(activeOrder)) return;
+        balanceReadAt = Date.now();
+      }
+      if (statusReady) {
+        if (recovered) recoveryNewQuote.hidden = true;
+        await refreshPaymentStatus(activeOrder, recovered);
+        if (order !== activeOrder) return;
+        nextStatusReadAt = Date.now() + statusRetry.delayMs(pollInterval(recovered));
+      }
+      if (balanceReadAt !== undefined) nextBalanceReadAt = balanceReadAt + balanceRetry.delayMs(pollInterval(recovered));
+      if (!recovered && needsBalance(false) && balanceReady) {
+        await readBalanceAfterPayment(activeOrder, observedStatus!.state);
+        if (order !== activeOrder) return;
+        nextBalanceReadAt = Date.now() + balanceRetry.delayMs(pollInterval(recovered));
+      }
     } finally {
       if (order !== activeOrder) return;
       statusBusy = false;
-      button.disabled = false;
-      updateNewQuoteControl();
+      updateRetryControls();
     }
   }
 
   function startTracking(recovered = false): void {
     clearTimers();
     const trackedOrder = order;
+    nextStatusReadAt = nextBalanceReadAt = 0;
     if (!recovered) {
       expiryTimer = window.setInterval(updateExpiry, EXPIRY_TICK_MS);
       updateExpiry();
     }
     async function poll(): Promise<void> {
-      if (document.visibilityState === "visible") await checkStatus(recovered);
+      if (document.visibilityState === "visible") await checkStatus(recovered, true);
       if (order !== trackedOrder || stage !== (recovered ? "recover" : "pay")) return;
-      const kind = recovered ? recoveredStatus?.payment_kind : order?.quote?.payment_kind;
-      pollTimer = window.setTimeout(() => void poll(), kind === "lightning_invoice" ? LIGHTNING_POLL_MS : POLL_MS);
+      const now = Date.now();
+      const nextReads = [Math.max(nextStatusReadAt, now + statusRetry.remainingMs())];
+      if (needsBalance(recovered)) nextReads.push(Math.max(nextBalanceReadAt, now + balanceRetry.remainingMs()));
+      const delay = document.visibilityState === "visible" && !statusBusy && !quoteBusy
+        ? Math.min(...nextReads) - now : pollInterval(recovered);
+      pollTimer = window.setTimeout(() => void poll(), Math.min(2_147_483_647, Math.max(1, delay)));
     }
     void poll();
   }
@@ -932,7 +999,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   function releaseSetupLock(): void {
     setupBusy = false;
     setupForm.removeAttribute("aria-busy");
-    updateKeyState();
+    updateRetryControls();
   }
 
   function enterRecovery(context = "Use your API key to check your balance and any payment in progress. The previous payment instructions cannot be restored here."): void {
@@ -945,11 +1012,11 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     recoveryDetail.textContent = "";
     recoveryExpiryRow.hidden = true;
     recoveryNewQuote.hidden = true;
-    recoveryError.textContent = "";
-    recoveredStatus = null;
+    clearFailures();
+    observedStatus = null;
     showStage("recover");
     statusBusy = false;
-    recoveryCheck.disabled = false;
+    updateRetryControls();
     startTracking(true);
   }
 
@@ -959,7 +1026,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     keyHint.textContent = "Checking the balance service before requesting a quote…";
     setupError.textContent = "";
     try {
-      await getBalance(token);
+      await balanceRetry.run(() => getBalance(token));
       order = { token, hash: await hashToken(token), creditUsd, rail, paymentSeen: false, confirmed: false, statusReadFailed: false };
       await requestAndShowQuote(setupError);
     } catch (caught) {
@@ -993,7 +1060,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
 
   setupForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (stage !== "setup" || setupBusy) return;
+    if (stage !== "setup" || setupBusy || quoteRetry.remainingMs() > 0) return;
     setExistingKeyVisible(false);
     setupError.textContent = "";
     const supplied = keyInput.value.trim();
@@ -1066,7 +1133,6 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
       statusReadFailed: order.statusReadFailed,
       status: paymentStatus.dataset.state as OrderStatus["state"] | undefined,
     })) return;
-    clearTimers();
     void requestAndShowQuote(payError);
   });
 
@@ -1138,17 +1204,18 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   clearFromSaveButton.addEventListener("click", () => reset());
   recoveryNewQuote.addEventListener("click", () => {
     if (
+      statusBusy || quoteBusy ||
       !order ||
-      !recoveredStatus ||
-      recoveredStatus.state !== "waiting" ||
-      recoveredStatus.expires_at === undefined ||
-      Date.now() < recoveredStatus.expires_at ||
+      !observedStatus ||
+      observedStatus.state !== "waiting" ||
+      observedStatus.expires_at === undefined ||
+      Date.now() < observedStatus.expires_at ||
       !canRequestReplacement({
-        paymentKind: recoveredStatus.payment_kind,
+        paymentKind: observedStatus.payment_kind,
         expired: true,
         paymentSeen: order.paymentSeen,
         statusReadFailed: order.statusReadFailed,
-        status: recoveredStatus.state,
+        status: observedStatus.state,
       })
     ) return;
     reset(order.token);
