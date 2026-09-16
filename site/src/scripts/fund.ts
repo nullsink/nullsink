@@ -87,6 +87,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   const existingKeyToggle = required<HTMLButtonElement>("[data-existing-key-toggle]");
   const keyHint = required<HTMLElement>("[data-key-hint]");
   const amountInput = required<HTMLInputElement>("[data-amount-input]");
+  const amountSteps = root.querySelectorAll<HTMLButtonElement>("[data-amount-step]");
   const amountLimits = required<HTMLElement>("[data-amount-limits]");
   const amountMin = required<HTMLElement>("[data-amount-min]");
   const amountMax = required<HTMLElement>("[data-amount-max]");
@@ -426,6 +427,7 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
     amountLimits.hidden = false;
     if (initial) amountInput.value = String(Math.min(max, Math.max(min, 10)));
     amountInput.disabled = false;
+    amountSteps.forEach((button) => { button.disabled = false; });
     if (initial || previousPurchase?.min_usd !== min || previousPurchase?.max_usd !== max) renderAmountPresets(min, max);
     const orderedRails = next.rails.toSorted((a, b) => (RAIL_ORDER[a.name] ?? 3) - (RAIL_ORDER[b.name] ?? 3));
     const initialRail = orderedRails.find((rail) => rail.name === next.default && rail.available !== false)
@@ -1079,6 +1081,20 @@ function initFunding(root: HTMLElement, initNotice: HTMLElement | null): void {
   amountInput.addEventListener("input", () => {
     validateAmount();
     updateKeyState();
+  });
+  function stepAmount(direction: 1 | -1): void {
+    if (amountInput.disabled) return;
+    // Keep cent precision and native min/max clamping; 100 cent steps make one dollar.
+    amountInput.stepUp(direction * 100);
+    amountInput.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  amountSteps.forEach((button) => {
+    button.addEventListener("click", () => stepAmount(button.dataset.amountStep === "up" ? 1 : -1));
+  });
+  amountInput.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    stepAmount(event.key === "ArrowUp" ? 1 : -1);
   });
   amountPresetList.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
