@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.21.0](https://gitlab.com/c99e/nullsink/-/compare/v1.20.6...v1.21.0) (2026-09-16)
+
+### Features
+
+* **api:** expose confirmed billing outcomes on transport errors ([ff8a40a](https://gitlab.com/c99e/nullsink/-/commit/ff8a40a0f7b3c70a2b5c878b98615c4631e03fb9))
+
+### Bug Fixes
+
+* **site:** clarify accountless access and trust boundaries ([46a8d04](https://gitlab.com/c99e/nullsink/-/commit/46a8d0444632b37a5391c8356fc73a26c85efcdf))
+* **site:** step funding amounts by one dollar ([b3c0086](https://gitlab.com/c99e/nullsink/-/commit/b3c00867101fbe5aea97fee5d07472b0d45be7a8))
+* **errors:** align retry advice and funding recovery ([77f74da](https://gitlab.com/c99e/nullsink/-/commit/77f74da04d6aa7321c907ad58b07ba478ace86e6))
+
 ## [1.20.6](https://gitlab.com/c99e/nullsink/-/compare/v1.20.5...v1.20.6) (2026-09-16)
 
 ### Bug Fixes
