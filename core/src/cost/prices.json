@@ -119,14 +119,6 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
-  "deepseek-v4-flash": {
-    "provider": "tinfoil",
-    "input": 0.3,
-    "output": 0.7,
-    "cache_read": 0.06,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
   "gemma4-31b": {
     "provider": "tinfoil",
     "input": 0.4,

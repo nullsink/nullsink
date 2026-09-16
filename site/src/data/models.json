@@ -63,8 +63,7 @@
         "llama3-3-70b",
         "gemma4-31b",
         "gpt-oss-safeguard-120b",
-        "deepseek-v4-1-flash",
-        "deepseek-v4-flash"
+        "deepseek-v4-1-flash"
       ]
     }
   ]
