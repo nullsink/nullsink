@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.20.6](https://gitlab.com/c99e/nullsink/-/compare/v1.20.5...v1.20.6) (2026-09-16)
+
+### Bug Fixes
+
+* **site:** prevent funding hint flashes during refresh ([5c40001](https://gitlab.com/c99e/nullsink/-/commit/5c40001bc639d9301a3b8f71d5cd9d484ce5e36d))
+* **pricing:** sync prices from models.dev ([31f6859](https://gitlab.com/c99e/nullsink/-/commit/31f6859b20d416f66993a24bf9b4c088f94e206b))
+
 ## [1.20.5](https://gitlab.com/c99e/nullsink/-/compare/v1.20.4...v1.20.5) (2026-09-15)
 
 ### Bug Fixes
