@@ -1534,13 +1534,44 @@ test("multi-rail: /buy?rail=bitcoin routes to BTC, tags the order bitcoin, and /
   expect(s.expected).toBe("0.00057500");
 });
 
-test("multi-rail: /buy with a rail not in the registry → 400 unknown_rail, nothing stored", async () => {
-  const rails = new Map<string, RailView>([["monero", RAIL_XMR]]);
-  const { handler, orders } = makeHandler(ok("x", {}), { rails, defaultRail: "monero" });
-  const res = await handler(buyReq({ hash: "b".repeat(64), credit_usd: 30, rail: "litecoin" }));
-  expect(res.status).toBe(400);
-  expect(((await res.json()) as { error: string }).error).toBe("unknown_rail");
-  expect(orders.openCount()).toBe(0);
+test.each([null, false, true, 0, 42, [], ["monero"], {}, { name: "monero" }, "", "litecoin"].map((rail) => ({ rail })))("/buy rejects malformed or unknown rail %j before rate, wallet, or storage work", async ({ rail }) => {
+  const calls = { rate: 0, create: 0, readOrders: 0, insertOrder: 0 };
+  const store = openOrderStore(":memory:");
+  const { handler, orders, balances } = makeHandler(ok("x", {}), {
+    xmrUsd: async () => { calls.rate++; return 150; },
+    createAddress: async () => { calls.create++; return { address: "8unexpected", orderIndex: 0 }; },
+    orders: {
+      ...store,
+      openCount: () => { calls.readOrders++; return store.openCount(); },
+      tryAddOrder: (...args) => { calls.insertOrder++; return store.tryAddOrder(...args); },
+    },
+  });
+  try {
+    const res = await handler(buyReq({ hash: "b".repeat(64), credit_usd: 30, rail }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "unknown_rail" });
+    expect(calls).toEqual({ rate: 0, create: 0, readOrders: 0, insertOrder: 0 });
+    expect(store.openCount()).toBe(0);
+  } finally {
+    store.db.close();
+    orders.db.close();
+    balances.db.close();
+  }
+});
+
+test("/buy preserves the configured default when rail is omitted", async () => {
+  const rails = new Map<string, RailView>([["monero", RAIL_XMR], ["bitcoin", RAIL_BTC]]);
+  const { handler, orders, balances } = makeHandler(ok("x", {}), { rails, defaultRail: "bitcoin" });
+  try {
+    const res = await handler(buyReq({ hash: "b".repeat(64), credit_usd: 30 }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ rail: "bitcoin", unit: "BTC", pay_to: "bc1qtest" });
+    expect(orders.openOrders()).toHaveLength(1);
+    expect(orders.openOrders()[0]!.rail).toBe("bitcoin");
+  } finally {
+    orders.db.close();
+    balances.db.close();
+  }
 });
 
 test("GET /rails lists active rails, the default, and live purchase terms without caching", async () => {

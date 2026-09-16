@@ -48,9 +48,10 @@ export function makeBuy(d: PaymentsEndpointDeps) {
       creditUsd > BUY_MAX_USD
     )
       return deny(400, "invalid_amount");
-    // Resolve the pay rail: the request may name one (multi-rail); default to DEFAULT_RAIL. An unknown or
-    // inactive rail is a 400 — never silently fall back, which would quote the wrong coin.
-    const railName: string = typeof body?.rail === "string" ? body.rail : DEFAULT_RAIL;
+    // Default only when the rail is omitted. A malformed, unknown, or inactive rail must never silently
+    // fall back, which would quote the wrong coin.
+    if (body.rail !== undefined && typeof body.rail !== "string") return deny(400, "unknown_rail");
+    const railName = body.rail === undefined ? DEFAULT_RAIL : body.rail;
     const r = RAILS.get(railName);
     if (!r) return deny(400, "unknown_rail");
     if (r.paymentKind === "lightning_invoice" && !lightningAdmission?.available()) {

@@ -44,11 +44,37 @@ export type OrderStatus = {
 export type OrderSelector = string | { address: string; payment_ref?: never } | { payment_ref: string; address?: never };
 
 export type ApiFailure = {
-  kind: "network" | "rate_limited" | "server" | "invalid_response";
+  kind: "network" | "rate_limited" | "server" | "invalid_response" | "unexpected";
   status: number;
   code: string;
   retryAfterSec?: number;
 };
+
+export function asFailure(error: unknown): ApiFailure {
+  const fallback: ApiFailure = { kind: "unexpected", status: 0, code: "unexpected" };
+  if (!error || typeof error !== "object") return fallback;
+  const failure = error as Partial<ApiFailure>;
+  const { kind, status, code, retryAfterSec } = failure;
+  if (typeof status !== "number" || !Number.isInteger(status) || typeof code !== "string" || !code) return fallback;
+  if (retryAfterSec !== undefined && (!Number.isSafeInteger(retryAfterSec) || retryAfterSec <= 0)) return fallback;
+
+  switch (kind) {
+    case "rate_limited":
+      if (status === 429) return failure as ApiFailure;
+      break;
+    case "server":
+      if (status >= 300 && status <= 599 && status !== 429) return failure as ApiFailure;
+      break;
+    case "network":
+      if (status === 0 && (code === "network" || code === "timeout")) return failure as ApiFailure;
+      break;
+    case "invalid_response":
+    case "unexpected":
+      if (status === 0 && code === kind) return failure as ApiFailure;
+      break;
+  }
+  return fallback;
+}
 
 type JsonResponse = {
   response: Response;

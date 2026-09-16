@@ -1,17 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { isValidTokenFormat } from "../../core/src/token-format";
-import { getBalance, getOrderStatus, getRails, requestFundingJson, requestQuote, type ApiFailure, type OrderSelector, type OrderStatus } from "../src/lib/fund/contracts";
+import { asFailure, getBalance, getOrderStatus, getRails, requestFundingJson, requestQuote, type ApiFailure, type OrderSelector, type OrderStatus } from "../src/lib/fund/contracts";
 import {
   ambiguousQuoteMessage,
-  asFailure,
   balanceFailureMessage,
   formatTimeLeft,
   paymentAmountDisplay,
   quoteFailureMessage,
   quoteOutcomeIsAmbiguous,
   recoveryStatusDetail,
+  recoveryStatusFailureMessage,
   serviceFailureMessage,
   statusDetail,
+  statusFailureMessage,
 } from "../src/lib/fund/presentation";
 import { canRequestReplacement, formatFundingFeePercent, fundingAmountPresets, fundingPricePreview, parseCreditAmount, paymentAmountRelation, paymentBalanceOutcome } from "../src/lib/fund/state";
 import { generateToken, hashToken, maskToken } from "../src/lib/fund/token";
@@ -487,24 +488,90 @@ describe("funding presentation decisions", () => {
   const failure = (kind: ApiFailure["kind"], code: string, retryAfterSec?: number): ApiFailure => ({
     kind,
     code,
-    status: kind === "rate_limited" ? 429 : 0,
+    status: kind === "rate_limited" ? 429 : kind === "server" ? 503 : 0,
     retryAfterSec,
   });
 
-  test("unknown exceptions become network failures without obscuring typed failures", () => {
-    const typed = failure("rate_limited", "busy_try_later", 12);
-    expect(asFailure(typed)).toBe(typed);
-    expect(asFailure(new Error("offline"))).toEqual({ kind: "network", status: 0, code: "network" });
+  test("recognized failures retain their service and retry information", () => {
+    for (const typed of [
+      failure("rate_limited", "busy_try_later", 12),
+      failure("network", "timeout"),
+      failure("invalid_response", "invalid_response"),
+      failure("server", "future_service_code", 60),
+      failure("unexpected", "unexpected"),
+    ]) expect(asFailure(typed)).toBe(typed);
+  });
+
+  test("malformed failures cannot make an uncertain quote look safe to repeat", () => {
+    for (const error of [
+      null,
+      new Error("private diagnostic text"),
+      "private diagnostic text",
+      { kind: "server", code: "wallet_unavailable" },
+      { kind: "server", status: "503", code: "wallet_unavailable" },
+      { kind: "server", status: 503, code: { error: "wallet_unavailable" } },
+      { kind: "server", status: 503, code: "" },
+      { kind: "unrecognized", status: 503, code: "wallet_unavailable" },
+      { kind: "rate_limited", status: 500, code: "busy_try_later" },
+      { kind: "server", status: 200, code: "wallet_unavailable" },
+      { kind: "network", status: 503, code: "network" },
+      { kind: "network", status: 0, code: "wallet_unavailable" },
+      { kind: "invalid_response", status: 0, code: "wallet_unavailable" },
+      { ...failure("server", "wallet_unavailable"), retryAfterSec: "60" },
+      { ...failure("server", "wallet_unavailable"), retryAfterSec: NaN },
+      { ...failure("server", "wallet_unavailable"), retryAfterSec: -1 },
+      { ...failure("server", "wallet_unavailable"), retryAfterSec: 0.5 },
+    ]) {
+      const normalized = asFailure(error);
+      expect(normalized).toEqual({ kind: "unexpected", status: 0, code: "unexpected" });
+      expect(quoteOutcomeIsAmbiguous(normalized)).toBe(true);
+      expect(serviceFailureMessage(normalized)).not.toContain("private diagnostic text");
+    }
   });
 
   test("only indeterminate quote outcomes enter recovery", () => {
     expect(quoteOutcomeIsAmbiguous(failure("network", "timeout"))).toBe(true);
     expect(quoteOutcomeIsAmbiguous(failure("invalid_response", "invalid_response"))).toBe(true);
+    expect(quoteOutcomeIsAmbiguous(failure("unexpected", "unexpected"))).toBe(true);
+    expect(quoteOutcomeIsAmbiguous(failure("unexpected", "wallet_unavailable"))).toBe(true);
     expect(quoteOutcomeIsAmbiguous(failure("rate_limited", "busy_try_later"))).toBe(false);
     for (const code of ["rate_unavailable", "busy_try_later", "wallet_unavailable", "unknown_rail", "invalid_amount", "rail_unavailable"]) {
       expect(quoteOutcomeIsAmbiguous(failure("server", code))).toBe(false);
     }
     expect(ambiguousQuoteMessage(failure("network", "timeout"))).toContain("may have created an order");
+  });
+
+  test("unknown service codes and non-JSON failures keep quote recovery conservative", async () => {
+    for (const body of [{ error: "future_service_code" }, { error: "toString" }, null]) {
+      globalThis.fetch = (() => Promise.resolve(body === null
+        ? new Response("upstream unavailable", { status: 502 })
+        : json(body, { status: 502 }))) as typeof fetch;
+      const error = asFailure(await requestQuote("b".repeat(64), 10, "monero").catch((caught: unknown) => caught));
+      expect(error).toMatchObject({ kind: "server", status: 502, code: body?.error ?? "unknown" });
+      expect(quoteOutcomeIsAmbiguous(error)).toBe(true);
+      expect(ambiguousQuoteMessage(error)).toContain("could not confirm the quote request’s outcome");
+      expect(quoteFailureMessage(error)).toContain("service is temporarily unavailable");
+    }
+  });
+
+  test("busy and wallet quote failures describe returned instructions without overclaiming creation", async () => {
+    for (const [status, code] of [[502, "wallet_unavailable"], [503, "busy_try_later"]] as const) {
+      globalThis.fetch = (() => Promise.resolve(json({ error: code }, { status }))) as typeof fetch;
+      const error = asFailure(await requestQuote("b".repeat(64), 10, "monero").catch((caught: unknown) => caught));
+      expect(quoteOutcomeIsAmbiguous(error)).toBe(false);
+      expect(quoteFailureMessage(error)).toContain("No payment instructions were returned");
+      expect(quoteFailureMessage(error)).not.toContain("were created");
+    }
+  });
+
+  test("unexpected page failures do not blame the connection or claim an observed service timeout", () => {
+    const error = asFailure(new Error("local operation failed"));
+    expect(serviceFailureMessage(error)).toContain("This page could not complete the request");
+    expect(ambiguousQuoteMessage(error)).toContain("could not confirm the quote request’s outcome");
+    expect(statusFailureMessage(error)).toContain("This page could not check payment status");
+    expect(recoveryStatusFailureMessage(error)).toContain("This page could not check open-payment status");
+    expect(balanceFailureMessage(error, "closed")).toContain("This page could not verify the balance");
+    expect(serviceFailureMessage(failure("server", "timeout"))).not.toContain("did not respond in time");
   });
 
   test("definitive quote and service failures give bounded next actions", () => {
@@ -520,6 +587,8 @@ describe("funding presentation decisions", () => {
     expect(formatTimeLeft(61 * 60_000)).toBe("1h 1m");
     expect(recoveryStatusDetail({ state: "waiting", payment_kind: "address", rail: "bitcoin" }, true)).toContain("If you did not pay");
     expect(recoveryStatusDetail({ state: "closed" }, null)).toContain("not a receipt");
+    expect(recoveryStatusDetail({ state: "closed" }, null)).toContain("checked separately");
+    expect(recoveryStatusDetail({ state: "closed" }, null)).not.toContain("is current");
     expect(statusDetail({ state: "confirming", received: "0.5", expected: "1", unit: "XMR" })).toContain("less than the quoted amount");
     expect(statusDetail({ state: "closed" })).toContain("no longer open");
   });
