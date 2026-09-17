@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.22.0](https://gitlab.com/c99e/nullsink/-/compare/v1.21.0...v1.22.0) (2026-09-17)
+
+### Features
+
+* **site:** add an interactive trust model diagram ([dd07834](https://gitlab.com/c99e/nullsink/-/commit/dd0783428a9822241488a310a3f7531b623f87f5))
+
+### Bug Fixes
+
+* **site:** align API docs typography and link styling ([bbc1060](https://gitlab.com/c99e/nullsink/-/commit/bbc1060eaf0c29fcf03aeb68913bcf9ad3bbc5be))
+
 ## [1.21.0](https://gitlab.com/c99e/nullsink/-/compare/v1.20.6...v1.21.0) (2026-09-16)
 
 ### Features
