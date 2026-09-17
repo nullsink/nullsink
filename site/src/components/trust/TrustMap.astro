@@ -1,0 +1,82 @@
+---
+import { brandMarkGeometry } from "../../data/brand";
+---
+
+<section class="trust-trace" id="request-map" aria-labelledby="trace-title">
+  <h2 id="trace-title" class="sr-only">Request data flow</h2>
+  <fieldset class="trust-trace__controls">
+    <legend>Trace one part of the exchange</legend>
+    <label><input type="radio" name="request-trace" id="trace-content" aria-describedby="trace-content-description" checked /><span>Content</span></label>
+    <label><input type="radio" name="request-trace" id="trace-key" aria-describedby="trace-key-description" /><span>API key</span></label>
+    <label><input type="radio" name="request-trace" id="trace-response" aria-describedby="trace-response-description" /><span>Response</span></label>
+  </fieldset>
+  <div class="trust-trace__readout">
+    <div class="trace-for-content" id="trace-content-description"><span class="trust-trace__readout-label">Content / 01 → 02 → 03</span><p><strong>nullsink processes your request in memory and forwards it to your chosen model.</strong> Each provider has its own privacy protections, including confidential computing for Tinfoil models.</p></div>
+    <div class="trace-for-key" id="trace-key-description"><span class="trust-trace__readout-label">API key / 01 → 02 · Different credential / 02 → 03</span><p><strong>Your API key stops at nullsink.</strong> nullsink hashes it for authentication and uses a separate provider credential for the next connection.</p></div>
+    <div class="trace-for-response" id="trace-response-description"><span class="trust-trace__readout-label">Response / 03 → 02 → 01</span><p><strong>The response passes back through nullsink.</strong> nullsink processes it in memory to forward the result and bill for usage.</p></div>
+  </div>
+  <div class="trust-trace__canvas">
+    <div class="trust-trace__boundary" aria-hidden="true"><span>nullsink operator + host</span></div>
+    <svg class="trust-trace__wires trust-trace__wires--wide" viewBox="0 0 960 340" preserveAspectRatio="none" aria-hidden="true">
+      <defs><marker id="trace-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M1 1 7 4 1 7" fill="none" stroke="context-stroke" stroke-width="1.5" /></marker></defs>
+      <g fill="none" stroke-width="1.5" marker-end="url(#trace-arrow)">
+        <path class="trace-wire trace-wire--out" d="M164 120 H248 L278 90 H414" />
+        <path class="trace-wire trace-wire--provider" d="M546 90 H682 L712 120 H796" />
+        <path class="trace-wire trace-wire--return" d="M796 156 H712 L682 186 H546" />
+        <path class="trace-wire trace-wire--return" d="M414 186 H278 L248 156 H164" />
+        <path class="trace-wire trace-wire--hash" d="M523 138 H580 V273 H535" />
+      </g>
+    </svg>
+    <svg class="trust-trace__wires trust-trace__wires--tall" viewBox="0 0 340 610" preserveAspectRatio="none" aria-hidden="true">
+      <defs><marker id="trace-arrow-mobile" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M1 1 7 4 1 7" fill="none" stroke="context-stroke" stroke-width="1.5" /></marker></defs>
+      <g fill="none" stroke-width="1.5" marker-end="url(#trace-arrow-mobile)">
+        <path class="trace-wire trace-wire--out" d="M83 132 V171 L69 185 V236" />
+        <path class="trace-wire trace-wire--provider" d="M69 333 V384 L83 398 V454" />
+        <path class="trace-wire trace-wire--return" d="M111 454 V398 L125 384 V333" />
+        <path class="trace-wire trace-wire--return" d="M125 236 V185 L111 171 V132" />
+        <path class="trace-wire trace-wire--hash" d="M97 318 V360 H182" />
+      </g>
+    </svg>
+    <div class="trust-trace__link trust-trace__link--incoming" aria-hidden="true"><span class="trace-for-content">Your content</span><span class="trace-for-key">Your API key</span><span class="trace-for-response">Model response</span></div>
+    <div class="trust-trace__link trust-trace__link--outgoing" aria-hidden="true"><span class="trace-for-content">Your content</span><span class="trace-for-key">Provider credentials</span><span class="trace-for-response">Model response</span></div>
+    <div class="trust-trace__ledger" aria-hidden="true"><svg viewBox="0 0 28 28"><path d="M4 3h20v22H4zM8 9h12M8 14h12M8 19h6"/></svg><span>Key hash<br />+ balance</span></div>
+    <div class="trust-trace__inspectors">
+      <details class="trust-trace__node trust-trace__node--client">
+        <summary>
+          <svg class="trust-trace__glyph" viewBox="0 0 100 90" aria-hidden="true"><path d="M8 14h84v56H8zM8 26h84M37 70v9h26v-9M27 79h46"/><path class="trust-trace__glyph-accent" d="m24 39 9 8-9 8m19 0h16"/><path d="M15 20h3m5 0h3m5 0h3"/></svg>
+          <span class="trust-trace__node-label"><small>01 / Origin</small><strong>Your client</strong><span class="trust-trace__inspect-hint">Inspect <span aria-hidden="true">+</span></span></span>
+        </summary>
+        <div class="trust-trace__detail"><h3>01 / Your client</h3><p>Sends content and your raw API key to nullsink over HTTPS. Your client may also keep local history, keys and files.</p><a href="#device-and-host">Your device and network <span aria-hidden="true">↓</span></a></div>
+      </details>
+      <details class="trust-trace__node trust-trace__node--nullsink">
+        <summary>
+          <svg class="trust-trace__glyph" viewBox="0 0 100 90" aria-hidden="true">
+            <path class="trust-trace__hub-face" d="m50 3 40 22v42L50 89 10 67V25z"/>
+            <path class="trust-trace__hub-edges" d="m10 25 40 22 40-22M50 47v42"/>
+            <path class="trust-trace__glyph-accent" d="M23 44v16l16 9M62 69l16-9V44"/>
+            <g class="trust-trace__proxy-brand" transform="matrix(.085 .04675 -.085 .04675 50 9)">
+              {brandMarkGeometry.map(([x, y, width, height]) => <rect x={x} y={y} width={width} height={height} />)}
+            </g>
+          </svg>
+          <span class="trust-trace__node-label"><small>02 / Proxy</small><strong>nullsink</strong><span class="trust-trace__inspect-hint">Inspect <span aria-hidden="true">+</span></span></span>
+        </summary>
+        <div class="trust-trace__detail">
+          <h3>02 / nullsink</h3>
+          <p>Authenticates your API key and processes requests in memory for routing and billing. It connects to the selected provider using its own credentials; the balance database stores a hash of your key.</p>
+          <p>Your client’s HTTPS connection ends at nullsink, which connects separately to the provider. The nullsink service and host are part of this trust model.</p>
+          <h3>Your prepaid credit</h3>
+          <p>nullsink maintains the balance associated with your key. Before generation, it temporarily reserves credit for the request. When the request settles, it deducts the charge and returns the unused credit.</p>
+          <a href="/api/#billing">How billing holds work ↗</a>
+        </div>
+      </details>
+      <details class="trust-trace__node trust-trace__node--provider">
+        <summary>
+          <svg class="trust-trace__glyph" viewBox="0 0 100 90" aria-hidden="true"><path d="M13 12h74v18H13zM13 36h74v18H13zM13 60h74v18H13zM68 18h11m-11 6h11m-11 18h11m-11 6h11m-11 18h11m-11 6h11"/><path class="trust-trace__glyph-accent" d="M23 21h6m-6 24h6m-6 24h6"/></svg>
+          <span class="trust-trace__node-label"><small>03 / Inference</small><strong>Model provider</strong><span class="trust-trace__inspect-hint">Inspect <span aria-hidden="true">+</span></span></span>
+        </summary>
+        <div class="trust-trace__detail"><h3>03 / Model provider</h3><p>Runs your chosen model and returns its response. Data handling and retention depend on the provider and its account controls.</p><p>Tinfoil uses confidential computing to protect content during inference. Requests first pass through nullsink for routing and billing.</p><a href="/privacy/#destinations">Providers and retention ↗</a></div>
+      </details>
+    </div>
+  </div>
+  <p class="trust-trace__footnote">Simplified request path. Token counting may send content to the provider before inference. <a href="#requests">Read the full boundaries <span aria-hidden="true">↓</span></a></p>
+</section>

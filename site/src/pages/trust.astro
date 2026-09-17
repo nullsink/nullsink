@@ -1,7 +1,9 @@
 ---
 import TerminalLayout from "../layouts/TerminalLayout.astro";
+import TrustMap from "../components/trust/TrustMap.astro";
 import { launchLinks } from "../data/launch-site";
 import "../styles/pages/legal.css";
+import "../styles/pages/trust.css";
 
 const sections = [
   ["no-account", "01", "No account and anonymity"],
@@ -14,7 +16,7 @@ const sections = [
 
 <TerminalLayout
   title="Trust Model and Privacy"
-  description="Understand no-account AI API access: who can see your prompts, what your API key controls, and how providers, networks, and payments affect privacy."
+  description="Understand no-account AI API access: how requests are processed, what your API key controls, and how providers, networks, and payments affect privacy."
   productLabel="TRUST MODEL"
   headingId="trust-title"
   currentFooter="trust"
@@ -23,6 +25,8 @@ const sections = [
     <h1 id="trust-title">Trust and<br />privacy.</h1>
     <p class="deck">Prepaid AI API access needs no nullsink account. Here is what that means for your key, your requests, and the services involved.</p>
   </Fragment>
+
+  <TrustMap />
 
   <nav class="policy-index" aria-label="Trust model sections">
     <span>On this page</span>
@@ -51,13 +55,13 @@ const sections = [
     </section>
 
     <section class="policy-card policy-card--spaced" aria-labelledby="requests">
-      <header class="policy-card__head"><span>03</span><h2 id="requests">Who can see your prompts?</h2></header>
+      <header class="policy-card__head"><span>03</span><h2 id="requests">How are requests processed?</h2></header>
       <div class="policy-card__body">
         <p>nullsink processes request and response content in memory to validate, forward, stream, and bill for API use. Content then reaches the selected model provider. Estimating a billing hold may also send content to that provider’s token-counting endpoint before inference.</p>
-        <p>nullsink uses its own provider credentials and removes selected client authentication and identifying headers. This is not a general anonymizer: names, code, identifiers, metadata, and custom headers you supply can still reach the provider. Provider retention depends on its policies and account controls; see <a href="/privacy/#destinations">where data goes</a>.</p>
+        <p>nullsink uses its own provider credentials and removes selected client authentication and identifying headers. Information you include in content, metadata, or custom headers may still reach the provider. Provider retention depends on its policies and account controls; see <a href="/privacy/#destinations">where data goes</a>.</p>
         <h3>What about Tinfoil models?</h3>
         <p>Tinfoil uses secure enclaves, also called trusted execution environments (TEEs), designed to isolate processing from the surrounding host. <a href="https://docs.tinfoil.sh/verification/verification-in-tinfoil">Tinfoil’s verification documentation</a> explains its hardware and software checks.</p>
-        <p>Those protections concern provider processing. nullsink still receives your content before forwarding it. Provider attestation does not verify the nullsink host or hide your requests from nullsink.</p>
+        <p>Tinfoil’s attestation covers its inference environment. Requests first pass through nullsink for routing and billing, so the nullsink service and host remain part of the trust model.</p>
         <p>Compare <a href="/models/">models and providers</a> before choosing where to send sensitive content.</p>
       </div>
     </section>
@@ -74,7 +78,8 @@ const sections = [
     <section class="policy-card policy-card--spaced" aria-labelledby="payments">
       <header class="policy-card__head"><span>05</span><h2 id="payments">Payments and retained records</h2></header>
       <div class="policy-card__body">
-        <p>Monero, on-chain Bitcoin, and Bitcoin Lightning have different payment visibility. On-chain Bitcoin transfers are public; Monero shields chain details by design. Lightning uses invoices and payment channels, and wallets and nodes can retain payment or settlement history. Paying with crypto does not hide prompts from nullsink or the selected model provider.</p>
+        <p>Funding a key prepays nullsink for future API use. nullsink maintains the balance linked to your key and deducts usage from it. The <a href="/terms/#key">key and balance terms</a> explain how that credit works.</p>
+        <p>Monero, on-chain Bitcoin, and Bitcoin Lightning have different payment visibility. On-chain Bitcoin transfers are public; Monero shields chain details by design. Lightning uses invoices and payment channels, and wallets and nodes can retain payment or settlement history. Payment privacy and the request-processing protections described above are separate parts of the trust model.</p>
         <p>An open funding order links a payment address or invoice to your API-key hash so credit reaches the right balance. After settlement and confirmed credit delivery, the active payment-to-key mapping is removed. Financial records and duplicate-payment safeguards remain, and earlier records can persist in database storage or backups.</p>
         <p>Read the <a href="/privacy/#information">stored-record details</a> and <a href="/privacy/#retention">retention policy</a>, and use <a href="/fund/">Fund</a> for currently available payment methods, fees, and deadlines.</p>
       </div>

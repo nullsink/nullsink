@@ -50,7 +50,7 @@ test("the site routes and published guides share the canonical document shell", 
     assert.ok(footerElement, `${route.file} is missing its footer`);
     assert.match(html, /<a class="skip" href="#main-content">Skip to content<\/a>/);
     assert.equal([...html.matchAll(/class="brand-mark"/g)].length, 1);
-    assert.equal([...html.matchAll(/<rect\b/g)].length, 7);
+    assert.equal([...primary.matchAll(/<rect\b/g)].length, 7);
     assert.match(primary, /<a class="nav-brand" href="\/" aria-label="nullsink home">\s*<span class="nav-mark" aria-hidden="true">[\s\S]*?class="brand-mark"[\s\S]*?<\/span>\s*<span class="nav-wordmark">nullsink<\/span>\s*<\/a>\s*<ul>/);
     assert.doesNotMatch(html, />NULLSINK</);
     assert.match(html, /<div class="masthead-top">\s*<span class="product-label">[^<]+<\/span>/);
