@@ -1,5 +1,20 @@
 .masthead #home-title {
-  line-height: 0.86;
+  line-height: 0.98;
+}
+
+.home-trust-link {
+  display: inline-block;
+  min-height: 44px;
+  margin-top: 12px;
+  padding: 12px 0;
+  color: var(--signal);
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 20px;
+}
+
+.home-trust-link:hover {
+  text-decoration-thickness: 2px;
 }
 
 @media (max-width: 600px) {
