@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.22.1](https://gitlab.com/c99e/nullsink/-/compare/v1.22.0...v1.22.1) (2026-09-17)
+
+### Bug Fixes
+
+* **site:** lead homepage copy with privacy-first API access ([d64b065](https://gitlab.com/c99e/nullsink/-/commit/d64b065e78d640732d778b2d2438689969486626))
+
 ## [1.22.0](https://gitlab.com/c99e/nullsink/-/compare/v1.21.0...v1.22.0) (2026-09-17)
 
 ### Features
