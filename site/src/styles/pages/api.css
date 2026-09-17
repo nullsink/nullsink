@@ -19,9 +19,15 @@ html { scroll-behavior:smooth; }
 .manual-content { min-width:0; }
 .docs-section { min-width:0; padding:var(--space-lg); scroll-margin-top:16px; }
 .docs-section + .docs-section { border-top:1px solid var(--line); }
+.docs-section > p:not([class]),.docs-section > details { margin:0 0 var(--space-md); color:var(--muted); font-size:14px; line-height:1.65; }
+.docs-section > .table-scroll + p { margin-top:var(--space-md); }
+.docs-section > details > summary { color:var(--paper); cursor:pointer; }
+.docs-section > details > p { margin:10px 0 0; }
+.docs-section p a,.start-links a { color:var(--signal); }
+.docs-section p a:hover,.start-links a:hover { text-decoration-thickness:2px; }
 .section-head { display:grid; grid-template-columns:52px minmax(0,1fr); gap:var(--space-md); align-items:start; margin-bottom:var(--space-lg); }
 .section-head > span { color:var(--signal); font-size:11px; font-weight:900; }
-.section-head h2 { margin:0; font:900 clamp(30px,5vw,46px)/.92 var(--font-display); letter-spacing:-.05em; }
+.section-head h2 { margin:0; font:900 clamp(25px,3.5vw,32px)/1.12 var(--font-display); letter-spacing:-.035em; }
 .section-head p { max-width:640px; margin:9px 0 0; color:var(--muted); font-size:12px; line-height:1.55; }
 .wire-picker { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1px; border:1px solid var(--line); background:var(--line); }
 .wire-picker a { position:relative; min-width:0; padding:12px; background:var(--surface-2); color:var(--paper); text-decoration:none; }
@@ -86,7 +92,7 @@ tbody td code { color:var(--signal); font-size:9px; }
 .behavior-list dt { background:var(--indigo); color:var(--paper); font-weight:900; text-transform:uppercase; }
 .behavior-list dd { border-left:1px solid var(--line); color:var(--muted); }
 .subhead { display:flex; justify-content:space-between; gap:16px; align-items:end; margin:var(--space-lg) 0 var(--space-sm); }
-.subhead h3 { margin:0; font:900 20px/1 var(--font-display); letter-spacing:-.025em; }
+.subhead h3 { margin:0; font:900 20px/1.2 var(--font-display); letter-spacing:-.025em; }
 .subhead p { margin:0; color:var(--muted); font-size:9px; }
 .section-end { margin:var(--space-lg) 0 0; padding-top:var(--space-md); border-top:1px solid var(--line); color:var(--muted); font-size:10px; line-height:1.55; }
 .section-end strong { color:var(--paper); }
