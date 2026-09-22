@@ -12,6 +12,7 @@ const prepare = workflow["prepare-release"];
 const publish = workflow["publish-release"];
 const notes = '## [1.20.1](https://example.test/compare/v1.20.0...v1.20.1) (2026-09-16)\n\n### Bug Fixes\n\n* Keep `$HOME`, "quotes", and $(commands) as text';
 const changelog = `# Changelog\n\n${notes}\n\n## [1.20.0](https://example.test/older)\n\n* Old change\n`;
+const pipelineSha = "a".repeat(40);
 
 describe("release metadata", () => {
   test("selects only the requested version, preserving Markdown and ignoring inline lookalikes", () => {
@@ -65,33 +66,50 @@ describe("release metadata", () => {
       // Stub only external Git/GitLab calls and the unchanged version calculator. Run the actual
       // CI commands, notes CLI and push helper; no repository or remote is modified by this test.
       const stub = `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
+appendFileSync(process.env.CALLS, JSON.stringify([tool, ...args]) + "\\n");
 if (tool === "bun") {
-  if (args[0].endsWith("prepare-release.ts")) { console.log("1.20.1"); process.exit(0); }
+  if (args[0].endsWith("prepare-release.ts")) {
+    if (process.env.TEST_PREPARE_EMPTY !== "1") console.log("1.20.1");
+    process.exit(0);
+  }
   const result = Bun.spawnSync([process.execPath, ...args], { stdout: "inherit", stderr: "inherit" });
   process.exit(result.exitCode);
 }
-appendFileSync(process.env.CALLS, JSON.stringify([tool, ...args]) + "\\n");
 if (tool === "git" && args[0] === "diff") process.exit(1);
+if (tool === "git" && args[0] === "rev-parse") { console.log(process.env.CI_COMMIT_SHA); process.exit(0); }
+if (tool === "git" && args[0] === "ls-remote" && args.includes("origin")) {
+  const generated = readFileSync(process.env.CALLS, "utf8").includes('"bun",".gitlab/scripts/prepare-release.ts"');
+  const sha = process.env.TEST_REMOTE_ADVANCES === "1" && generated ? "b".repeat(40) : process.env.CI_COMMIT_SHA;
+  console.log(sha + "\\trefs/heads/" + process.env.CI_DEFAULT_BRANCH);
+  process.exit(0);
+}
 if (tool === "git" && args[0] === "ls-remote") process.exit(${existing ? 0 : 2});
 `;
       for (const tool of ["git", "curl", "bun"]) writeFileSync(join(bin, tool), stub, { mode: 0o755 });
       const callsFile = join(dir, "calls.jsonl");
-      const runPreparation = () => Bun.spawnSync(["bash", "-e", "-c", prepare.script.join("\n")], {
+      const runPreparation = (overrides: Record<string, string> = {}) => Bun.spawnSync(["bash", "-e", "-c", prepare.script.join("\n")], {
         cwd: dir,
         env: {
           ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: callsFile,
           CI_JOB_TOKEN: "test-token", CI_SERVER_HOST: "example.test", CI_PROJECT_PATH: "test/project",
           CI_DEFAULT_BRANCH: "main", CI_API_V4_URL: "https://example.test/api/v4", CI_PROJECT_ID: "1",
+          CI_COMMIT_SHA: pipelineSha, CI_COMMIT_BRANCH: "main",
+          ...overrides,
         },
         stdout: "pipe", stderr: "pipe",
       });
       const result = runPreparation();
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       const calls = readFileSync(callsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+      const baseChecks = calls.flatMap((call, index) => call[0] === "git" && call[1] === "ls-remote" && call.includes("origin") ? [index] : []);
+      expect(baseChecks).toHaveLength(2);
+      expect(baseChecks[0]).toBeLessThan(calls.findIndex((call) => call[0] === "bun" && call[1].endsWith("prepare-release.ts")));
+      expect(baseChecks[1]).toBeGreaterThan(calls.findIndex((call) => call[0] === "bun" && call[1].endsWith("release-notes.ts")));
+      expect(baseChecks[1]).toBeLessThan(calls.findIndex((call) => call[0] === "git" && call[1] === "commit"));
       expect(calls).toContainEqual(["git", "commit", "-m", "chore(main): release v1.20.1"]);
       const push = calls.find((call) => call[0] === "git" && call[1] === "push")!;
       expect(push).toContain("merge_request.title=chore(main): release v1.20.1");
@@ -107,7 +125,25 @@ if (tool === "git" && args[0] === "ls-remote") process.exit(${existing ? 0 : 2})
       const missing = runPreparation();
       expect(missing.exitCode).not.toBe(0);
       expect(missing.stderr.toString()).toContain("has no 1.20.1 section");
-      expect(readFileSync(callsFile, "utf8")).toBe(beforeMissing);
+      const missingCalls = readFileSync(callsFile, "utf8").slice(beforeMissing.length).trim().split("\n").map((line) => JSON.parse(line) as string[]);
+      expect(missingCalls.some((call) => call[0] === "git" && ["commit", "push"].includes(call[1]))).toBe(false);
+
+      // Starting preparation with no releasable changes succeeds without touching the release branch.
+      writeFileSync(callsFile, "");
+      const empty = runPreparation({ TEST_PREPARE_EMPTY: "1" });
+      expect(empty.exitCode, empty.stderr.toString()).toBe(0);
+      expect(empty.stdout.toString()).toContain("no release-triggering commits");
+      const emptyCalls = readFileSync(callsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+      expect(emptyCalls.some((call) => call[0] === "git" && ["commit", "push"].includes(call[1]))).toBe(false);
+
+      // The second guard must stop a previously current pipeline if main advances during generation.
+      writeFileSync(callsFile, "");
+      writeFileSync(join(dir, "CHANGELOG.md"), changelog);
+      const stale = runPreparation({ TEST_REMOTE_ADVANCES: "1" });
+      expect(stale.exitCode).not.toBe(0);
+      expect(stale.stderr.toString()).toContain("default branch has changed");
+      const staleCalls = readFileSync(callsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+      expect(staleCalls.some((call) => call[0] === "git" && ["commit", "push"].includes(call[1]))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
