@@ -6,6 +6,7 @@
       "models": [
         "claude-fable-5-1",
         "claude-fable-5",
+        "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
         "claude-opus-4-7",
@@ -57,6 +58,7 @@
       "id": "tinfoil",
       "label": "Tinfoil",
       "models": [
+        "glm-5-3",
         "glm-5-3-flash",
         "kimi-k3",
         "gpt-oss-120b",
