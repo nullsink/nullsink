@@ -25,29 +25,27 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    # A job-token push cannot emit another push pipeline. Existing bot branches are refreshed through the
-    # trigger API instead; admit that current-SHA downstream pipeline before suppressing duplicate branches.
+    # A job-token push cannot emit another push pipeline. Keep explicit bot refresh pipelines.
     - if: '$CI_PIPELINE_SOURCE == "pipeline"'
-    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
-      when: never
-    - if: '$CI_COMMIT_BRANCH'
+    # Feature branches run CI when their MR opens (including drafts), avoiding push-then-MR duplicates.
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 default:
   image: oven/bun:1.4.2-debian
   interruptible: true
 
 variables:
-  # Release preparation needs the complete Conventional Commit range and the imported release tags.
-  GIT_DEPTH: "0"
+  GIT_DEPTH: "20"
   BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.bun/install/cache"
 
 .code-job:
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends openssh-client python3 sqlite3
+    - apt-get install -y --no-install-recommends openssh-client python3 sqlite3 git
     - bun install --frozen-lockfile
-  cache:
+  cache: &bun-cache
     key:
+      prefix: bun
       files:
         - bun.lock
     paths:
@@ -72,9 +70,10 @@ test:
   extends: .code-job
   stage: test
   script:
-    - bun run typecheck
+    # Site tests already typecheck and build with the production mock-exclusion guard.
+    - bun --filter './core' typecheck
     - bun run test
-    - bun run build
+    - bun --filter './core' build
     - bun run build:nsk
 
 e2e:
@@ -83,15 +82,17 @@ e2e:
   variables:
     PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"
   cache:
-    key:
-      files:
-        - bun.lock
-    paths:
-      - .bun/install/cache
-      - .cache/ms-playwright
+    - *bun-cache
+    # Keep browsers separate so the test/lint Bun cache uploads cannot overwrite them.
+    - key:
+        prefix: playwright
+        files:
+          - bun.lock
+      paths:
+        - .cache/ms-playwright
   before_script:
-    - !reference [.code-job, before_script]
-    - bun run --cwd site playwright install --with-deps chromium
+    - bun install --frozen-lockfile
+    - bun run --cwd site playwright install --with-deps --only-shell chromium
   script:
     - bun --filter './site' test:e2e
   artifacts:
@@ -104,39 +105,52 @@ e2e:
 lint:
   extends: .code-job
   stage: test
+  cache:
+    key:
+      prefix: linters
+      files:
+        - .gitlab/scripts/install-linters.sh
+    paths:
+      - .cache/linters/
   before_script:
     - apt-get update
     - apt-get install -y --no-install-recommends ca-certificates curl xz-utils
-    - bun install --frozen-lockfile
     - bash .gitlab/scripts/install-linters.sh
   script:
     - cd core
     - scripts/lint.sh
 
-# Every successful push to main refreshes one release MR from the Conventional Commits since the latest
-# stable tag. A newly created MR starts ordinary MR CI; an existing job-token branch gets one downstream
-# current-SHA pipeline because GitLab does not emit an MR pipeline when that branch is force-refreshed.
+# Run manually on the latest successful main pipeline when ready to release. The release MR still gets
+# full CI, including an explicit downstream pipeline when a job-token push refreshes an existing branch.
 prepare-release:
   stage: automation
+  resource_group: prepare-release
+  interruptible: false
+  variables:
+    # Release preparation needs the complete Conventional Commit range and imported tags.
+    GIT_DEPTH: "0"
   before_script:
     - apt-get update
     - apt-get install -y --no-install-recommends ca-certificates curl git
   script:
+    - bash .gitlab/scripts/check-release-base.sh
     - version="$(bun .gitlab/scripts/prepare-release.ts)"
     - if [ -z "$version" ]; then echo "no release-triggering commits since the current tag"; exit 0; fi
     - MR_DESCRIPTION="$(bun .gitlab/scripts/release-notes.ts "$version")"
     - export MR_DESCRIPTION
+    - bash .gitlab/scripts/check-release-base.sh
     - 'bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release v${version}"'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'
+      when: manual
+      allow_failure: true
 
 # Create two schedules in GitLab's UI and choose the corresponding schedule_task input for each.
 sync-prices:
   stage: automation
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 sqlite3
-    - bun install --frozen-lockfile
+    - apt-get install -y --no-install-recommends ca-certificates curl git
   script:
     - cd core
     - bun run cli/sync-prices.ts
@@ -144,7 +158,9 @@ sync-prices:
     - bun run sync:models
     - cd ..
     - if git diff --quiet -- core/src/cost/prices.json site/src/data/models.json; then echo "prices already current"; exit 0; fi
-    - bun run typecheck
+    - apt-get install -y --no-install-recommends openssh-client python3 sqlite3
+    - bun install --frozen-lockfile
+    - bun --filter './core' typecheck
     - bun run test
     - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "fix(pricing): sync prices from models.dev" core/src/cost/prices.json site/src/data/models.json'
   rules:

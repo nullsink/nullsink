@@ -1,6 +1,9 @@
 # Hoisted workspace deps — Bun installs a single root node_modules for all packages.
 node_modules
 
+# Verified CI tool download archives.
+.cache/linters/
+
 # Local agent working memory (notes, not project source).
 memory/
 
