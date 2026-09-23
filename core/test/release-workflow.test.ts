@@ -69,7 +69,7 @@ describe("GitLab release pipeline", () => {
     expect(workflow).not.toContain("SCHEDULE_TASK");
   });
 
-  test("installs the deploy-test tools in every job that runs the full test suite", () => {
+  test("keeps deploy-test tools for the full suite and focused pricing checks for sync", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     expect(workflow).toContain("apt-get install -y --no-install-recommends openssh-client python3 sqlite3");
 
@@ -78,7 +78,9 @@ describe("GitLab release pipeline", () => {
     expect(syncPricesStart).toBeGreaterThan(-1);
     expect(syncPricesEnd).toBeGreaterThan(syncPricesStart);
     const syncPricesJob = workflow.slice(syncPricesStart, syncPricesEnd);
-    expect(syncPricesJob).toContain("openssh-client python3 sqlite3");
+    expect(syncPricesJob).not.toContain("openssh-client python3 sqlite3");
+    expect(syncPricesJob).toContain("core/test/pricing.property.test.ts");
+    expect(syncPricesJob).toContain("site/tests/models-contract.test.ts");
     expect(syncPricesJob).toContain("cd ../site");
     expect(syncPricesJob).toContain("site/src/data/models.json");
     expect(syncPricesJob).not.toContain("client/src/models.json");

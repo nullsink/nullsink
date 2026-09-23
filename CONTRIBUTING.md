@@ -26,14 +26,30 @@ code and keep comments focused on invariants or non-obvious constraints.
 ## CI and releases
 
 Open a merge request, including a draft, to run CI for a feature branch. Pushing a branch
-without an MR does not start CI; a manual pipeline remains available when needed. MRs and
-merges to `main` run the full checks. Scheduled maintenance and bot updates keep their own
-pipelines.
+without an MR does not start CI; a manual pipeline remains available when needed. Ordinary
+MRs always run workspace tests, typechecks, and builds. Browser E2E runs when site files,
+shared core source, dependencies, or CI configuration change. Deploy lint runs when deploy
+files, its scripts, dependencies, or CI configuration change. CI changes select all checks.
+Every merge to `main` still runs all checks, including release merges. A manual pipeline
+with `schedule_task=none` also runs all checks regardless of changed paths.
 
-When ready to release, run the optional `prepare-release` job on the latest successful
-non-release `main` pipeline. It creates or refreshes the release MR with the accumulated
-changes; it refuses an outdated main commit. Review and merge that MR after its checks pass.
-The resulting main pipeline validates, builds, signs, and publishes the release. Waiting
-to prepare a release does not block ordinary main pipelines.
+After a successful non-release `main` pipeline, `prepare-release` automatically creates or
+refreshes one release MR with accumulated changes. It refuses an outdated main commit and
+serializes release preparation. Review and merge the release MR when ready to publish.
+
+New release MRs and job-token refresh pipelines run a strict `release-metadata` check instead
+of repeating application CI. It regenerates the release from current main and compares all
+three generated files exactly (using the bot commit's date for the new changelog heading).
+It verifies a single commit, its versioned subject, file modes, and the absence of any other
+changes. It executes the generator from main, not from the release branch. Stale releases
+must be refreshed; non-generated edits belong in an ordinary feature MR with application
+CI. The release's main pipeline still validates, builds, signs, and publishes normally.
+
+Price-sync schedules skip setup when data is unchanged. Changed data gets focused pricing,
+catalog, and models-endpoint checks before pushing; its bot MR runs normal application CI.
+The deliberate `FUND_MOCK=1` production-build exclusion check remains in site tests.
+
+Project setting: enable **Pipelines must succeed** so a failed required check blocks merging.
+CI configuration alone does not enable this GitLab project setting.
 
 Contributions are licensed AGPL-3.0-or-later under the terms in [LICENSE](LICENSE).

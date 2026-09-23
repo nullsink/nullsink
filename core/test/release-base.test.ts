@@ -40,7 +40,7 @@ function withRepository(run: (fixture: {
   }
 }
 
-describe("manual release preparation base", () => {
+describe("release preparation base", () => {
   test("accepts the current main repeatedly without changing refs", () => {
     withRepository(({ git, check }) => {
       const before = git("ls-remote", "origin");
