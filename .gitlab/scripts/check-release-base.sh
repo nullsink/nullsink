@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refuse an outdated manual pipeline before preparation and again before pushing release/main.
+# Refuse an outdated pipeline before preparation and again before pushing release/main.
 set -euo pipefail
 
 : "${CI_COMMIT_SHA:?CI_COMMIT_SHA is required}"

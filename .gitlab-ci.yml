@@ -1,5 +1,5 @@
-# GitLab CI replacement for the former GitHub Actions workflows. Merge requests and main are gated on
-# both canonical workspaces plus the deploy lint contract. Scheduled automation is selected with a typed pipeline input;
+# GitLab CI replacement for the former GitHub Actions workflows. Ordinary MRs validate both workspaces
+# with E2E/deploy lint selected by changed paths; main always runs every check. Scheduled automation uses a typed input;
 # release preparation and price sync use CI_JOB_TOKEN repository pushes, so no personal access token is
 # stored in CI.
 
@@ -51,9 +51,15 @@ variables:
     paths:
       - .bun/install/cache
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - &skip-schedule
+      if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" != "none"'
+    - &skip-maintenance
+      if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" != "none"'
+      when: never
+    - if: &release-mr '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "release/main"'
+      when: never
+    - if: &release-refresh '$CI_PIPELINE_SOURCE == "pipeline" && $CI_COMMIT_BRANCH == "release/main"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
@@ -65,6 +71,21 @@ merge-request-title:
     - bash .gitlab/scripts/check-merge-request-title.sh "$CI_MERGE_REQUEST_TITLE"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# The branch name selects this gate, but never establishes that a release is safe. Regenerate from
+# current main and require an exact match; unexpected edits must go through an ordinary feature MR.
+release-metadata:
+  stage: test
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates git
+  script:
+    - bun .gitlab/scripts/check-release-metadata.ts
+  rules:
+    - if: *release-mr
+    - if: *release-refresh
 
 test:
   extends: .code-job
@@ -95,6 +116,29 @@ e2e:
     - bun run --cwd site playwright install --with-deps --only-shell chromium
   script:
     - bun --filter './site' test:e2e
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - site/**/*
+        # The site imports core contracts, token formats, rail metadata, and the pricebook.
+        # Keep all core source here so new shared imports cannot silently escape browser validation.
+        - core/src/**/*
+        - core/package.json
+        - package.json
+        - bun.lock
+        - bunfig.toml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    # An unrelated MR has no browser job; main, manual, and bot-refresh pipelines still run it.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
   artifacts:
     when: on_failure
     expire_in: 7 days
@@ -119,9 +163,29 @@ lint:
   script:
     - cd core
     - scripts/lint.sh
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - core/deploy/**/*
+        - core/scripts/**/*
+        - core/package.json
+        - package.json
+        - bun.lock
+        - bunfig.toml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
 
-# Run manually on the latest successful main pipeline when ready to release. The release MR still gets
-# full CI, including an explicit downstream pipeline when a job-token push refreshes an existing branch.
+# Refresh the release MR after successful main validation. Bot refreshes use the same strict metadata
+# gate as new release MRs; merging a release still runs full main validation before publication.
 prepare-release:
   stage: automation
   resource_group: prepare-release
@@ -142,8 +206,6 @@ prepare-release:
     - 'bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release v${version}"'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'
-      when: manual
-      allow_failure: true
 
 # Create two schedules in GitLab's UI and choose the corresponding schedule_task input for each.
 sync-prices:
@@ -158,10 +220,9 @@ sync-prices:
     - bun run sync:models
     - cd ..
     - if git diff --quiet -- core/src/cost/prices.json site/src/data/models.json; then echo "prices already current"; exit 0; fi
-    - apt-get install -y --no-install-recommends openssh-client python3 sqlite3
     - bun install --frozen-lockfile
-    - bun --filter './core' typecheck
-    - bun run test
+    # Keep pricing verification before a bot push; the resulting MR runs the complete application suite.
+    - bun test core/test/pricing.property.test.ts core/test/catalog-projection.test.ts core/test/models-endpoint.test.ts site/tests/models-contract.test.ts
     - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "fix(pricing): sync prices from models.dev" core/src/cost/prices.json site/src/data/models.json'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
