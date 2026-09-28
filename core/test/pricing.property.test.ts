@@ -320,6 +320,13 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
   ]);
 });
 
+// The sync job runs this suite against its freshly generated catalogue, including flat-rate models
+// such as Daybreak Red that the context-tier verification above would not catch.
+test.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])("%s stays unavailable without Daybreak account access", (model) => {
+  expect(PRICES[model]).toBeUndefined();
+  expect(isPriced(model)).toBe(false);
+});
+
 test("a NAMED variant is never absorbed by its base id; dated releases still are", () => {
   // The wildcard trap behind the incident's price sync: gpt-5.6 is priced, so before the dated-suffix
   // rule a future gpt-5.6-pro (~$30/$180 if history repeats) would have matched it and served ~6× under
