@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lint the deploy + ops artifacts: shellcheck app deploy scripts, both role-specific bundles,
+# Lint the deploy + ops artifacts: shellcheck app deploy scripts, role-specific bundles,
 # core/scripts/*.sh, and .gitlab/scripts/*.sh;
 # then check that the Caddyfile parses, is caddy-fmt clean, and satisfies its live error contract. Run locally
 # before pushing — CI runs this exact script with pinned linters. The deploy scripts/units ARE how the box
@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.." || exit 1   # repo root, so it works from any cwd
 
 # --- shell scripts ---
 shopt -s nullglob
-scripts=(deploy/*.sh deploy/backup-collector/*.sh deploy/node-box/*.sh scripts/*.sh ../.gitlab/scripts/*.sh)
+scripts=(deploy/*.sh deploy/backup-collector/*.sh deploy/backup-upload/*.sh deploy/node-box/*.sh scripts/*.sh ../.gitlab/scripts/*.sh)
 if [ "${#scripts[@]}" -eq 0 ]; then
   echo "lint: no deploy, role-bundle, core/script, or GitLab shell scripts matched — nothing to check (did the paths move?)" >&2
   exit 1

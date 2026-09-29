@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -145,6 +146,29 @@ test("backup publishes a validated encrypted artifact and an aggregate-only repo
   expect(report.operations.undelivered_credits.oldest_age_seconds).toBeGreaterThan(0);
 
   for (const forbidden of [HASH, OTHER_HASH, ADDRESS, ORDER_ID, "delivered-order"]) expect(raw).not.toContain(forbidden);
+});
+
+test("retired inline transfer settings cannot execute commands or interrupt pair publication", () => {
+  const w = workspace();
+  seedDatabases(w.db);
+  const pushMarker = join(w.root, "push-called");
+  const result = runBackup({
+    PATH: `${w.bin}:${process.env.PATH}`,
+    DB_DIR: w.db,
+    BACKUP_DIR: w.backups,
+    BACKUP_AGE_RECIPIENT: "age1test",
+    BACKUP_PUSH_CMD: ': > "$FAKE_PUSH_MARKER"; exit 9',
+    BACKUP_PUSH_ALLOW_PLAINTEXT: "1",
+    FAKE_PUSH_MARKER: pushMarker,
+  });
+  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+  expect(existsSync(pushMarker)).toBe(false);
+  const names = readdirSync(w.backups);
+  const reportName = names.find((name) => /^report-.*\.json$/.test(name));
+  expect(reportName).toBeDefined();
+  const report = JSON.parse(readFileSync(join(w.backups, reportName!), "utf8"));
+  expect(names).toContain(report.snapshot.artifact);
+  expect(names).toHaveLength(2);
 });
 
 test("backup snapshots a matched pair from explicit, separate state directories", () => {

@@ -267,7 +267,8 @@ step "Enabling timers (health check, four-hour backup)"
 #     (a NO-OP until TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are set — still logs to journald).
 #   - backup.timer runs deploy/backup.sh every four hours AS the service user: sqlite3 .backup of the explicit
 #     balance + payment DB paths, matched-pair validation, an aggregate-only report, optional age-encryption
-#     (BACKUP_AGE_RECIPIENT) + off-box push (BACKUP_PUSH_CMD), all configured in $BACKUP_ENV_FILE.
+#     (BACKUP_AGE_RECIPIENT), configured in $BACKUP_ENV_FILE. Off-box transfer uses a separate optional role
+#     (see backup-upload/README.md).
 #     Unset = local-only plaintext snapshots in /var/lib/nullsink-backup (status-check warns if the newest goes
 #     stale). Restore or TEST a backup with deploy/restore.sh (dry-run by default).
 enable_timers
