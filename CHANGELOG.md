@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.23.0](https://gitlab.com/c99e/nullsink/-/compare/v1.22.4...v1.23.0) (2026-09-29)
+
+### Features
+
+* **backups:** add verified B2 uploads ([6f418d9](https://gitlab.com/c99e/nullsink/-/commit/6f418d9d6a2fb589e2ebc71c6ea28a590a368d50))
+
 ## [1.22.4](https://gitlab.com/c99e/nullsink/-/compare/v1.22.3...v1.22.4) (2026-09-29)
 
 ### Bug Fixes
