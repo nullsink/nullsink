@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.22.4](https://gitlab.com/c99e/nullsink/-/compare/v1.22.3...v1.22.4) (2026-09-29)
+
+### Bug Fixes
+
+* **pricing:** exclude inaccessible Daybreak aliases ([d79df2f](https://gitlab.com/c99e/nullsink/-/commit/d79df2f75e8ef1063267db1a64ae754b1a682126))
+* **pricing:** sync prices from models.dev ([e59f18c](https://gitlab.com/c99e/nullsink/-/commit/e59f18c6fcf6c2224f0262f86994358bdfeca93c))
+
 ## [1.22.3](https://gitlab.com/c99e/nullsink/-/compare/v1.22.2...v1.22.3) (2026-09-23)
 
 ### Bug Fixes
