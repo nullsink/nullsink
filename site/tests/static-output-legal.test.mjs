@@ -12,7 +12,8 @@ test("legal pages are canonical publishable documents", async () => {
     assert.doesNotMatch(html, /\bDraft\b|Not ready for publication|Counsel review|Operator and counsel review/i);
     assert.doesNotMatch(html, /class="review-(?:note|inline)"/);
     assert.doesNotMatch(html, /Technical audit/);
-    assert.match(html, /<dt>Effective date<\/dt><dd><time datetime="2026-09-15">15 September 2026<\/time><\/dd>/);
+    const day = path === "privacy" ? "29" : "15";
+    assert.ok(html.includes(`<dt>Effective date</dt><dd><time datetime="2026-09-${day}">${day} September 2026</time></dd>`));
     assert.match(html, /href="\/\.well-known\/security\.txt"/);
   }
   assert.match(privacy, /No identity profile or model-content history/);
@@ -23,7 +24,7 @@ test("legal pages are canonical publishable documents", async () => {
   assert.match(privacy, /No retained prompt or model-response content/);
   assert.match(privacy, /approximately every four hours/);
   assert.match(privacy, /about 14 days/);
-  assert.match(privacy, /90 days/);
+  assert.match(privacy, /planned policy for encrypted off-box copies is automatic deletion after approximately 90 days from upload/);
   assert.match(terms, /Possession is authority/);
   assert.match(terms, /credits the first qualifying payment it detects/);
   assert.match(terms, /available payment methods, limits, funding fee, confirmation requirements/);
