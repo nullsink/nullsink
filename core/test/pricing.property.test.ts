@@ -264,7 +264,7 @@ test("missing cache-read prices fall back to the selected input rate, while expl
   expect(priceUsage("gpt-5.5-pro", above)).toBe(oracleCostAtRate(long, above));
 });
 
-test.each(["gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
+test.each(["gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol"])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
   const card = PRICES[model]!;
   expect(card.tiers).toHaveLength(1);
   const long = card.tiers![0]!;
@@ -288,6 +288,18 @@ test.each(["gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"])("%s uses ba
   expect(priceUsage(model, aboveBoundary)).toBe(oracleCostAtRate(long, aboveBoundary));
   expect(priceUsage(model, aboveBoundary)).toBe(oracleCost(card, aboveBoundary));
   expect(priceUsage(model, aboveBoundary)).toBeGreaterThan(oracleCostAtRate(card, aboveBoundary)); // output changed cards too
+});
+
+test("gpt-6.1-sol cache reads cost 5% of input and cache writes cost 1.25x on both context cards", () => {
+  // Unlike GPT-6 Sol's 10% cached-input rate, 6.1 Sol discounts reads to 5%. Pin the documented
+  // semantics without freezing dollar prices, so routine price syncs can still update the card.
+  // https://developers.openai.com/api/docs/models/gpt-6.1-sol#pricing-notes
+  const card = PRICES["gpt-6.1-sol"]!;
+  for (const rate of [card, ...card.tiers!]) {
+    expect(rate.cache_read).toBe(rate.input * 0.05);
+    expect(rate.cache_write).toBe(rate.input * 1.25);
+    expect(rate.cache_write_1h).toBe(rate.cache_write);
+  }
 });
 
 test("the synced OpenAI context tiers are exactly the provider-verified model/threshold rules", () => {
@@ -317,6 +329,9 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     ["gpt-6-luna", [272_001]],
     // https://developers.openai.com/api/docs/models/gpt-6-sol#pricing-notes
     ["gpt-6-sol", [272_001]],
+    // Verified 2026-09-30: the same full-request multipliers start strictly above 272K input.
+    // https://developers.openai.com/api/docs/models/gpt-6.1-sol#pricing-notes
+    ["gpt-6.1-sol", [272_001]],
   ]);
 });
 
