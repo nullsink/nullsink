@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.24.0](https://gitlab.com/c99e/nullsink/-/compare/v1.23.0...v1.24.0) (2026-09-30)
+
+### Features
+
+* **openai:** support GPT-6.1 Sol ([4eaca8e](https://gitlab.com/c99e/nullsink/-/commit/4eaca8eb7631ab27edbfb1cabfce11a52d842ab5))
+
 ## [1.23.0](https://gitlab.com/c99e/nullsink/-/compare/v1.22.4...v1.23.0) (2026-09-29)
 
 ### Features
