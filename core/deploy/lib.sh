@@ -333,7 +333,7 @@ suspend_control_timers() {
     return 1
   fi
   command -v timeout >/dev/null 2>&1 || {
-    echo "!! GNU timeout (coreutils) is required to drain control jobs" >&2
+    echo "!! timeout with --kill-after support is required to drain control jobs" >&2
     return 1
   }
   deadline=$((SECONDS + drain_timeout))

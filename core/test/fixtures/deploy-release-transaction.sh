@@ -22,8 +22,8 @@ chown() { :; }
 mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 SYSTEMCTL_LOG="$root/systemctl.log"
-# These fixture calls return immediately; exercise the real query/rollback logic without requiring GNU
-# coreutils on the developer machine. Real subprocess deadlines/signals have separate Linux-only tests.
+# These fixture calls return immediately; exercise the real query/rollback logic without requiring timeout
+# on the developer machine. Real subprocess deadlines/signals have separate capability-gated tests.
 timeout() { shift 2; "$@"; }
 systemctl() {
   local action="$1"

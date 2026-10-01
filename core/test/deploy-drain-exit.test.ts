@@ -3,13 +3,75 @@ import { fileURLToPath } from "node:url";
 
 const DEPLOY = fileURLToPath(new URL("../deploy/deploy.sh", import.meta.url));
 const timeoutPath = Bun.which("timeout");
-const hasGNUTimeout = timeoutPath !== null && Bun.spawnSync({
-  cmd: [timeoutPath, "--version"], stdout: "pipe", stderr: "pipe",
-}).stdout.toString().includes("GNU coreutils");
 
-// Production uses GNU timeout from the Linux host's coreutils package. These tests exercise real process
-// deadlines and signals; skip on hosts without that tool instead of replacing it with a permissive shim.
-const timeoutTest = hasGNUTimeout ? test : test.skip;
+// Exercise behavior rather than an implementation's version banner. Missing timeout skips these process
+// tests; an installed command with incompatible semantics must fail the capability test, not silently skip.
+const timeoutTest = timeoutPath === null ? test.skip : test;
+
+const CAPABILITY_PROBE = String.raw`
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+timeout = sys.argv[1]
+cases = [
+    ("child-status", ["sh", "-c", "exit 23"], 23, "", 0),
+    ("stdout", ["sh", "-c", "printf probe-ok"], 0, "probe-ok", 0),
+    ("deadline", ["sleep", "20"], 124, "", 0.75),
+    ("kill-grace", ["sh", "-c", 'trap "" TERM; exec sleep 20'], 137, "", 1.5),
+]
+failed = False
+for name, command, expected_status, expected_stdout, minimum in cases:
+    started = time.monotonic()
+    process = subprocess.Popen(
+        [timeout, "--kill-after=1s", "1s", *command],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    watchdog = False
+    try:
+        stdout, stderr = process.communicate(timeout=6)
+    except subprocess.TimeoutExpired:
+        watchdog = True
+        # Supervise the command being qualified independently; only this probe's new process group is killed.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate(timeout=2)
+    elapsed = time.monotonic() - started
+    # A timeout implementation may terminate itself with the signal or return its shell-style exit status.
+    status = 128 - process.returncode if process.returncode < 0 else process.returncode
+    passed = (
+        not watchdog and status == expected_status and stdout == expected_stdout
+        and minimum <= elapsed < 6
+    )
+    print(json.dumps({
+        "probe": name, "passed": passed, "status": status, "stdout": stdout,
+        "elapsed_seconds": round(elapsed, 3), "watchdog": watchdog, "stderr": stderr,
+    }), flush=True)
+    failed = failed or not passed
+raise SystemExit(1 if failed else 0)
+`;
+
+// Qualify once under the independent supervisor before registering anything that relies on timeout as its
+// watchdog. An incompatible installed command still produces the explicit capability-test failure below.
+const capabilityResult = timeoutPath === null ? null : Bun.spawnSync({
+  cmd: ["python3", "-c", CAPABILITY_PROBE, timeoutPath],
+  stdout: "pipe", stderr: "pipe",
+});
+const processTest = capabilityResult?.exitCode === 0 ? test : test.skip;
+
+timeoutTest("timeout preserves results and enforces its deadline and kill grace", () => {
+  const result = capabilityResult!;
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, output).toBe(0);
+  const probes = result.stdout.toString().trim().split("\n").map((line) => JSON.parse(line));
+  expect(probes.map((probe) => probe.probe)).toEqual(["child-status", "stdout", "deadline", "kill-grace"]);
+  for (const probe of probes) expect(probe.passed, output).toBe(true);
+}, 35_000);
 
 const HARNESS = String.raw`
 set -euo pipefail
@@ -93,8 +155,8 @@ case "$action" in
     case "$TEST_MODE:$1" in
       timeout-running:status-check.service) printf 'ActiveState=activating\nJob=17\n' ;;
       timeout-hung-query:backup.service|signal-hung-query:backup.service)
-        # Model an unresponsive property-query client, not the admitted service. GNU timeout must kill this
-        # client after its deadline/grace while the separately supervised job continues unharmed.
+        # Model an unresponsive property-query client, not the admitted service. A compatible timeout kills
+        # this client after its deadline/grace while the separately supervised job continues unharmed.
         trap '' TERM INT
         : > "$TEST_STATE/query-blocked"
         if [ "$TEST_MODE" = signal-hung-query ]; then kill -TERM "$TEST_DEPLOY_PID"; fi
@@ -172,7 +234,7 @@ for (const mode of [
   "timeout-running", "timeout-queued", "signal-queued", "timeout-hung-query", "signal-hung-query",
   "restore-start-failure",
 ] as const) {
-  timeoutTest(`the real deploy exit trap preserves admitted work after ${mode}`, () => {
+  processTest(`the real deploy exit trap preserves admitted work after ${mode}`, () => {
     const started = performance.now();
     const result = Bun.spawnSync({
       cmd: [timeoutPath!, "--kill-after=1s", "12s", "bash", "-c", HARNESS, "drain-exit", DEPLOY, mode],
