@@ -74,6 +74,9 @@ systemctl() {
 }
 # These deterministic state-machine tests advance elapsed time without sleeping. Linux execution tests
 # in deploy-drain-exit.test.ts exercise the real timeout client and blocked subprocesses.
+# Remove Bash's live clock behavior so only the fake sleep advances this fixture.
+unset SECONDS
+SECONDS=0
 sleep() { SECONDS=$((SECONDS + 1)); }
 timeout() { shift 2; "$@"; }
 

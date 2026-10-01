@@ -1,0 +1,97 @@
+# Operations
+
+Use this guide to choose the existing operation for a host. Application deployment, host setup,
+component upgrades and recovery have different effects. These commands describe the current systemd
+installation, including the release-tooling guard for a later Ansible ownership handover.
+
+Before a change, confirm the environment, host role, intended release/component and supported rollback
+version. Rehearse changed procedures in staging with isolated credentials and data. Keep actual host
+inventory, environment files and recovery material outside the repository. Coordinate application and
+component maintenance: their separate locks do not prevent them from overlapping each other.
+Deployment suspends backup/status timers and waits for admitted work before activation. A refused
+pre-activation drain preserves those jobs; post-activation rollback stops control jobs while restoring
+release files. Coordinate maintenance and avoid starting additional manual jobs during that transaction.
+
+## Routine operations
+
+Application commands below use the default installed tree, `/opt/nullsink/deploy`. Replace `vX.Y.Z`
+with the reviewed release tag. The node uses the separate `nullsink-node-box-TAG.tar.gz` bundle; run its
+scripts from the verified `node-box/` directory, not from the application bundle.
+
+| Operation / target | Entry point and inputs | Success and rollback boundary |
+| --- | --- | --- |
+| Application + website release / app host | `sudo bash /opt/nullsink/deploy/deploy.sh vX.Y.Z` ([source](./deploy.sh)); requires prepared service isolation and finalized ledger/proxy/payments topology | Checks service release identities, rails and the target web contract. Failure attempts restoration of the previous release/configuration/service state. Does not restore live databases or undo schema changes. |
+| Tinfoil verifier / app host | `sudo bash /opt/nullsink/deploy/upgrade-component.sh tinfoil` ([source](./upgrade-component.sh)); requires an enabled, active, healthy sidecar | Uses the pin in the installed `lib.sh`; verifies the artifact, restarts that component and checks local HTTP responsiveness. Failure restores binaries. This check does not prove end-to-end inference or attestation. |
+| Monero wallet tools / app host | `sudo bash /opt/nullsink/deploy/upgrade-component.sh monero-wallet`; requires an enabled, active, healthy wallet RPC | Uses the installed pin; checks wallet RPC height. Failure restores executables, not wallet state. It is not bootstrap or incident recovery. |
+| Bitcoin Core / node host | `sudo bash upgrade.sh` from the verified [node directory](./node-box/upgrade.sh); requires synced Core and the loaded watch-only `nullsink` wallet | Uses that bundle's pin and checks Core/wallet health. Failure restores binaries, not chain/wallet state. Check dependent LND operation separately using the [Lightning runbook](../docs/lightning-operations.md). |
+| Status / app host | `sudo systemctl start status-check.service`; inspect `systemctl show status-check.service -p Result -p ExecMainStatus` | Runs configured checks and may send alerts/heartbeats. No repair or rollback is performed. Use service/timer metadata when only inspecting previous execution. |
+| Snapshot / app host | `sudo systemctl start backup.service`; inspect `systemctl show backup.service -p Result -p ExecMainStatus` | Validates and publishes a coordinated archive/report pair. Source scheduling is in [backup.timer](./backup.timer); an off-host copy needs a separate transport. |
+| Read-only financial view / app host | `sudo -u nullsink nsk balances` or `sudo -u nullsink nsk financials` | Reads live financial state without funding or infrastructure privileges. Optional installation: `sudo bash /opt/nullsink/deploy/install-nsk.sh`, matching the deployed release. |
+
+Review component pins and release compatibility before invoking upgrades. No version argument is
+accepted by the component upgraders. A successful executable rollback does not establish that a wallet
+or database format supports a downgrade. Keep retained rollback evidence until the change is qualified.
+
+Release installers check assets against downloaded `SHA256SUMS`. CI also publishes a Sigstore bundle,
+but the current installer does not verify that signature identity. Authenticate the release inputs
+through the operator's verification procedure; checksum matching alone is not signature verification.
+
+## Backups and recovery
+
+Follow the [backup uploader guide](./backup-upload/README.md) for installation/update, timers, permissions,
+readback, alerts and retention. Its installer is separate from app deployment and preserves timer state;
+an app release does not automatically update the installed uploader. An optional SSH pull collector is
+also available. Its shared validator and export group remain used by the uploader.
+
+On a trusted operator machine with `age`, `sqlite3` and the verified deploy tree, run:
+
+```sh
+bash /path/to/verified/deploy/backup-upload/verify-local.sh /absolute/path/to/backup-TIMESTAMP.tar.age
+```
+
+The helper reads the recovery identity privately and validates the decrypted archive and database pair.
+It changes no live stores and does not qualify full service recovery. [restore.sh](./restore.sh) defaults
+to a dry-run; `--apply` is a separate destructive recovery operation that replaces the live database pair.
+Plan admission fencing, reconciliation and wallet/node recovery before using it. Never use an older
+billing snapshot for routine release rollback. Keep recovery identities off the application host except
+for an explicitly controlled recovery procedure.
+
+For aggregate reporting from a copied report on the operator machine, use
+`bun run financial-report /path/to/report.json` from the repository root.
+
+## Setup and infrequent maintenance
+
+- **Fresh app host:** from a verified deploy tree, run
+  `sudo env RELEASE_TAG=vX.Y.Z bash /path/to/verified/deploy/setup.sh`. This broadly configures packages,
+  identities, service state, application files, Caddy and firewall. Review its pending setup checklist;
+  exit status alone does not establish a fully configured host. It refuses infrastructure-owned hosts
+  under the shared deployment lock. Use `deploy.sh` for ordinary releases.
+- **LND:** installation, unlock, operating checks and wallet recovery follow the
+  [Lightning runbook](../docs/lightning-operations.md). The Bitcoin upgrader does not upgrade LND.
+- **Bitcoin RPC credentials:** [regen-rpcauth.sh](./node-box/regen-rpcauth.sh) changes authentication and
+  restarts Core, then prints the new app credential once. Run only in a private operator terminal;
+  securely update the app configuration and verify connectivity. It does not update both hosts for you.
+- **Compatibility migrations:** [bootstrap-gitlab-release.sh](./bootstrap-gitlab-release.sh) is the
+  GitHub-to-GitLab release bridge. [migrate-service-isolation.sh](./migrate-service-isolation.sh) has
+  explicit migration modes and provisioning reused by fresh setup. Consult their preconditions; neither
+  is an ordinary update command, and the isolation helper is not disposable migration-only code.
+- **Development, catalog updates and publication:** use the package scripts and
+  [contributor guide](../../CONTRIBUTING.md). Price/catalog scripts prepare reviewable source changes;
+  publishing a release does not deploy it to a host.
+
+## Configuration ownership
+
+| Resource | Writer and handover boundary |
+| --- | --- |
+| Host packages, service identities, initial environment files, firewall | Before adoption: `setup.sh` and provisioning helpers; host-specific values remain operator-managed. Broad setup refuses after adoption. |
+| App binaries, website activation, app/sidecar unit templates | Setup and the release transaction in `deploy.sh`/`lib.sh`; app rollback restores their previous state. |
+| Caddyfile, domain/webroot and drain drop-ins, Caddy service policy | Before adoption: setup/release tooling; the domain drop-in is outside the app rollback snapshot. After adoption: the infrastructure owner; app installation/rollback preserves these resources. |
+| Optional uploader installation and units | `backup-upload/setup.sh`; configured and activated separately |
+| Running services and scheduled jobs | systemd, using the installed units and operator configuration |
+
+Follow [host configuration ownership](./HOST-CONFIG.md) before adoption. First finish a complete
+compatible release using a verified launcher; an old launcher does not gain new behavior when its files
+are replaced. Adopted hosts reject target and rollback tools lacking the exact capability contract.
+The guard prepares that boundary; Ansible adoption and separate-edge health remain separate work.
+App activation and component/recovery operations retain their explicit procedures; host configuration
+convergence must not silently trigger them.

@@ -429,6 +429,9 @@ systemctl() {
       ;;
   esac
 }
+# Remove Bash's live clock behavior so only the fake sleep advances this fixture.
+unset SECONDS
+SECONDS=0
 sleep() { SECONDS=$((SECONDS + 1)); }
 timeout() { shift 2; "$@"; }
 restore_complete_deploy_snapshot() {
