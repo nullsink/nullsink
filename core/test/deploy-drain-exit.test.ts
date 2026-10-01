@@ -75,6 +75,7 @@ case "$action" in
     done
     ;;
   start)
+    [ "$TEST_MODE" != restore-start-failure ] || exit 1
     for unit in "$@"; do
       case "$unit" in
         *.timer) printf '%s\n' "$unit" >> "$TEST_STATE/timers" ;;
@@ -158,6 +159,7 @@ for marker in full-rollback live-service-change continued query-blocked; do
   printf '%s=%s\n' "$marker" "$([ -e "$work/$marker" ] && echo yes || echo no)"
 done
 printf 'stage=%s\n' "$([ -e "$work/web/web-v1.15.9.new" ] && echo yes || echo no)"
+printf 'snapshot=%s\n' "$(find "$work/app" -maxdepth 1 -name '.deploy-transaction.*' -print | wc -l | tr -d ' ')"
 printf 'job_alive_after_refusal=%s\n' "$(kill -0 "$job_pid" 2>/dev/null && echo yes || echo no)"
 touch "$work/release-job"
 if wait "$job_pid"; then job_status=0; else job_status=$?; fi
@@ -168,6 +170,7 @@ printf 'job_result=%s\n' "$(cat "$work/job-result")"
 
 for (const mode of [
   "timeout-running", "timeout-queued", "signal-queued", "timeout-hung-query", "signal-hung-query",
+  "restore-start-failure",
 ] as const) {
   timeoutTest(`the real deploy exit trap preserves admitted work after ${mode}`, () => {
     const started = performance.now();
@@ -181,7 +184,6 @@ for (const mode of [
     expect(performance.now() - started, output).toBeLessThan(8_000);
     expect(output).toContain(`deploy_status=${mode.startsWith("signal-") ? 143 : 1}`);
     for (const expected of [
-      "timers=status-check.timer,",
       "deploy_tree=original deploy tree",
       "binary=original binary",
       "binary_target=old",
@@ -195,6 +197,14 @@ for (const mode of [
       "job_status=0",
       "job_result=complete",
     ]) expect(output).toContain(expected);
+    if (mode === "restore-start-failure") {
+      expect(output).toContain("pre-mutation cleanup incomplete; snapshot retained");
+      expect(output).toContain("snapshot=1");
+      expect(output).toContain("timers=\n");
+    } else {
+      expect(output).toContain("timers=status-check.timer,");
+      expect(output).toContain("snapshot=0");
+    }
     expect(output).not.toContain("reset-failed");
     expect(output).not.toContain("stop status-check.service");
     expect(output).not.toContain("stop backup.service");

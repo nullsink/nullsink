@@ -61,6 +61,15 @@ systemctl() {
   printf '%s' "$action" >> "$LOG"
   printf ' %s' "$@" >> "$LOG"
   printf '\n' >> "$LOG"
+  if [ "$action" = stop ]; then
+    if [ "$MODE" = partial-stop ] && [ ! -f "$STATE_DIR/stop-attempted" ]; then
+      : > "$STATE_DIR/stop-attempted"
+      return 1
+    fi
+    if [ "$MODE" = restore-stop-timeout ] && [ -f "$STATE_DIR/stop-attempted" ]; then return 124; fi
+    : > "$STATE_DIR/stop-attempted"
+  fi
+  if [ "$action" = start ] && [ "$MODE" = restore-start-failure ]; then return 1; fi
   if [ "$action" = show ]; then next_state "$1"; fi
 }
 # These deterministic state-machine tests advance elapsed time without sleeping. Linux execution tests
@@ -84,7 +93,7 @@ printf 'suspended=%s active_count=%s\n' \
 `;
 
 function run(
-  mode: "restore" | "enable" | "suspend-only",
+  mode: "restore" | "enable" | "suspend-only" | "partial-stop" | "restore-stop-timeout" | "restore-start-failure",
   active: string,
   statusStates = "inactive:0",
   backupStates = "inactive:0",
@@ -237,3 +246,29 @@ test("all three jobs share one drain deadline", () => {
   expect(output).toContain("start backup.timer");
   expect(output).toContain("suspend_status=1 suspended=0 active_count=0");
 });
+
+
+test("a partial timer stop restores admission without stopping admitted services", () => {
+  const result = run("partial-stop", "backup.timer");
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, output).toBe(0);
+  expect(output.match(/stop status-check.timer backup.timer/g)?.length).toBe(2);
+  expect(output).toContain("start backup.timer");
+  expect(output).not.toContain("start status-check.timer");
+  expect(output).not.toContain("show status-check.service");
+  expect(output).toContain("suspend_status=1 suspended=0 active_count=0");
+});
+
+for (const mode of ["restore-stop-timeout", "restore-start-failure"] as const) {
+  test(`${mode} preserves recovery state for the deploy exit path`, () => {
+    const result = run(mode, "backup.timer", "active:17", "inactive:0", "inactive:0", "1");
+    const output = result.stdout.toString() + result.stderr.toString();
+    expect(result.exitCode, output).toBe(0);
+    expect(output).toContain("suspend_status=1 suspended=1 active_count=1");
+    expect(output).not.toContain("stop status-check.service");
+    expect(output).not.toContain("stop backup.service");
+    expect(output).not.toContain("reset-failed");
+    if (mode === "restore-stop-timeout") expect(output).not.toContain("start backup.timer");
+    else expect(output).toContain("start backup.timer");
+  });
+}

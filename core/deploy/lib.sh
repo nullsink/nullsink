@@ -711,6 +711,7 @@ snapshot_safe_target() {  # $1=relative symlink target
 
 capture_deploy_snapshot() {  # $1=snapshot dir $2=app dir $3=web base — exact pre-mutation recovery state
   local snapshot="$1" appdir="$2" webbase="$3" component target unit relative enabled active
+  local deadline state
   mkdir -p "$snapshot/binaries" "$snapshot/units" || return 1
 
   if [ -d "$appdir/deploy" ]; then
@@ -770,8 +771,29 @@ capture_deploy_snapshot() {  # $1=snapshot dir $2=app dir $3=web base — exact 
 
   : > "$snapshot/runtime-state" || return 1
   for unit in "${DEPLOY_RUNTIME_UNITS[@]}"; do
-    if systemctl is-enabled --quiet "$unit" 2>/dev/null; then enabled=1; else enabled=0; fi
-    if systemctl is-active --quiet "$unit" 2>/dev/null; then active=1; else active=0; fi
+    case "$unit" in
+      status-check.timer|backup.timer)
+        # Full rollback uses this snapshot, while pre-activation cleanup uses the later admission capture.
+        # Neither may turn a failed query into permission to leave a formerly active timer disabled.
+        deadline=$((SECONDS + 20))
+        state="$(bounded_control_systemctl "$deadline" show "$unit" --property=UnitFileState --value --no-pager)" || return 1
+        case "$state" in
+          enabled) enabled=1 ;;
+          disabled) enabled=0 ;;
+          *) echo "!! cannot snapshot $unit with UnitFileState '${state:-<empty>}'" >&2; return 1 ;;
+        esac
+        state="$(bounded_control_systemctl "$deadline" show "$unit" --property=ActiveState --value --no-pager)" || return 1
+        case "$state" in
+          active) active=1 ;;
+          inactive) active=0 ;;
+          *) echo "!! cannot snapshot $unit with ActiveState '${state:-<empty>}'" >&2; return 1 ;;
+        esac
+        ;;
+      *)
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then enabled=1; else enabled=0; fi
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then active=1; else active=0; fi
+        ;;
+    esac
     printf '%s %s %s\n' "$unit" "$enabled" "$active" >> "$snapshot/runtime-state" || return 1
   done
 }

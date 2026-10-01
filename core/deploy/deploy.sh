@@ -10,7 +10,7 @@
 # running — a redeploy WARNS when an enabled daemon's unit changed so you can restart it on your schedule.
 # Timers are reconciled too (status-check, backup).
 # CONTROL_SERVICE_DRAIN_TIMEOUT bounds timer suspension and admitted control jobs together (default 300s,
-# range 1–86400). Each systemctl client has a 10s cap plus a 1s termination grace; timer restoration gets
+# range 1–86400). Drain/restore timer clients have a 10s cap plus a 1s termination grace; restoration gets
 # a separate 20s budget. A refused pre-activation drain leaves running jobs and the live release intact.
 set -euo pipefail
 
