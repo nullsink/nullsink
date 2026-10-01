@@ -415,12 +415,12 @@ systemctl() {
   local action="$1"
   shift
   case "$action" in
-    is-active)
-      [ "$1" != --quiet ] || shift
-      [ "$1" = status-check.timer ]
-      ;;
     show)
-      printf 'ActiveState=active\nJob=27\n'
+      case "$1" in
+        status-check.timer) printf 'active\n' ;;
+        backup.timer) printf 'inactive\n' ;;
+        *) printf 'ActiveState=active\nJob=27\n' ;;
+      esac
       ;;
     *)
       printf '%s' "$action"
@@ -429,7 +429,8 @@ systemctl() {
       ;;
   esac
 }
-sleep() { :; }
+sleep() { SECONDS=$((SECONDS + 1)); }
+timeout() { shift 2; "$@"; }
 restore_complete_deploy_snapshot() {
   printf 'full-rollback: quiesce services and restore previous release\n'
 }

@@ -397,14 +397,14 @@ test("deploy drains root one-shots around the live tree and restores only prior 
     deployLib.indexOf("restore_control_timers()"),
     deployLib.indexOf("enable_timers()"),
   );
-  expect(suspend).toContain("systemctl is-active --quiet");
-  expect(suspend).toContain("systemctl stop status-check.timer backup.timer");
+  expect(suspend).toContain("--property=ActiveState --value --no-pager");
+  expect(suspend).toContain('bounded_control_systemctl "$deadline" stop status-check.timer backup.timer');
   expect(suspend).toContain('wait_control_service_inactive "$unit"');
   expect(suspend).not.toContain("systemctl stop status-check.service backup.service");
   expect(suspend).toContain("nullsink-bitcoin-label-export.service");
   expect(suspend).not.toContain("systemctl stop nullsink-bitcoin-label-export.service");
   expect(drain).toContain("--property=ActiveState --property=Job --all --no-pager");
-  expect(restore).toContain('systemctl start "${CONTROL_TIMERS_WERE_ACTIVE[@]}"');
+  expect(restore).toContain('bounded_control_systemctl "$deadline" start "${CONTROL_TIMERS_WERE_ACTIVE[@]}"');
   expect(deployScript).toContain("trap deploy_exit_trap EXIT");
   expect(deployScript).toContain("trap - EXIT INT TERM HUP");
   expect(deployScript).toContain("rollback_deploy_transaction");

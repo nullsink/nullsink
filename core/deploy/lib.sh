@@ -246,16 +246,24 @@ restart_app() {
 CONTROL_TIMERS_SUSPENDED=0
 CONTROL_TIMERS_WERE_ACTIVE=()
 
-wait_control_service_inactive() {  # $1=one-shot unit — wait for natural completion; never terminate its work
+bounded_control_systemctl() {  # $1=SECONDS deadline; limit the client, never the admitted service process
+  local deadline="$1" remaining limit
+  shift
+  remaining=$((deadline - SECONDS))
+  [ "$remaining" -gt 0 ] || return 124
+  limit="$remaining"
+  [ "$limit" -le 10 ] || limit=10
+  timeout --kill-after=1s "${limit}s" systemctl "$@" || return $?
+  # A late reply must not turn an expired drain into permission to activate a release.
+  [ "$SECONDS" -lt "$deadline" ] || return 124
+}
+
+wait_control_service_inactive() {  # $1=one-shot unit $2=shared deadline — never terminate admitted work
   local unit="$1" snapshot key value state="" job="" seen_state=0 seen_job=0
-  local waited=0 timeout="${CONTROL_SERVICE_DRAIN_TIMEOUT:-300}"
-  [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || {
-    echo "!! CONTROL_SERVICE_DRAIN_TIMEOUT must be a positive integer" >&2
-    return 1
-  }
+  local deadline="$2"
   while true; do
-    if ! snapshot="$(systemctl show "$unit" --property=ActiveState --property=Job --all --no-pager 2>/dev/null)"; then
-      echo "!! could not inspect $unit while suspending control timers" >&2
+    if ! snapshot="$(bounded_control_systemctl "$deadline" show "$unit" --property=ActiveState --property=Job --all --no-pager 2>/dev/null)"; then
+      echo "!! could not inspect $unit within the control drain deadline" >&2
       return 1
     fi
     state=""
@@ -306,12 +314,11 @@ wait_control_service_inactive() {  # $1=one-shot unit — wait for natural compl
         return 1
         ;;
     esac
-    if [ "$waited" -ge "$timeout" ]; then
-      echo "!! $unit did not finish within ${timeout}s while suspending control timers" >&2
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "!! control drain deadline expired while waiting for $unit" >&2
       return 1
     fi
     sleep 1
-    waited=$((waited + 1))
   done
 }
 
@@ -319,15 +326,33 @@ suspend_control_timers() {
   # The three control one-shots execute scripts through the live deploy/ path. Stop both timers first to close
   # admission, then let any active or queued job finish before replacing that tree. Never terminate these jobs:
   # doing so can hide a failed health check or interrupt a valid backup/label export.
-  local unit
+  local unit state deadline drain_timeout="${CONTROL_SERVICE_DRAIN_TIMEOUT:-300}"
+  # Bound the integer before arithmetic as well as the wait. Linux supplies timeout in coreutils.
+  if [[ ! "$drain_timeout" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$drain_timeout" -gt 86400 ]; then
+    echo "!! CONTROL_SERVICE_DRAIN_TIMEOUT must be an integer from 1 to 86400 seconds" >&2
+    return 1
+  fi
+  command -v timeout >/dev/null 2>&1 || {
+    echo "!! GNU timeout (coreutils) is required to drain control jobs" >&2
+    return 1
+  }
+  deadline=$((SECONDS + drain_timeout))
   CONTROL_TIMERS_WERE_ACTIVE=()
   for unit in status-check.timer backup.timer; do
-    systemctl is-active --quiet "$unit" 2>/dev/null && CONTROL_TIMERS_WERE_ACTIVE+=("$unit")
+    if ! state="$(bounded_control_systemctl "$deadline" show "$unit" --property=ActiveState --value --no-pager 2>/dev/null)"; then
+      echo "!! could not inspect $unit before suspending control timers" >&2
+      return 1
+    fi
+    case "$state" in
+      active) CONTROL_TIMERS_WERE_ACTIVE+=("$unit") ;;
+      inactive) ;;
+      *) echo "!! $unit reported unexpected ActiveState '${state:-<empty>}' before suspension" >&2; return 1 ;;
+    esac
   done
   CONTROL_TIMERS_SUSPENDED=1
-  systemctl stop status-check.timer backup.timer || { restore_control_timers || true; return 1; }
+  bounded_control_systemctl "$deadline" stop status-check.timer backup.timer || { restore_control_timers || true; return 1; }
   for unit in status-check.service backup.service nullsink-bitcoin-label-export.service; do
-    wait_control_service_inactive "$unit" || { restore_control_timers || true; return 1; }
+    wait_control_service_inactive "$unit" "$deadline" || { restore_control_timers || true; return 1; }
   done
 }
 
@@ -335,17 +360,20 @@ restore_control_timers() {
   [ "$CONTROL_TIMERS_SUSPENDED" -eq 1 ] || return 0
   # Restore exact prior activity, not merely "start what used to be active": a failed enable --now may have
   # partially started a timer that was previously inactive.
-  systemctl stop status-check.timer backup.timer || return 1
+  # Cleanup has its own budget: the drain deadline may already have expired. A timed-out client does not
+  # cancel a job submitted to systemd, so retain state and report incomplete cleanup on any failed call.
+  local deadline=$((SECONDS + 20))
+  bounded_control_systemctl "$deadline" stop status-check.timer backup.timer || return 1
   if [ "${#CONTROL_TIMERS_WERE_ACTIVE[@]}" -gt 0 ]; then
-    systemctl start "${CONTROL_TIMERS_WERE_ACTIVE[@]}" || return 1
+    bounded_control_systemctl "$deadline" start "${CONTROL_TIMERS_WERE_ACTIVE[@]}" || return 1
   fi
   CONTROL_TIMERS_SUSPENDED=0
   CONTROL_TIMERS_WERE_ACTIVE=()
 }
 
 enable_timers() {  # reconcile the box's timers from the repo — shared by setup.sh + deploy.sh, idempotent.
-  # The always-on timers run on every box (safe with their creds unset — they just log / no-op). Run after
-  # install_units (the unit files must exist).
+  # Run after install_units. Status checks can alert; backups create local artifacts and require an age
+  # recipient for encryption. Missing transfer credentials do not disable local snapshot creation.
   systemctl enable --now status-check.timer backup.timer
   CONTROL_TIMERS_SUSPENDED=0
   CONTROL_TIMERS_WERE_ACTIVE=()

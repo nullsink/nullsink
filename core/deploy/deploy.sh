@@ -9,6 +9,9 @@
 # Only the app services are restarted; the rail daemons' unit files are refreshed (drift closure) but left
 # running — a redeploy WARNS when an enabled daemon's unit changed so you can restart it on your schedule.
 # Timers are reconciled too (status-check, backup).
+# CONTROL_SERVICE_DRAIN_TIMEOUT bounds timer suspension and admitted control jobs together (default 300s,
+# range 1–86400). Each systemctl client has a 10s cap plus a 1s termination grace; timer restoration gets
+# a separate 20s budget. A refused pre-activation drain leaves running jobs and the live release intact.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/nullsink}"
@@ -58,7 +61,7 @@ sync_caddy() {  # validate a staged edge config before atomically replacing the 
   if systemctl is-active --quiet caddy 2>/dev/null; then systemctl reload caddy || return 1; fi
 }
 # Everything the box derives from the repo except timers. The timers stay suspended until the refreshed
-# services pass their health gate, so neither root one-shot can execute across a mixed old/new layout.
+# services pass their health gate, so no control one-shot executes across a mixed old/new layout.
 apply_repo_config() {
   install_units || return 1
   enable_app_units || return 1
@@ -198,7 +201,7 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
   fi
   begin_deploy_transaction               # exact old bytes/state + one rollback trap, before first mutation
   stage_client_ui "$REF" "$WEB_BASE"    # current-web remains untouched; retained assets merge additively
-  suspend_control_timers                 # drain root one-shots before release activation
+  suspend_control_timers                 # drain admitted control one-shots before release activation
   DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=1
   install_binary "$REF"                  # fetch+verify+activate current-{ledger,proxy,payments}
   install_deploy_tree "$REF" "$APP_DIR"  # atomically refresh deploy/ (units + scripts + Caddyfile)

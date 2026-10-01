@@ -14,6 +14,7 @@ source "$LIB"
 
 STATE_DIR="$(mktemp -d)"
 LOG="$STATE_DIR/systemctl.log"
+: > "$LOG"
 trap 'rm -rf "$STATE_DIR"' EXIT
 printf '%s\n' "$STATUS_STATES" | tr ',' '\n' > "$STATE_DIR/status.states"
 printf '%s\n' "$BACKUP_STATES" | tr ',' '\n' > "$STATE_DIR/backup.states"
@@ -32,7 +33,13 @@ next_state() {
     sed '1d' "$state_file" > "$state_file.next"
     mv "$state_file.next" "$state_file"
   fi
-  [ "$state" != introspection-error ] || return 1
+  case "$state" in
+    introspection-error) return 1 ;;
+    missing-job) printf 'ActiveState=inactive\n'; return ;;
+    duplicate-state) printf 'ActiveState=inactive\nActiveState=inactive\nJob=0\n'; return ;;
+    duplicate-job) printf 'ActiveState=inactive\nJob=0\nJob=0\n'; return ;;
+    extra-property) printf 'ActiveState=inactive\nJob=0\nResult=success\n'; return ;;
+  esac
   printf 'ActiveState=%s\n' "${"${"}state%%:*}"
   printf 'Job=%s\n' "${"${"}state#*:}"
 }
@@ -40,19 +47,26 @@ next_state() {
 systemctl() {
   local action="$1"
   shift
-  if [ "$action" = is-active ]; then
-    [ "$1" != --quiet ] || shift
-    case ",$ACTIVE_TIMERS," in
-      *",$1,"*) return 0 ;;
-      *) return 3 ;;
+  if [ "$action" = show ] && [[ "$1" = *.timer ]]; then
+    case "$ACTIVE_TIMERS" in
+      timer-error) return 1 ;;
+      timer-failed) printf 'failed\n'; return ;;
     esac
+    case ",$ACTIVE_TIMERS," in
+      *",$1,"*) printf 'active\n' ;;
+      *) printf 'inactive\n' ;;
+    esac
+    return
   fi
   printf '%s' "$action" >> "$LOG"
   printf ' %s' "$@" >> "$LOG"
   printf '\n' >> "$LOG"
   if [ "$action" = show ]; then next_state "$1"; fi
 }
-sleep() { :; }
+# These deterministic state-machine tests advance elapsed time without sleeping. Linux execution tests
+# in deploy-drain-exit.test.ts exercise the real timeout client and blocked subprocesses.
+sleep() { SECONDS=$((SECONDS + 1)); }
+timeout() { shift 2; "$@"; }
 
 if suspend_control_timers; then suspend_status=0; else suspend_status=$?; fi
 if [ "$suspend_status" -eq 0 ]; then
@@ -75,7 +89,7 @@ function run(
   statusStates = "inactive:0",
   backupStates = "inactive:0",
   labelStates = "inactive:0",
-  timeout = "6",
+  timeout = "10",
 ) {
   return Bun.spawnSync({
     cmd: [
@@ -133,7 +147,11 @@ test("introspection, unexpected states, and the drain deadline fail closed", () 
   for (const [states, timeout, diagnostic] of [
     ["introspection-error", "3", "could not inspect status-check.service"],
     ["maintenance:0", "3", "reported unexpected ActiveState 'maintenance'"],
-    ["active:0", "1", "did not finish within 1s"],
+    ["active:0", "1", "could not inspect status-check.service within the control drain deadline"],
+    ["missing-job", "3", "incomplete state snapshot"],
+    ["duplicate-state", "3", "duplicate ActiveState"],
+    ["duplicate-job", "3", "duplicate Job"],
+    ["extra-property", "3", "unexpected property"],
   ]) {
     const result = run(
       "suspend-only",
@@ -187,4 +205,35 @@ test("a naturally failed one-shot aborts suspension without clearing its failure
   expect(output).not.toContain("stop status-check.service");
   expect(output).not.toContain("stop backup.service");
   expect(output).not.toContain("stop nullsink-bitcoin-label-export.service");
+});
+
+
+test("invalid deadlines and unknown timer state refuse before changing timer admission", () => {
+  for (const [active, deadline, message] of [
+    ["backup.timer", "0", "must be an integer"],
+    ["backup.timer", "-1", "must be an integer"],
+    ["backup.timer", "1.5", "must be an integer"],
+    ["backup.timer", "999999999999999999999999999999", "must be an integer"],
+    ["backup.timer", "86401", "must be an integer"],
+    ["timer-error", "5", "could not inspect status-check.timer"],
+    ["timer-failed", "5", "unexpected ActiveState 'failed'"],
+  ]) {
+    const result = run("suspend-only", active, "inactive:0", "inactive:0", "inactive:0", deadline);
+    const output = result.stdout.toString() + result.stderr.toString();
+    expect(result.exitCode, output).toBe(0);
+    expect(output).toContain(message);
+    expect(output).toContain("suspend_status=1 suspended=0");
+    expect(output).not.toContain("stop ");
+    expect(output).not.toContain("start ");
+  }
+});
+
+test("all three jobs share one drain deadline", () => {
+  const result = run("suspend-only", "backup.timer", "active:7,inactive:0", "active:8,inactive:0", "active:9,inactive:0", "2");
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, output).toBe(0);
+  expect(output).toContain("could not inspect backup.service within the control drain deadline");
+  expect(output).not.toContain("show nullsink-bitcoin-label-export.service");
+  expect(output).toContain("start backup.timer");
+  expect(output).toContain("suspend_status=1 suspended=0 active_count=0");
 });
