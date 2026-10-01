@@ -393,10 +393,95 @@ for (const [mode, expected] of [["matching", "healthy"], ["stale", "unhealthy"]]
   });
 }
 
+const TRANSACTION_PHASE_HARNESS = String.raw`
+set -euo pipefail
+DEPLOY="$1"; MODE="$2"
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+APP_DIR="$work/app"; WEB_BASE="$work/web"; DEPLOY_LOCK_FILE="$work/deploy.lock"
+mkdir -p "$APP_DIR" "$WEB_BASE"
+# shellcheck source=/dev/null
+source "$DEPLOY"
+REF=v1.15.9
+DEPLOY_TRANSACTION_ARMED=1
+DEPLOY_TRANSACTION_COMMITTED=0
+DEPLOY_TRANSACTION_ROLLING_BACK=0
+DEPLOY_TRANSACTION_SNAPSHOT_READY=1
+DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=0
+DEPLOY_TRANSACTION_DIR="$APP_DIR/.deploy-transaction.test"
+mkdir -p "$DEPLOY_TRANSACTION_DIR" "$WEB_BASE/web-$REF.new"
+CONTROL_SERVICE_DRAIN_TIMEOUT=1
+
+systemctl() {
+  local action="$1"
+  shift
+  case "$action" in
+    show)
+      case "$1" in
+        status-check.timer) printf 'active\n' ;;
+        backup.timer) printf 'inactive\n' ;;
+        *) printf 'ActiveState=active\nJob=27\n' ;;
+      esac
+      ;;
+    *)
+      printf '%s' "$action"
+      printf ' %s' "$@"
+      printf '\n'
+      ;;
+  esac
+}
+sleep() { SECONDS=$((SECONDS + 1)); }
+timeout() { shift 2; "$@"; }
+restore_complete_deploy_snapshot() {
+  printf 'full-rollback: quiesce services and restore previous release\n'
+}
+
+if [ "$MODE" = pre-live ]; then
+  if suspend_control_timers; then printf 'drain=unexpected-success\n'; else printf 'drain=failed\n'; fi
+else
+  DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=1
+fi
+rollback_deploy_transaction
+printf 'stage=%s\n' "$([ -e "$WEB_BASE/web-$REF.new" ] && echo yes || echo no)"
+printf 'snapshot=%s\n' "$([ -e "$DEPLOY_TRANSACTION_DIR" ] && echo yes || echo no)"
+`;
+
+function runTransactionPhase(mode: "pre-live" | "live") {
+  return Bun.spawnSync({
+    cmd: ["bash", "-c", TRANSACTION_PHASE_HARNESS, "transaction-phase", DEPLOY, mode],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+test("a one-shot drain timeout uses pre-live cleanup without quiescing services", () => {
+  const result = runTransactionPhase("pre-live");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("drain=failed");
+  expect(out).toContain("stage=no");
+  expect(out).toContain("snapshot=no");
+  expect(out).toContain("start status-check.timer");
+  expect(out).not.toContain("full-rollback");
+  expect(out).not.toContain("stop status-check.service");
+  expect(out).not.toContain("stop backup.service");
+  expect(out).not.toContain("stop nullsink-bitcoin-label-export.service");
+  expect(out).not.toContain("restart nullsink-");
+});
+
+test("a failure after live mutation still dispatches the full release rollback", () => {
+  const result = runTransactionPhase("live");
+  const out = output(result);
+  expect(result.exitCode, out).toBe(0);
+  expect(out).toContain("full-rollback: quiesce services and restore previous release");
+  expect(out).toContain("stage=yes");
+  expect(out).toContain("snapshot=yes");
+});
+
 test("redeploy arms one full transaction before mutation and uses version-aware health gates", () => {
   const deploy = readFileSync(DEPLOY, "utf8");
   const begin = deploy.indexOf("  begin_deploy_transaction               #");
   const stage = deploy.indexOf('stage_client_ui "$REF" "$WEB_BASE"');
+  const mutation = deploy.indexOf("  DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=1");
   const binaries = deploy.indexOf('install_binary "$REF"');
   const restart = deploy.indexOf("  restart_app");
   const appHealth = deploy.indexOf('  if ! health_ok_app "$REF";');
@@ -405,7 +490,8 @@ test("redeploy arms one full transaction before mutation and uses version-aware 
   const webHealth = deploy.indexOf('  if ! health_ok_release_web "$REF";');
   expect(begin).toBeGreaterThan(-1);
   expect(stage).toBeGreaterThan(begin);
-  expect(binaries).toBeGreaterThan(stage);
+  expect(mutation).toBeGreaterThan(stage);
+  expect(binaries).toBeGreaterThan(mutation);
   expect(restart).toBeGreaterThan(binaries);
   expect(appHealth).toBeGreaterThan(restart);
   expect(railsHealth).toBeGreaterThan(appHealth);

@@ -22,6 +22,9 @@ chown() { :; }
 mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 SYSTEMCTL_LOG="$root/systemctl.log"
+# These fixture calls return immediately; exercise the real query/rollback logic without requiring timeout
+# on the developer machine. Real subprocess deadlines/signals have separate capability-gated tests.
+timeout() { shift 2; "$@"; }
 systemctl() {
   local action="$1"
   shift
@@ -29,6 +32,26 @@ systemctl() {
     is-enabled|is-active) [ "$1" != --quiet ] || shift; return 0 ;;
   esac
   printf '%s %s\n' "$action" "$*" >> "$SYSTEMCTL_LOG"
+  if [ "$action" = show ]; then
+    case "$1:$2" in
+      *.timer:--property=UnitFileState)
+        case "$INJECT" in
+          timer_enabled_query_failure) return 3 ;;
+          timer_unexpected_enabled) printf 'masked\n' ;;
+          *) printf 'enabled\n' ;;
+        esac
+        return 0
+        ;;
+      *.timer:--property=ActiveState)
+        case "$INJECT" in
+          timer_activity_query_failure) return 3 ;;
+          timer_unexpected_active) printf 'activating\n' ;;
+          *) printf 'active\n' ;;
+        esac
+        return 0
+        ;;
+    esac
+  fi
   if [ "$INJECT" = daemon_reload ] && [ "$action" = daemon-reload ]; then return 1; fi
   return 0
 }
@@ -63,7 +86,20 @@ printf 'old-unit nullsink-proxy.service\n' > "$SYSTEMD_UNIT_DIR/nullsink-proxy.s
 printf 'old-drain\n' > "$SYSTEMD_UNIT_DIR/caddy.service.d/nullsink-drain.conf"
 
 snapshot="$root/snapshot"
-capture_deploy_snapshot "$snapshot" "$APP_DIR" "$WEB_BASE"
+if ! capture_deploy_snapshot "$snapshot" "$APP_DIR" "$WEB_BASE"; then
+  printf 'capture=refused\n'
+  printf 'ledger_target=%s\n' "$(readlink "$NULLSINK_BINARY_DIR/current-ledger")"
+  printf 'ledger_bytes=%s\n' "$(tr -d '\n' < "$NULLSINK_BINARY_DIR/nullsink-ledger-v1")"
+  printf 'web_target=%s\n' "$(readlink "$WEB_BASE/current-web")"
+  printf 'web_bytes=%s\n' "$(tr -d '\n' < "$WEB_BASE/web-v1/index.html")"
+  printf 'deploy=%s\n' "$(tr -d '\n' < "$APP_DIR/deploy/sentinel")"
+  printf 'revision=%s\n' "$(tr -d '\n' < "$APP_DIR/REVISION")"
+  printf 'unit=%s\n' "$(tr -d '\n' < "$SYSTEMD_UNIT_DIR/nullsink-proxy.service")"
+  printf 'caddy=%s\n' "$(tr -d '\n' < "$CADDYFILE_PATH")"
+  cat "$SYSTEMCTL_LOG"
+  exit 0
+fi
+printf 'capture=accepted\n'
 
 if [ "$MODE" = same ]; then new_tag=v1; else new_tag=v2; fi
 for component in ledger proxy payments; do

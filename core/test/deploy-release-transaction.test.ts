@@ -56,6 +56,34 @@ function assertExactRollback(mode: "same" | "two") {
   ]) expect(output).toContain(expected);
 }
 
+for (const [inject, property, diagnostic] of [
+  ["timer_enabled_query_failure", "UnitFileState", ""],
+  ["timer_activity_query_failure", "ActiveState", ""],
+  ["timer_unexpected_enabled", "UnitFileState", "cannot snapshot status-check.timer with UnitFileState 'masked'"],
+  ["timer_unexpected_active", "ActiveState", "cannot snapshot status-check.timer with ActiveState 'activating'"],
+] as const) {
+  test(`initial snapshot refuses ${inject} before any live release mutation`, () => {
+    const result = run("two", inject);
+    const output = result.stdout.toString() + result.stderr.toString();
+    expect(result.exitCode, output).toBe(0);
+    for (const expected of [
+      "capture=refused",
+      "ledger_target=nullsink-ledger-v1",
+      "ledger_bytes=old-ledger-bytes",
+      "web_target=web-v1",
+      "web_bytes=old-web",
+      "deploy=old-deploy",
+      "revision=v1 old revision",
+      "unit=old-unit nullsink-proxy.service",
+      "caddy=old-caddy-live",
+      `show status-check.timer --property=${property} --value --no-pager`,
+    ]) expect(output).toContain(expected);
+    if (diagnostic) expect(output).toContain(diagnostic);
+    expect(output).not.toContain("capture=accepted");
+    expect(output).not.toMatch(/^(stop|start|restart|reload|enable|disable|reset-failed) /m);
+  });
+}
+
 test("same-tag rollback restores overwritten executable, web, deploy, unit, and Caddy bytes", () => {
   assertExactRollback("same");
 });

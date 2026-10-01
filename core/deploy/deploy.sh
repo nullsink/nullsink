@@ -9,6 +9,9 @@
 # Only the app services are restarted; the rail daemons' unit files are refreshed (drift closure) but left
 # running — a redeploy WARNS when an enabled daemon's unit changed so you can restart it on your schedule.
 # Timers are reconciled too (status-check, backup).
+# CONTROL_SERVICE_DRAIN_TIMEOUT bounds timer suspension and admitted control jobs together (default 300s,
+# range 1–86400). Drain/restore timer clients have a 10s cap plus a 1s termination grace; restoration gets
+# a separate 20s budget. A refused pre-activation drain leaves running jobs and the live release intact.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/nullsink}"
@@ -24,12 +27,13 @@ DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/nullsink-deploy.lock}"
 # config" library, so the unit-install glob is the single source of truth for both this script and setup.sh.
 # Sourced after APP_DIR and the role-specific env paths.
 # shellcheck source=deploy/lib.sh
-source "$(dirname "$0")/lib.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 DEPLOY_TRANSACTION_ARMED=0
 DEPLOY_TRANSACTION_COMMITTED=0
 DEPLOY_TRANSACTION_ROLLING_BACK=0
 DEPLOY_TRANSACTION_SNAPSHOT_READY=0
+DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=0
 DEPLOY_TRANSACTION_DIR=""
 
 sync_caddy() {  # validate a staged edge config before atomically replacing the live file
@@ -57,7 +61,7 @@ sync_caddy() {  # validate a staged edge config before atomically replacing the 
   if systemctl is-active --quiet caddy 2>/dev/null; then systemctl reload caddy || return 1; fi
 }
 # Everything the box derives from the repo except timers. The timers stay suspended until the refreshed
-# services pass their health gate, so neither root one-shot can execute across a mixed old/new layout.
+# services pass their health gate, so no control one-shot executes across a mixed old/new layout.
 apply_repo_config() {
   install_units || return 1
   enable_app_units || return 1
@@ -67,7 +71,8 @@ record() { printf '%s  %s%s\n' "$1" "$(date -u +%FT%TZ)" "${2:-}" > "$APP_DIR/RE
 
 begin_deploy_transaction() {
   # Arm first: even snapshot creation is covered by the one exit path. The snapshot is deliberately outside
-  # deploy/, which install_deploy_tree replaces, and is retained after rollback for manual inspection.
+  # deploy/, which install_deploy_tree replaces. Live rollback retains it for inspection; a clean pre-live
+  # failure removes it with the staged web root because there is no changed release state to investigate.
   DEPLOY_TRANSACTION_ARMED=1
   trap deploy_exit_trap EXIT
   trap 'exit 130' INT
@@ -76,6 +81,30 @@ begin_deploy_transaction() {
   DEPLOY_TRANSACTION_DIR="$(mktemp -d "$APP_DIR/.deploy-transaction.XXXXXX")" || return 1
   capture_deploy_snapshot "$DEPLOY_TRANSACTION_DIR" "$APP_DIR" "$WEB_BASE" || return 1
   DEPLOY_TRANSACTION_SNAPSHOT_READY=1
+  DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=0
+}
+
+cleanup_pre_live_deploy_transaction() {
+  local failed=0
+  echo "!! deployment stopped before live release mutation; cleaning staged state" >&2
+  restore_control_timers || failed=1
+  if [ -z "$REF" ] || [ -z "$WEB_BASE" ]; then
+    echo "!! cannot identify the staged web root for pre-mutation cleanup" >&2
+    failed=1
+  else
+    rm -rf -- "$WEB_BASE/web-$REF.new" || failed=1
+  fi
+  if [ "$failed" -eq 0 ]; then
+    if rm -rf -- "$DEPLOY_TRANSACTION_DIR"; then
+      echo "!! pre-mutation staged state removed; live services were not touched" >&2
+    else
+      failed=1
+    fi
+  fi
+  if [ "$failed" -ne 0 ]; then
+    echo "!! pre-mutation cleanup incomplete; snapshot retained at $DEPLOY_TRANSACTION_DIR" >&2
+  fi
+  return "$failed"
 }
 
 rollback_deploy_transaction() {  # idempotent; continue every restoration step and retain evidence
@@ -84,8 +113,9 @@ rollback_deploy_transaction() {  # idempotent; continue every restoration step a
   [ "$DEPLOY_TRANSACTION_ROLLING_BACK" -eq 0 ] || return 0
   DEPLOY_TRANSACTION_ROLLING_BACK=1
   local failed=0
-  echo "!! restoring the complete previous release transaction" >&2
-  if [ "$DEPLOY_TRANSACTION_SNAPSHOT_READY" -eq 1 ]; then
+  if [ "$DEPLOY_TRANSACTION_SNAPSHOT_READY" -eq 1 ] \
+    && [ "$DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED" -eq 1 ]; then
+    echo "!! restoring the complete previous release transaction" >&2
     if restore_complete_deploy_snapshot "$DEPLOY_TRANSACTION_DIR" "$APP_DIR" "$WEB_BASE" "$REF"; then
       echo "!! previous services and web are healthy after rollback" >&2
     else
@@ -93,6 +123,8 @@ rollback_deploy_transaction() {  # idempotent; continue every restoration step a
       failed=1
     fi
     echo "!! rollback snapshot retained at $DEPLOY_TRANSACTION_DIR" >&2
+  elif [ "$DEPLOY_TRANSACTION_SNAPSHOT_READY" -eq 1 ]; then
+    cleanup_pre_live_deploy_transaction || failed=1
   else
     # No live release mutation is allowed before snapshot-ready. This only reconciles a timer if snapshot
     # capture itself failed after the exit path was armed.
@@ -169,7 +201,8 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
   fi
   begin_deploy_transaction               # exact old bytes/state + one rollback trap, before first mutation
   stage_client_ui "$REF" "$WEB_BASE"    # current-web remains untouched; retained assets merge additively
-  suspend_control_timers                 # drain root one-shots before release activation
+  suspend_control_timers                 # drain admitted control one-shots before release activation
+  DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=1
   install_binary "$REF"                  # fetch+verify+activate current-{ledger,proxy,payments}
   install_deploy_tree "$REF" "$APP_DIR"  # atomically refresh deploy/ (units + scripts + Caddyfile)
   if [ -x "$NSK_WRAPPER_PATH" ]; then install_nsk "$REF"; fi
@@ -204,21 +237,29 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
   echo ">>> OK — services + target site healthy through the public edge on $REF"
 }
 
-# Binary-only: a version tag is required. The box has no source tree or Bun to run from (source-free box),
-# so there is no branch/fast-forward mode — recovery from a bad binary is the symlink rollback inside
-# deploy_binary, or building a fixed release and re-running this.
-if [ -z "$REF" ]; then
-  echo "usage: deploy/deploy.sh <vX.Y.Z>   (deploys a release tag; there is no source mode)" >&2
-  exit 1
+deploy_main() {
+  # Binary-only: a version tag is required. The box has no source tree or Bun to run from (source-free box),
+  # so recovery is the transaction rollback or a fixed release.
+  if [ -z "$REF" ]; then
+    echo "usage: deploy/deploy.sh <vX.Y.Z>   (deploys a release tag; there is no source mode)" >&2
+    exit 1
+  fi
+  if [[ ! "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+    echo "!! '$REF' is not a version tag (expected vX.Y.Z). The box is binary-only; pass a release tag." >&2
+    exit 1
+  fi
+  command -v flock >/dev/null 2>&1 || {
+    echo "!! flock is required (normally provided by util-linux)" >&2
+    exit 2
+  }
+  # Every app release mutates the same versioned roots, symlinks, units, Caddyfile, and control timers. Hold one
+  # fail-fast lock across precondition reads, staging, activation, health, and rollback so concurrent operators
+  # or automation cannot validate or restore each other's transaction.
+  exec 9>"$DEPLOY_LOCK_FILE"
+  flock -n 9 || { echo "!! another nullsink deployment is already running" >&2; exit 2; }
+  deploy_binary   # exits within (health-gated, symlink rollback on failure)
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  deploy_main
 fi
-if [[ ! "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
-  echo "!! '$REF' is not a version tag (expected vX.Y.Z). The box is binary-only; pass a release tag." >&2
-  exit 1
-fi
-command -v flock >/dev/null 2>&1 || { echo "!! flock is required (normally provided by util-linux)" >&2; exit 2; }
-# Every app release mutates the same versioned roots, symlinks, units, Caddyfile, and control timers. Hold one
-# fail-fast lock across precondition reads, staging, activation, health, and rollback so concurrent operators or
-# automation cannot validate or restore each other's transaction.
-exec 9>"$DEPLOY_LOCK_FILE"
-flock -n 9 || { echo "!! another nullsink deployment is already running" >&2; exit 2; }
-deploy_binary   # exits within (health-gated, symlink rollback on failure)
