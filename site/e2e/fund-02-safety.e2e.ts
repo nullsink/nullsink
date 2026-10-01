@@ -102,14 +102,14 @@ test.describe("Fund money-safety scenarios", () => {
     await expect(page.locator("[data-pay-error]")).toContainText("do not send another payment");
   });
 
-  test("unavailable rails fail closed with reload guidance", async ({ page, fundMock }) => {
+  test("unavailable rails fail closed while retrying discovery", async ({ page, fundMock }) => {
     await fundMock.setMode("rails_unavailable");
     await page.goto("/fund/");
     await expect(page.locator("[data-amount-input]")).toBeDisabled();
     await expect(page.locator("[data-rail-field]")).toHaveAttribute("disabled", "");
     await expect(page.locator("[data-fund-button]")).toBeDisabled();
     await expect(page.locator("[data-amount-limits]")).toBeHidden();
-    await expect(page.locator("[data-rail-hint]")).toContainText("Reload this page to try again");
+    await expect(page.locator("[data-rail-hint]")).toContainText("Retrying automatically");
     await expect(page.getByRole("button", { name: /retry loading/i })).toHaveCount(0);
   });
 
@@ -232,6 +232,8 @@ test.describe("Fund money-safety scenarios", () => {
     await expect(page.locator("[data-wallet-link]")).toHaveAttribute("href", walletUri ?? "");
     await expect(page.locator("[data-payment-qr-toggle]")).toHaveCount(0);
     await expect(page.locator("[data-payment-qr-panel]")).toBeHidden();
+    await page.locator("[data-check-button]").click();
+    await expect(page.locator("[data-pay-error]")).toContainText("payment QR could not be generated");
   });
 
   test("an unverifiable quote response is not retried and moves to safe recovery", async ({ page }) => {

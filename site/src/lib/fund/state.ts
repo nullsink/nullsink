@@ -1,4 +1,4 @@
-import type { OrderStatus } from "./contracts";
+import type { OrderStatus, PaymentKind } from "./contracts";
 
 const FUNDING_FEE_PERCENT = new Intl.NumberFormat("en-US", {
   style: "percent",
@@ -39,12 +39,13 @@ export function formatFundingFeePercent(markupMultiplier: number): string {
 }
 
 export function canRequestReplacement(input: {
+  paymentKind: PaymentKind | undefined;
   expired: boolean;
   paymentSeen: boolean;
   statusReadFailed: boolean;
   status: OrderStatus["state"] | undefined;
 }): boolean {
-  return input.expired && !input.paymentSeen && !input.statusReadFailed && input.status === "waiting";
+  return input.paymentKind === "address" && input.expired && !input.paymentSeen && !input.statusReadFailed && input.status === "waiting";
 }
 
 export type PaymentBalanceOutcome = "confirmed" | "closed-with-balance" | "keep-checking";

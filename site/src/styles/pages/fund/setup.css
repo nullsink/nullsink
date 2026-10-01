@@ -161,7 +161,7 @@
 }
 
 .amount-control {
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
 }
 
@@ -180,6 +180,7 @@
 }
 
 .fund-field input[type="number"] {
+  appearance: textfield;
   width: 100%;
   height: 56px;
   padding: 0 13px 0 5px;
@@ -190,6 +191,48 @@
   font-size: 24px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+.fund-field input[type="number"]::-webkit-inner-spin-button,
+.fund-field input[type="number"]::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.amount-stepper {
+  display: grid;
+  align-self: stretch;
+  border-left: 1px solid var(--line);
+}
+
+.amount-stepper button {
+  width: 32px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--paper);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.amount-stepper button + button {
+  border-top: 1px solid var(--line);
+}
+
+.amount-stepper button:hover:not(:disabled) {
+  background: var(--signal);
+  color: var(--ink);
+}
+
+.amount-stepper button:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+
+.amount-stepper button:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
 }
 
 .fund-field input:disabled {
@@ -260,9 +303,10 @@
 .fund-price-preview__total {
   display: flex;
   min-height: 27px;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 2px 8px;
+  align-items: baseline;
   padding: 3px 0;
 }
 
@@ -296,7 +340,7 @@
   color: var(--danger);
 }
 
-.fund-field:has([data-rail-options][aria-busy="false"]) [data-rail-hint]:not(.fund-field__hint--danger) {
+.fund-field:has([data-rail-option]) [data-rail-hint]:not(.fund-field__hint--danger) {
   display: none;
 }
 
@@ -324,6 +368,11 @@
 
 .fund-rail-option:hover {
   background: var(--surface);
+}
+
+.fund-rail-option:has(input:disabled) {
+  cursor: not-allowed;
+  background: var(--surface-2);
 }
 
 .fund-rail-option:has(input:checked) {
@@ -362,6 +411,17 @@
   line-height: 1.35;
   text-align: left;
   text-transform: uppercase;
+}
+
+.fund-rail-option .fund-rail-beta {
+  display: inline-block;
+  padding: 2px 4px;
+  background: var(--cobalt);
+  color: var(--paper);
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+  white-space: nowrap;
 }
 
 .fund-rail-option--loading {
@@ -436,16 +496,14 @@
   content: "–";
 }
 
-.rule-highlight {
+.rule-highlight,
+.fund-key-hint--new {
   padding: 0.04em 0.4ch;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+  background: var(--cobalt);
+  color: var(--paper);
   font-weight: 900;
-}
-
-.rule-highlight--danger {
-  background: var(--fund-danger-highlight);
-  color: var(--ink);
 }
 
 .rule-emphasis {

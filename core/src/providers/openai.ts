@@ -6,7 +6,8 @@
 import { providerOf, isOffCardModel, extractOpenAIChatUsage, openaiChatScanner, extractOpenAIResponsesUsage, openaiResponsesScanner } from "../cost";
 import type { HoldEstimator } from "../hold";
 import { readProxyToken } from "../http/proxy-token";
-import type { Provider } from "./types";
+import type { PremiumFeature, PremiumRejection, Provider } from "./types";
+import { readOutputCap } from "./output-cap";
 
 // --- OpenAI Chat Completions provider pieces (the shape passed to makeBase below) ---
 
@@ -20,16 +21,18 @@ function hasUnsupportedServiceTier(body: any): boolean {
   return tier != null && tier !== "auto" && tier !== "default";
 }
 
-const OPENAI_CHAT_REJECTS: Array<{ reason: string; when: (body: any) => boolean; error: string }> = [
+const OPENAI_CHAT_REJECTS: Array<{ reason: string; when: (body: any) => boolean; error: string; feature: PremiumFeature }> = [
   {
     reason: "non-Standard service tiers bill at rates outside the Standard card",
     when: hasUnsupportedServiceTier,
     error: "unsupported_option",
+    feature: "service_tier",
   },
   {
     reason: "built-in web search carries per-call fees outside the per-token rates",
     when: (b) => b?.web_search_options != null,
     error: "unsupported_tool",
+    feature: "web_search",
   },
   {
     // Any present n other than exactly 1 multiplies output cost beyond a single-completion hold. Reject
@@ -37,6 +40,7 @@ const OPENAI_CHAT_REJECTS: Array<{ reason: string; when: (body: any) => boolean;
     reason: "n other than 1 multiplies output cost beyond a single-completion hold (rejected in v1)",
     when: (b) => b?.n != null && b.n !== 1,
     error: "unsupported_option",
+    feature: "n",
   },
   {
     // Audio output tokens bill ~8× the text output rate and our usage mapping doesn't split them out, so
@@ -46,11 +50,13 @@ const OPENAI_CHAT_REJECTS: Array<{ reason: string; when: (body: any) => boolean;
     reason: "non-text output modalities bill at audio rates the flat per-token card doesn't cover",
     when: (b) => b?.modalities != null && !(Array.isArray(b.modalities) && b.modalities.length === 1 && b.modalities[0] === "text"),
     error: "unsupported_option",
+    feature: "modalities",
   },
   {
     reason: "the audio output config only exists to request audio output, which bills at off-card rates",
     when: (b) => b?.audio != null,
     error: "unsupported_option",
+    feature: "audio_output",
   },
   {
     // Audio INPUT (input_audio content parts) bills at audio input rates (~16× text). On a text-only
@@ -62,19 +68,19 @@ const OPENAI_CHAT_REJECTS: Array<{ reason: string; when: (body: any) => boolean;
         (m: any) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type === "input_audio"),
       ),
     error: "unsupported_option",
+    feature: "audio_input",
   },
 ];
 
-function openaiChatPremiumReject(body: any): { status: number; error: string } | null {
-  for (const r of OPENAI_CHAT_REJECTS) if (r.when(body)) return { status: 400, error: r.error };
+function openaiChatPremiumReject(body: any): PremiumRejection | null {
+  for (const r of OPENAI_CHAT_REJECTS) if (r.when(body)) return { status: 400, error: r.error, feature: r.feature };
   return null;
 }
 
 // OpenAI's output ceiling: max_completion_tokens (current) or the legacy max_tokens. REQUIRED here — the
-// API lets you omit it (run to context), but the hold needs a sound output bound. null → max_tokens_required.
-function openaiChatOutputCap(body: any): number | null {
-  const m = body?.max_completion_tokens ?? body?.max_tokens;
-  return typeof m === "number" && m > 0 ? m : null;
+// API lets you omit it (run to context), but the hold needs a sound output bound.
+function openaiChatOutputCap(body: any) {
+  return readOutputCap(body, ["max_completion_tokens", "max_tokens"]);
 }
 
 // Outbound mutations, both privacy- and billing-driven:
@@ -86,34 +92,55 @@ function openaiChatOutputCap(body: any): number | null {
 //   • stream_options.include_usage (streaming only) — OpenAI omits usage from streams unless asked, and
 //     without it a streamed response carries NO usage → we'd refund in full (free usage). This makes the
 //     final chunk carry exact usage; the scanner's content fallback covers a mid-stream disconnect.
-function openaiChatPrepareBody(_raw: string, body: any, streaming: boolean, injectCap?: number): string {
+function openaiChatPrepareBody(_raw: string, body: any, streaming: boolean, outputCap: number): string {
   const out: Record<string, unknown> = { ...(body ?? {}), store: false, service_tier: "default" };
-  if (injectCap != null) out.max_completion_tokens = injectCap; // client omitted a cap → bound the output to what we held
+  // Keep legacy-only requests compatible; equal aliases and defaults use the current field.
+  if (Object.hasOwn(body, "max_tokens") && !Object.hasOwn(body, "max_completion_tokens")) {
+    out.max_tokens = outputCap;
+  } else {
+    out.max_completion_tokens = outputCap;
+    delete out.max_tokens;
+  }
   if (streaming) out.stream_options = { ...(body?.stream_options ?? {}), include_usage: true };
   return JSON.stringify(out);
 }
 
 // --- OpenAI Responses provider pieces (POST /v1/responses — OpenAI's newer endpoint) ---
 
-// Responses built-in tools that carry per-call fees outside the per-token rate card. Function tools
-// (type "function") are just tokens, so they're allowed; these are rejected.
-function hasResponsesBuiltinTool(tools: unknown): boolean {
-  if (!Array.isArray(tools)) return false;
-  return tools.some((t) => {
+// Native tools need both bounded billing and partial-output accounting. Hosted shell adds container fees;
+// MCP can add server-side input, and native shell command output isn't covered by our fallback scanner.
+// Ordinary client-run function/custom tools remain allowed, regardless of their names.
+function unsupportedResponsesToolFeature(tools: unknown): PremiumFeature | null {
+  if (!Array.isArray(tools)) return null;
+  for (const t of tools) {
     const type = typeof (t as any)?.type === "string" ? (t as any).type : "";
-    return (
-      type.startsWith("web_search") ||
-      type.startsWith("file_search") ||
-      type.startsWith("code_interpreter") ||
-      type.startsWith("computer_use") ||
-      type.startsWith("image_generation")
-    );
-  });
+    if (type.startsWith("web_search")) return "web_search";
+    if (type.startsWith("file_search")) return "file_search";
+    if (type.startsWith("code_interpreter")) return "code_interpreter";
+    if (type.startsWith("computer_use")) return "computer_use";
+    if (type.startsWith("image_generation")) return "image_generation";
+    if (type === "mcp") return "mcp";
+    if (type === "shell") return "shell";
+    if (type === "local_shell") return "local_shell";
+  }
+  return null;
 }
 
-function openaiResponsesPremiumReject(body: any): { status: number; error: string } | null {
-  if (hasUnsupportedServiceTier(body)) return { status: 400, error: "unsupported_option" };
-  if (hasResponsesBuiltinTool(body?.tools)) return { status: 400, error: "unsupported_tool" };
+function openaiResponsesPremiumReject(body: any): PremiumRejection | null {
+  // Async work has no terminal usage in this POST response and no later settlement path here.
+  if (Object.hasOwn(body ?? {}, "background") && body.background !== false) return { status: 400, error: "unsupported_option", feature: "background" };
+  if (hasUnsupportedServiceTier(body)) return { status: 400, error: "unsupported_option", feature: "service_tier" };
+  const toolFeature = unsupportedResponsesToolFeature(body?.tools);
+  if (toolFeature) return { status: 400, error: "unsupported_tool", feature: toolFeature };
+  // These input items introduce callable tools too. Inspect their declared tools only, not arbitrary
+  // message content, function results, or tool parameter schemas.
+  if (Array.isArray(body?.input)) {
+    for (const item of body.input) {
+      if (item?.type !== "tool_search_output" && item?.type !== "additional_tools") continue;
+      const feature = unsupportedResponsesToolFeature(item.tools);
+      if (feature) return { status: 400, error: "unsupported_tool", feature };
+    }
+  }
   // Audio INPUT parts bill at off-card rates — same body-level backstop as the chat audio rules (id gate
   // is primary).
   if (
@@ -122,21 +149,20 @@ function openaiResponsesPremiumReject(body: any): { status: number; error: strin
       (item: any) => Array.isArray(item?.content) && item.content.some((p: any) => p?.type === "input_audio"),
     )
   )
-    return { status: 400, error: "unsupported_option" };
+    return { status: 400, error: "unsupported_option", feature: "audio_input" };
   return null; // no n param on Responses (removed by OpenAI)
 }
 
 // Responses output ceiling: max_output_tokens. REQUIRED (the API allows omitting it) so the hold has a bound.
-function openaiResponsesOutputCap(body: any): number | null {
-  const m = body?.max_output_tokens;
-  return typeof m === "number" && m > 0 ? m : null;
+function openaiResponsesOutputCap(body: any) {
+  return readOutputCap(body, ["max_output_tokens"]);
 }
 
 // store:false for privacy and service_tier:default for Standard-card billing (as with chat). NO
 // include_usage needed — Responses streams usage by default in its terminal event.
-function openaiResponsesPrepareBody(_raw: string, body: any, _streaming: boolean, injectCap?: number): string {
+function openaiResponsesPrepareBody(_raw: string, body: any, _streaming: boolean, outputCap: number): string {
   const out: Record<string, unknown> = { ...(body ?? {}), store: false, service_tier: "default" };
-  if (injectCap != null) out.max_output_tokens = injectCap; // client omitted a cap → bound the output to what we held
+  out.max_output_tokens = outputCap;
   return JSON.stringify(out);
 }
 

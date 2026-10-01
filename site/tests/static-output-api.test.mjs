@@ -12,7 +12,7 @@ test("the API route renders its source-backed contract with a bounded enhancemen
   const apiCss = await readSiteText("src/styles/pages/api.css");
   const source = scriptSources(html)[0];
 
-  assert.match(html, /Public API contract/i);
+  assert.match(html, /API reference/i);
   assert.match(html, /\/v1\/messages/);
   assert.match(html, /\/v1\/chat\/completions/);
   assert.match(html, /\/v1\/responses/);
@@ -21,9 +21,10 @@ test("the API route renders its source-backed contract with a bounded enhancemen
   assert.match(html, /max_output_tokens/);
   assert.match(html, /GET \/v1\/models/);
   assert.match(html, /GET \/balance/);
-  assert.match(html, /Public and no-store/);
+  assert.match(html, /No key required/);
+  assert.match(html, /Cache-Control: no-store/);
   assert.match(html, /all five token rates/);
-  assert.match(html, /general third-party browser CORS contract is not promised/i);
+  assert.match(html, /direct browser requests from other websites are not guaranteed to work/i);
   assert.match(html, /x-should-retry/);
   assert.match(html, /data-copy-target=/);
   assert.doesNotMatch(html, /Server or local agent|Local agent/);

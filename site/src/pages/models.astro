@@ -8,7 +8,7 @@ const providers = modelProviders.map((provider, index) => ({
   ...provider,
   ordinal: String(index + 1).padStart(2, "0"),
   execution: provider.trust === "sealed" ? "tee" : "provider",
-  executionLabel: provider.trust === "sealed" ? "TEE-hosted" : "First-party API",
+  executionLabel: provider.trust === "sealed" ? "TEE-hosted" : "Model provider API",
   weights: provider.source === "open-weight" ? "open" : "closed",
   weightsLabel: provider.source === "open-weight" ? "Open-weight models" : "Proprietary models",
   contextBoundary: (() => {
@@ -22,17 +22,17 @@ const providers = modelProviders.map((provider, index) => ({
 ---
 
 <TerminalLayout
-  title="nullsink: model catalogue"
-  description="Hand-selected nullsink routes, priced model IDs, and committed input, output, and prompt-cache token rates."
-  productLabel="CURATED RATE CARD"
+  title="AI models and pricing"
+  description="Compare available OpenAI, Anthropic and Tinfoil models, supported API endpoints, and current input, output, and prompt-cache token prices."
+  productLabel="MODELS & PRICING"
   headingId="catalogue-title"
   currentPrimary="models"
 >
   <Fragment slot="hero">
-    <h1 id="catalogue-title">Model<br />Catalogue</h1>
+    <h1 id="catalogue-title">Models &<br />Pricing</h1>
     <p class="deck">
-      Hand-selected routes, priced model IDs, and committed token rates. Compare the upstream boundary
-      before choosing a model.
+      Compare available models, supported request formats, and token prices.
+      Choose where your requests are processed before connecting your client.
     </p>
   </Fragment>
 
@@ -46,7 +46,7 @@ const providers = modelProviders.map((provider, index) => ({
     hidden
   >
     <div class="field">
-      <label for="catalogue-query">Model ID or nullsink route</label>
+      <label for="catalogue-query">Model ID or API endpoint</label>
       <input
         id="catalogue-query"
         name="q"
@@ -71,23 +71,31 @@ const providers = modelProviders.map((provider, index) => ({
 
   <section id="catalogue-results" aria-labelledby="results-title">
     <div class="result-head">
-      <h2 id="results-title">Selected routes</h2>
+      <h2 id="results-title">Available models</h2>
       <output
         for="catalogue-query catalogue-provider"
         aria-live="polite"
         aria-atomic="true"
         data-result-count
-      >{modelCount} of {modelCount} priced IDs</output>
+      >{modelCount} of {modelCount} models</output>
     </div>
 
     <dl class="catalogue-contract">
       <div>
         <dt>Source</dt>
-        <dd>Base model and price data comes from <a href="https://models.dev/" rel="noreferrer noopener">models.dev</a>. nullsink filters the list and normalizes complete rate cards into its committed pricebook. All rates shown are USD per 1M tokens.</dd>
+        <dd>Model details and base prices come from <a href="https://models.dev/" rel="noreferrer noopener">models.dev</a>. This catalogue shows the models selected by nullsink and their current prices. <span class="catalogue-rate-unit">All rates shown are USD per 1M tokens.</span></dd>
       </div>
       <div>
-        <dt>Selection</dt>
-        <dd>nullsink chooses the providers shown and projects their configured IDs into this catalogue. <code>GET /v1/models</code> returns the live configured IDs and rates; upstream availability may still change.</dd>
+        <dt>Availability</dt>
+        <dd><code>GET /v1/models</code> returns the running service’s configured model IDs and rates. A listed model may still be temporarily unavailable at its provider.</dd>
+      </div>
+      <div>
+        <dt>Funding fee</dt>
+        <dd>API usage is charged at the model rates below. A separate service fee is added when you fund your key. See <a href="/fund/">Fund</a> for the current fee and payment limits.</dd>
+      </div>
+      <div>
+        <dt>Where requests run</dt>
+        <dd>OpenAI and Anthropic requests go to the model provider. Tinfoil hosts models in a trusted execution environment (TEE), an isolated environment designed to protect data during processing. nullsink still processes your requests before forwarding them. Read the <a href="/trust/">trust model</a> for the protections and limits.</dd>
       </div>
     </dl>
 
@@ -107,7 +115,7 @@ const providers = modelProviders.map((provider, index) => ({
           >
             <header class="rack-head">
               <div class="rack-title">
-                <span>{provider.ordinal} / SELECTED RATE ROUTE</span>
+                <span>{provider.ordinal} / MODEL PROVIDER</span>
                 <h3 id={`provider-${provider.id}-title`}>{provider.label}</h3>
                 <ul class="route-tags" role="list" aria-label={`${provider.label} route traits`}>
                   <li class:list={["route-tag", `route-tag--${provider.execution}`]}>{provider.executionLabel}</li>
@@ -116,7 +124,7 @@ const providers = modelProviders.map((provider, index) => ({
               </div>
 
               <div class="route-wire">
-                <span>nullsink {provider.routes.length === 1 ? "route" : "routes"}</span>
+                <span>API {provider.routes.length === 1 ? "endpoint" : "endpoints"}</span>
                 <div>{provider.routes.map((route) => <code>{route}</code>)}</div>
               </div>
 
@@ -148,8 +156,8 @@ const providers = modelProviders.map((provider, index) => ({
             >
               <table class:list={["rate-matrix", includesOneHour && "rate-matrix--extended"]}>
                 <caption>
-                  <span>Committed rates / USD per 1M tokens</span>
-                  <small><b aria-hidden="true">—</b> $0 · context thresholds are inclusive</small>
+                  <span>Current rates / USD per 1M tokens</span>
+                  <small><b aria-hidden="true">—</b> $0; feature availability varies · context thresholds are inclusive</small>
                 </caption>
                 <colgroup>
                   <col class="model-column" />

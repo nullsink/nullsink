@@ -29,7 +29,7 @@ const bag = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-const safeMicros = (value: unknown): value is number =>
+export const safeMicros = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 export const validSessionId = (value: unknown): value is string => typeof value === "string" && UUID.test(value);

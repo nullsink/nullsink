@@ -32,9 +32,10 @@ function fixture() {
     scale: SATS_PER_BTC,
     unit: "BTC",
     confirmations: 3,
-    createAddress: async () => {
+    paymentKind: "address",
+    createPayment: async () => {
       const orderIndex = nextIndex++;
-      return { address: `bc1qfundingflow${orderIndex}`, orderIndex };
+      return { paymentKind: "address", address: `bc1qfundingflow${orderIndex}`, orderIndex };
     },
     rateUsd: async () => RATE_USD,
     paymentUri: (address, amount) => `bitcoin:${address}?amount=${amount}`,
@@ -131,7 +132,7 @@ function poll(
   return enqueued;
 }
 
-test("real funding endpoints progress from capability to quote to detected payment to durable balance", async () => {
+test("real funding endpoints progress from capability to quote to zero-confirmation payment to durable balance", async () => {
   const f = fixture();
   const rails = await f.handler(get("/rails"));
   expect(rails.status).toBe(200);
@@ -139,7 +140,7 @@ test("real funding endpoints progress from capability to quote to detected payme
   expect(await rails.json()).toEqual({
     default: "bitcoin",
     purchase: { min_usd: 2, max_usd: 2_000, markup_multiplier: MARGIN },
-    rails: [{ name: "bitcoin", unit: "BTC", confirmations: 3 }],
+    rails: [{ name: "bitcoin", unit: "BTC", confirmations: 3, payment_kind: "address", available: true }],
   });
 
   const token = mintToken();
@@ -147,39 +148,45 @@ test("real funding endpoints progress from capability to quote to detected payme
   const order = f.orders.openOrderByHashAddress(q.hash, q.address)!;
   expect(await status(f, q.hash, q.address)).toMatchObject({ state: "waiting" });
 
-  const confirming: Incoming = {
+  const unconfirmed: Incoming = {
     orderIndex: q.orderIndex,
     idempotencyKey: `bitcoin:confirming:${q.orderIndex}`,
     amount: order.expected_atomic,
-    confirmations: 1,
+    confirmations: 0,
     final: false,
   };
-  expect(poll(f, confirming, order.created_at + 1_000)).toBe(0);
+  expect(poll(f, unconfirmed, order.created_at + 1_000)).toBe(0);
   expect(await status(f, q.hash, q.address)).toMatchObject({
     state: "confirming",
-    confirmations: 1,
+    confirmations: 0,
     required: 3,
     received: (order.expected_atomic / SATS_PER_BTC).toFixed(8),
     expected: (order.expected_atomic / SATS_PER_BTC).toFixed(8),
     unit: "BTC",
   });
+  expect(f.orders.listUnackedCredits()).toEqual([]);
+  expect((await f.handler(get("/balance", { "x-api-key": token }))).status).toBe(401);
+
+  const confirming = { ...unconfirmed, confirmations: 1 };
+  expect(poll(f, confirming, order.created_at + 2_000)).toBe(0);
+  expect(await status(f, q.hash, q.address)).toMatchObject({ state: "confirming", confirmations: 1 });
 
   // A rail may have reached the displayed confirmation threshold while an additional finality gate still
   // holds. The UI must lock payment controls and read balance, but no credit exists yet.
   const finalizing = { ...confirming, confirmations: 3 };
-  expect(poll(f, finalizing, order.created_at + 2_000)).toBe(0);
+  expect(poll(f, finalizing, order.created_at + 3_000)).toBe(0);
   expect(await status(f, q.hash, q.address)).toMatchObject({ state: "finalizing", confirmations: 3 });
   expect((await f.handler(get("/balance", { "x-api-key": token }))).status).toBe(401);
 
   // Settlement closes the privacy-sensitive order before the asynchronous outbox crosses into balances.
   // This deliberate interval is why a browser must not treat closed + unknown balance as a terminal loss.
   const final = { ...finalizing, final: true };
-  expect(poll(f, final, order.created_at + 3_000)).toBe(1);
+  expect(poll(f, final, order.created_at + 4_000)).toBe(1);
   expect(await status(f, q.hash, q.address)).toEqual({ state: "closed" });
   expect(f.orders.listUnackedCredits()).toHaveLength(1);
   expect((await f.handler(get("/balance", { "x-api-key": token }))).status).toBe(401);
 
-  drainCreditOutbox(f.orders, f.balances, order.created_at + 4_000);
+  drainCreditOutbox(f.orders, f.balances, order.created_at + 5_000);
   const balance = await f.handler(get("/balance", { "x-api-key": token }));
   expect(balance.status).toBe(200);
   expect(await balance.json()).toEqual({ balance_usd: CREDIT_USD });

@@ -94,8 +94,19 @@ route_legacy_assignment() { # $1=key $2=raw assignment
       append_env "$tmp_payments" "$line" ;;
     PAY_RAILS|PAY_RAIL|MONERO_WALLET_RPC_URL|MONERO_ACCOUNT_INDEX|MONERO_TIMEOUT_MS|MONERO_CONFIRMATIONS|BITCOIN_RPC_URL|BITCOIN_RPC_USER|BITCOIN_RPC_PASSWORD|BITCOIN_TIMEOUT_MS|BITCOIN_CONFIRMATIONS)
       append_env "$tmp_payments" "$line" ;;
-    BACKUP_AGE_RECIPIENT|BACKUP_KEEP|BACKUP_PUSH_CMD|BACKUP_PUSH_ALLOW_PLAINTEXT)
+    LIGHTNING_ADMISSION_ENABLED|LND_REST_URL|LND_IDENTITY_PUBKEY|LND_NETWORK|LND_TLS_CERT_PATH|LND_MACAROON_PATH)
+      append_env "$tmp_payments" "$line" ;;
+    BACKUP_AGE_RECIPIENT|BACKUP_KEEP)
       append_env "$tmp_backup" "$line" ;;
+    BACKUP_PUSH_CMD)
+      # Omit empty retired defaults, but never silently discard a configured transfer during migration.
+      case "${line#*=}" in
+        ''|'""'|"''") ;;
+        *) die "BACKUP_PUSH_CMD is retired; configure a separate transfer service and remove it from $LEGACY_ENV before migration" ;;
+      esac ;;
+    BACKUP_PUSH_ALLOW_PLAINTEXT)
+      # The removed inline transfer has no plaintext override in the separate upload role.
+      ;;
     NULLSINK_DOMAIN|NULLSINK_WEBROOT|TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID|HEARTBEAT_URL|TOR_SOCKS|NODE_ENV_FILE|LAG_BLOCKS|RPC_TIMEOUT|DISK_WARN_PCT|PROXY_HEALTHZ_URL|PAYMENTS_HEALTHZ_URL|LOG_WINDOW|BACKUP_MAX_AGE_H|STAMP|MEM_WARN_PCT|NRESTARTS_WARN)
       append_env "$tmp_monitor" "$line" ;;
     DB_PATH|BALANCES_DB_PATH|PENDING_DB_PATH|CREDIT_SOCK|BACKUP_DIR|BACKUP_EXPORT_GROUP)
@@ -122,12 +133,13 @@ MONERO_WALLET_RPC_URL=http://127.0.0.1:18083/json_rpc
 BITCOIN_RPC_URL=http://10.55.0.2:8332/wallet/nullsink
 BITCOIN_RPC_USER=
 BITCOIN_RPC_PASSWORD=
+LIGHTNING_ADMISSION_ENABLED=false
+# Optional LND receiver settings and private file installation: docs/lightning-operations.md.
 EOF
   cat > "$tmp_backup" <<'EOF'
-# nullsink backup trust domain — encryption recipient, retention, and optional ciphertext push only.
+# nullsink backup trust domain — encryption recipient and local retention only.
 BACKUP_AGE_RECIPIENT=
 BACKUP_KEEP=84
-BACKUP_PUSH_CMD=
 EOF
   cat > "$tmp_monitor" <<'EOF'
 # root control plane — public edge, alerting, and dead-man monitoring.
@@ -191,10 +203,17 @@ export_enabled() {
   getent group "$EXPORT_GROUP" >/dev/null 2>&1 && id "$EXPORT_USER" >/dev/null 2>&1
 }
 
+publication_enabled() {
+  # Upload-only hosts need the same artifact group even after SSH collection is retired.
+  getent group "$EXPORT_GROUP" >/dev/null 2>&1 && {
+    id "$EXPORT_USER" >/dev/null 2>&1 || id nullsink-backup-upload >/dev/null 2>&1
+  }
+}
+
 ensure_directories() {
   install -d -o "$PROXY_USER" -g "$PROXY_READ_GROUP" -m 0750 "$PROXY_STATE"
   install -d -o "$PAYMENTS_USER" -g "$PAYMENTS_READ_GROUP" -m 0750 "$PAYMENTS_STATE"
-  if export_enabled; then
+  if publication_enabled; then
     install -d -o "$BACKUP_USER" -g "$EXPORT_GROUP" -m 0750 "$BACKUP_STATE"
   else
     install -d -o "$BACKUP_USER" -g "$BACKUP_GROUP" -m 0700 "$BACKUP_STATE"
@@ -253,7 +272,7 @@ migrate_backups() {
   while IFS= read -r file; do
     base="$(basename "$file")"
     install -p -o "$BACKUP_USER" -g "$BACKUP_GROUP" -m 0600 "$file" "$BACKUP_STATE/$base"
-    if export_enabled && [[ "$base" = backup-*.tar.age || "$base" = report-*.json ]]; then
+    if publication_enabled && [[ "$base" = backup-*.tar.age || "$base" = report-*.json ]]; then
       chgrp "$EXPORT_GROUP" "$BACKUP_STATE/$base"
       chmod 0640 "$BACKUP_STATE/$base"
     fi

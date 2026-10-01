@@ -1,0 +1,29 @@
+# LND v0.21.3-beta, dedicated node host. Start qualification on signet.
+# Install as /etc/nullsink-lnd/lnd.conf, root:nullsink-lnd 0640, after filling the RPC password.
+# See ../../docs/lightning-operations.md before initialization; online keys live in /var/lib/nullsink-lnd.
+[Application Options]
+alias=nullsink-receiver
+# Operator gRPC stays local. Only the app WireGuard peer reaches HTTPS REST.
+rpclisten=127.0.0.1:10009
+restlisten=10.55.0.2:8080
+tlsextraip=10.55.0.2
+tlsextraip=127.0.0.1
+tlsextradomain=localhost
+tlsdisableautofill=true
+# Connect outbound to the selected advertised peer; no public peer listener is required for this start.
+nolisten=true
+
+[Bitcoin]
+bitcoin.signet=true
+bitcoin.node=bitcoind
+
+[Bitcoind]
+bitcoind.rpchost=127.0.0.1:38332
+# Pair this identity with the Bitcoin RPC allowlist in lightning-operations.md; rpcauth alone is unrestricted.
+bitcoind.rpcuser=nullsink-lnd
+bitcoind.rpcpass=REPLACE_WITH_NODE_LOCAL_RPC_PASSWORD
+# Native Core notifications on this host; match the publishers in lightning-operations.md.
+# ZMQ stays loopback and requires no firewall opening. RPC remains necessary for backend queries.
+bitcoind.rpcpolling=false
+bitcoind.zmqpubrawblock=tcp://127.0.0.1:28332
+bitcoind.zmqpubrawtx=tcp://127.0.0.1:28333

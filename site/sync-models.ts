@@ -48,8 +48,8 @@ function isDatedAlias(id: string): boolean {
 // shows the head of this order.
 const FAMILY: Record<string, string[]> = {
   anthropic: ["claude-fable", "claude-opus", "claude-sonnet", "claude-haiku"],
-  openai: ["gpt-5", "o4", "o3", "o1", "gpt-4.1", "gpt-4o", "gpt-4", "gpt-3"],
-  tinfoil: ["kimi", "glm", "gpt-oss-120b", "llama", "gemma", "gpt-oss"],
+  openai: ["gpt-6", "gpt-5", "gpt-4.1", "gpt-4o", "gpt-4", "gpt-3"],
+  tinfoil: ["glm", "kimi", "gpt-oss-120b", "llama", "gemma", "gpt-oss"],
 };
 
 // First (longest) matching family prefix wins; an unlisted family sorts last.
@@ -65,13 +65,13 @@ function familyRank(id: string, fams: string[]): number {
   return rank;
 }
 
-// Variant tier inside one version: pro → base → codex* → chat → mini → nano. gpt-5.6's named tiers map
+// Variant tier inside one version: pro → base → codex* → chat → mini/flash → nano. gpt-5.6's named tiers map
 // onto the same ladder: sol is the flagship (base rates), terra the mid tier, luna the small one.
 function variantRank(id: string): number {
   if (id.includes("pro")) return 0;
   if (id.includes("codex")) return id.includes("max") ? 2 : id.includes("mini") ? 4 : 3;
   if (id.includes("chat")) return 5;
-  if (id.includes("mini") || id.includes("terra")) return 6;
+  if (id.includes("mini") || id.includes("terra") || id.endsWith("-flash")) return 6;
   if (id.includes("nano") || id.includes("luna")) return 7;
   return 1; // base (incl. sol — same card as the bare id)
 }

@@ -10,6 +10,9 @@ test.describe("Fund primary paths", () => {
     const preset10 = page.getByRole("button", { name: "$10", exact: true });
     const preset25 = page.getByRole("button", { name: "$25", exact: true });
     const preset100 = page.getByRole("button", { name: "$100", exact: true });
+    await expect(page.locator(".rule-highlight")).toHaveCount(2);
+    await expect(page.locator(".rule-highlight").first()).toHaveCSS("background-color", "rgb(51, 71, 245)");
+    await expect(page.locator(".rule-highlight").first()).toHaveCSS("color", "rgb(236, 236, 230)");
     await expect(page.locator(".fund-field__optional")).toHaveCSS("background-color", "rgb(229, 255, 0)");
     await expect(page.locator(".fund-field__limit > span")).toHaveText(["MIN", "MAX"]);
     await expect(amountPresets).toHaveText(["$10", "$25", "$50", "$100"]);
@@ -31,12 +34,11 @@ test.describe("Fund primary paths", () => {
     const bitcoin = page.locator("[data-rail-option][value='bitcoin']");
     await expect(monero.locator("xpath=..")).toContainText("Private by default");
     await expect(bitcoin.locator("xpath=..")).toContainText("Public ledger");
-    await page.locator("[data-terms-input]").focus();
-    await page.keyboard.press("Tab");
-    await expect(page.locator(".fund-consent a")).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(page.locator("[data-key-input]")).toBeFocused();
     await amountInput.focus();
+    for (const direction of ["Increase", "Decrease"]) {
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("button", { name: `${direction} credit amount by $1` })).toBeFocused();
+    }
     for (const amount of ["$10", "$25", "$50", "$100"]) {
       await page.keyboard.press("Tab");
       await expect(page.getByRole("button", { name: amount, exact: true })).toBeFocused();
@@ -44,8 +46,15 @@ test.describe("Fund primary paths", () => {
     await page.keyboard.press("Tab");
     await expect(monero).toBeFocused();
     await page.keyboard.press("ArrowRight");
+    await expect(page.locator("[data-rail-option][value='lightning']")).toBeChecked();
+    await expect(page.locator("[data-rail-option][value='lightning']")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
     await expect(bitcoin).toBeChecked();
     await expect(bitcoin).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("[data-terms-input]")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator(".fund-consent a")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(page.locator("[data-fund-button]")).toBeFocused();
 
@@ -60,6 +69,7 @@ test.describe("Fund primary paths", () => {
       page.locator("[data-copy-key]"),
       page.locator("[data-saved-input]"),
       page.locator("[data-continue-button]"),
+      page.locator("[data-edit-from-save]"),
       page.locator("[data-clear-from-save]"),
     ]) {
       await page.keyboard.press("Tab");
@@ -173,7 +183,7 @@ test.describe("Fund primary paths", () => {
     await page.locator("[data-recover-button]").click();
     await expect(page.getByRole("heading", { name: "Balance and open payment" })).toBeVisible();
     await expect(page.locator("[data-recovery-status]")).toHaveText("Open payment — nothing detected yet");
-    await expect(page.locator("[data-recovery-context]")).toContainText("payment address and amount cannot be restored");
+    await expect(page.locator("[data-recovery-context]")).toContainText("payment instructions cannot be restored");
     await expect(page.locator("[data-recovery-expiry-row]")).toBeVisible();
     await expect(page.locator("[data-recovery-expiry]")).toContainText(/^in /);
     await expect(page.locator("[data-recovery-new-quote]")).toBeHidden();

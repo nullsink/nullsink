@@ -3,9 +3,10 @@
 // UPSTREAM headers never reach the client (scrubRespHeaders, the relay path). The money/forward logic stays
 // in the handler; only the header plumbing lives here.
 import type { Provider } from "../providers";
+export const INFERENCE_BILLING_OUTCOME_HEADER = "nullsink-billing-outcome";
 
 // Never forward upstream: the client's auth (we inject our own), `anthropic-beta` (premium betas; a
-// flat-rate-safe subset is re-added by buildUpstreamHeaders — see ANTHROPIC_SAFE_BETA), the client's org id
+// flat-rate-safe subset is re-added by buildUpstreamHeaders — see providers/anthropic.ts), the client's org id
 // (we use our account), host/connection/content-length (connection framing — let fetch set its own), the
 // client SDK fingerprint: `user-agent` and the `x-stainless-*` family (the prefix is handled below), and the
 // caller-page fingerprint `origin`/`referer` — no LLM API gates on them, and the Tinfoil verifying proxy's
@@ -23,6 +24,7 @@ const STRIP = new Set([
   "x-request-id", // client-supplied trace id; the upstream issues its own request-id on the response
   "origin", // caller-page fingerprint; no upstream gates on it, and the Tinfoil verifying proxy 403s it
   "referer",
+  INFERENCE_BILLING_OUTCOME_HEADER, // reserved response metadata; a caller cannot supply a billing result
 ]);
 
 // The Stainless-generated Anthropic AND OpenAI SDKs attach an `x-stainless-*` header cluster (os, arch, lang,
@@ -44,7 +46,7 @@ export function buildUpstreamHeaders(provider: Provider, req: Request): Headers 
     if (STRIP.has(lk) || lk.startsWith(STAINLESS_PREFIX) || provider.extraStrip?.has(lk)) continue;
     headers.set(key, value);
   }
-  // `anthropic-beta` was dropped by STRIP; re-add only the flat-rate-safe markers (context editing), so a
+  // `anthropic-beta` was dropped by STRIP; re-add only the reviewed flat-rate-safe markers, so a
   // request carrying both a safe and a premium beta forwards the safe one and still strips the premium.
   const clientBeta = req.headers.get("anthropic-beta");
   if (clientBeta && provider.forwardBeta) {
@@ -68,5 +70,6 @@ export function scrubRespHeaders(upstream: Response): Headers {
   h.delete("anthropic-organization-id");
   h.delete("openai-organization"); // never leak our OpenAI org id back to the client
   h.delete("openai-project");
+  h.delete(INFERENCE_BILLING_OUTCOME_HEADER); // only nullsink can assert its confirmed ledger outcome
   return h;
 }

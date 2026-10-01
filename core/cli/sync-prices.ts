@@ -50,6 +50,15 @@ const OPENAI_RETIRED = new Set([
   "o3-pro",
 ]);
 
+// Daybreak aliases require separate approval and provisioning. This account has no Daybreak access
+// (confirmed 2026-09-28), so keep both aliases out of the pricebook and public catalogue on every sync.
+// Revisit only after account access is enabled and their pricing rules have been verified.
+// https://developers.openai.com/api/docs/guides/daybreak
+const OPENAI_ACCESS_RESTRICTED = new Set([
+  "gpt-daybreak-blue-latest",
+  "gpt-daybreak-red-latest",
+]);
+
 // A model is billable at our per-token rate cards iff it has input+output token pricing (output > 0) AND
 // its ONLY output modality is text. This curates the catalogue down to text-chat models, dropping what we
 // can't meter at token rates: embeddings (output cost 0), image generation (output: ["image"]), and
@@ -152,6 +161,9 @@ for (const provider of PROVIDERS) {
   const models = data[name]?.models ?? {};
   for (const [id, m] of Object.entries<any>(models)) {
     if (retired.has(id)) continue; // retired upstream — see note above
+    if (name === "openai" && OPENAI_ACCESS_RESTRICTED.has(id)) continue;
+    // Catalog policy: no OpenAI o-series models, including variants and dated snapshots.
+    if (name === "openai" && /^o\d+(?:-|$)/.test(id)) continue;
     if (!billableTextModel(m)) continue;
     if (OFF_CARD_MODEL_MARKERS.some((s) => id.includes(s))) continue; // off-card billing (fee tools / audio) — see note
     // prices.json is id-keyed across ALL providers, so a shared id would silently clobber here. Throw — the

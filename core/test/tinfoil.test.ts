@@ -10,10 +10,11 @@ import { openDb, hashToken } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import { priceUsage, type Usage } from "../src/cost";
+import { requiredPricedModel } from "./support/priced-model";
 
 type Upstream = (url: string, init: any) => Promise<Response>;
 const INITIAL = 10_000_000_000; // $10k — covers any hold here
-const TF = "glm-5-2"; // priced under tinfoil (prices.json)
+const TF = requiredPricedModel("tinfoil");
 
 const anthropic = { apiKey: "real-anthropic-key", baseUrl: "https://anthropic.example", version: "2023-06-01", estimateHold: byteBoundHold };
 
@@ -36,7 +37,7 @@ function makeHandler(upstreamFetch: Upstream, over: Partial<HandlerDeps> = {}) {
     orders,
     upstreamFetch: upstreamFetch as typeof fetch,
     rails: new Map<string, RailView>([
-      ["monero", { name: "monero", createAddress: async () => ({ address: "8x", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a: string, amt: string) => `monero:${a}?tx_amount=${amt}` }],
+      ["monero", { name: "monero", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8x", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a: string, amt: string) => `monero:${a}?tx_amount=${amt}` }],
     ]),
     defaultRail: "monero",
     ...over,
@@ -88,7 +89,8 @@ test("a bare Tinfoil model routes to Tinfoil and bills source-declared cached-in
   const token = "pr_tf_bare";
   const { handler, balances } = makeHandler(fetchImpl);
   fund(balances, token);
-  const res = await handler(chatReq(token, { model: TF, max_completion_tokens: 1000, messages: [{ role: "user", content: "hi" }] }));
+  // Cover the reported 1000 prompt tokens in the byte-bound hold, independent of this model's rates.
+  const res = await handler(chatReq(token, { model: TF, max_completion_tokens: 1000, messages: [{ role: "user", content: "x".repeat(1000) }] }));
   expect(res.status).toBe(200);
   expect(calls[0]!.url).toBe("https://tinfoil.example/v1/chat/completions"); // routed to Tinfoil, not OpenAI
   expect("store" in calls[0]!.body).toBe(false); // OpenAI-specific; never sent to Tinfoil (buffered path)
@@ -239,7 +241,7 @@ test("Tinfoil rejects hosted tools the counter cannot price, while ordinary func
   expect(calls.length).toBe(1);
 });
 
-test("Tinfoil accepts the legacy max_tokens cap and x-api-key auth; an absent cap is rejected", async () => {
+test("Tinfoil accepts the legacy max_tokens cap and x-api-key auth; a zero cap is rejected", async () => {
   const { fetchImpl, calls } = capturing(TF, { prompt_tokens: 10, completion_tokens: 5 });
   const token = "pr_tf_compat";
   const { handler, balances } = makeHandler(fetchImpl);
@@ -255,10 +257,10 @@ test("Tinfoil accepts the legacy max_tokens cap and x-api-key auth; an absent ca
   // Legacy cap is normalized to max_completion_tokens (the field the backend honors) on forward; max_tokens dropped.
   expect(calls[0]!.body.max_completion_tokens).toBe(100);
   expect("max_tokens" in calls[0]!.body).toBe(false);
-  // max_tokens: 0 fails the m>0 guard → no cap → max_tokens_required, no further spend.
+  // An explicitly invalid cap must not be treated as omission.
   const noCap = await handler(chatReq(token, { model: TF, max_tokens: 0, messages: [{ role: "user", content: "hi" }] }));
   expect(noCap.status).toBe(400);
-  expect(((await noCap.json()) as { error: { code: string } }).error.code).toBe("max_tokens_required");
+  expect(((await noCap.json()) as { error: { code: string } }).error.code).toBe("invalid_max_tokens");
   expect(calls.length).toBe(1); // still only the one accepted call
 });
 
@@ -290,7 +292,7 @@ test("Tinfoil forward preserves the client's output cap, injects the default whe
   expect(calls[1]!.body.max_completion_tokens).toBe(222);
   // Both caps present → forwarded as a single max_completion_tokens == the hold's cap; legacy max_tokens dropped,
   // so the forwarded ceiling can't diverge from the hold regardless of backend cap precedence.
-  await handler(chatReq(token, { model: TF, max_completion_tokens: 100, max_tokens: 999999, messages: [{ role: "user", content: "hi" }] }));
+  await handler(chatReq(token, { model: TF, max_completion_tokens: 100, max_tokens: 100, messages: [{ role: "user", content: "hi" }] }));
   expect(calls[2]!.body.max_completion_tokens).toBe(100);
   expect("max_tokens" in calls[2]!.body).toBe(false);
 });

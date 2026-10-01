@@ -4,12 +4,15 @@
       "id": "anthropic",
       "label": "Anthropic",
       "models": [
+        "claude-fable-5-1",
         "claude-fable-5",
+        "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
         "claude-opus-4-7",
         "claude-opus-4-6",
         "claude-opus-4-5",
+        "claude-sonnet-5-5",
         "claude-sonnet-5",
         "claude-sonnet-4-6",
         "claude-sonnet-4-5",
@@ -20,6 +23,10 @@
       "id": "openai",
       "label": "OpenAI",
       "models": [
+        "gpt-6.1-sol",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
         "gpt-5.6",
         "gpt-5.6-sol",
         "gpt-5.6-terra",
@@ -40,11 +47,6 @@
         "gpt-5",
         "gpt-5-mini",
         "gpt-5-nano",
-        "o4-mini",
-        "o3",
-        "o3-mini",
-        "o1-pro",
-        "o1",
         "gpt-4.1",
         "gpt-4.1-mini",
         "gpt-4.1-nano",
@@ -60,13 +62,14 @@
       "id": "tinfoil",
       "label": "Tinfoil",
       "models": [
+        "glm-5-3",
+        "glm-5-3-flash",
         "kimi-k3",
-        "glm-5-2",
         "gpt-oss-120b",
         "llama3-3-70b",
         "gemma4-31b",
         "gpt-oss-safeguard-120b",
-        "deepseek-v4-flash"
+        "deepseek-v4-1-flash"
       ]
     }
   ]

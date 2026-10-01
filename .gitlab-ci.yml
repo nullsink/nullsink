@@ -1,5 +1,5 @@
-# GitLab CI replacement for the former GitHub Actions workflows. Merge requests and main are gated on
-# both canonical workspaces plus the deploy lint contract. Scheduled automation is selected with a typed pipeline input;
+# GitLab CI replacement for the former GitHub Actions workflows. Ordinary MRs validate both workspaces
+# with E2E/deploy lint selected by changed paths; main always runs every check. Scheduled automation uses a typed input;
 # release preparation and price sync use CI_JOB_TOKEN repository pushes, so no personal access token is
 # stored in CI.
 
@@ -25,37 +25,41 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    # A job-token push cannot emit another push pipeline. Existing bot branches are refreshed through the
-    # trigger API instead; admit that current-SHA downstream pipeline before suppressing duplicate branches.
+    # A job-token push cannot emit another push pipeline. Keep explicit bot refresh pipelines.
     - if: '$CI_PIPELINE_SOURCE == "pipeline"'
-    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
-      when: never
-    - if: '$CI_COMMIT_BRANCH'
+    # Feature branches run CI when their MR opens (including drafts), avoiding push-then-MR duplicates.
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 default:
-  image: oven/bun:1.3.14-debian
+  image: oven/bun:1.4.2-debian
   interruptible: true
 
 variables:
-  # Release preparation needs the complete Conventional Commit range and the imported release tags.
-  GIT_DEPTH: "0"
+  GIT_DEPTH: "20"
   BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.bun/install/cache"
 
 .code-job:
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends openssh-client python3 sqlite3
+    - apt-get install -y --no-install-recommends openssh-client python3 sqlite3 git
     - bun install --frozen-lockfile
-  cache:
+  cache: &bun-cache
     key:
+      prefix: bun
       files:
         - bun.lock
     paths:
       - .bun/install/cache
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - &skip-schedule
+      if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" != "none"'
+    - &skip-maintenance
+      if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" != "none"'
+      when: never
+    - if: &release-mr '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "release/main"'
+      when: never
+    - if: &release-refresh '$CI_PIPELINE_SOURCE == "pipeline" && $CI_COMMIT_BRANCH == "release/main"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
@@ -68,13 +72,29 @@ merge-request-title:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
+# The branch name selects this gate, but never establishes that a release is safe. Regenerate from
+# current main and require an exact match; unexpected edits must go through an ordinary feature MR.
+release-metadata:
+  stage: test
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates git
+  script:
+    - bun .gitlab/scripts/check-release-metadata.ts
+  rules:
+    - if: *release-mr
+    - if: *release-refresh
+
 test:
   extends: .code-job
   stage: test
   script:
-    - bun run typecheck
+    # Site tests already typecheck and build with the production mock-exclusion guard.
+    - bun --filter './core' typecheck
     - bun run test
-    - bun run build
+    - bun --filter './core' build
     - bun run build:nsk
 
 e2e:
@@ -83,17 +103,42 @@ e2e:
   variables:
     PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"
   cache:
-    key:
-      files:
-        - bun.lock
-    paths:
-      - .bun/install/cache
-      - .cache/ms-playwright
+    - *bun-cache
+    # Keep browsers separate so the test/lint Bun cache uploads cannot overwrite them.
+    - key:
+        prefix: playwright
+        files:
+          - bun.lock
+      paths:
+        - .cache/ms-playwright
   before_script:
-    - !reference [.code-job, before_script]
-    - bunx playwright install --with-deps chromium
+    - bun install --frozen-lockfile
+    - bun run --cwd site playwright install --with-deps --only-shell chromium
   script:
     - bun --filter './site' test:e2e
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - site/**/*
+        # The site imports core contracts, token formats, rail metadata, and the pricebook.
+        # Keep all core source here so new shared imports cannot silently escape browser validation.
+        - core/src/**/*
+        - core/package.json
+        - package.json
+        - bun.lock
+        - bunfig.toml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    # An unrelated MR has no browser job; main, manual, and bot-refresh pipelines still run it.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
   artifacts:
     when: on_failure
     expire_in: 7 days
@@ -104,37 +149,70 @@ e2e:
 lint:
   extends: .code-job
   stage: test
+  cache:
+    key:
+      prefix: linters
+      files:
+        - .gitlab/scripts/install-linters.sh
+    paths:
+      - .cache/linters/
   before_script:
     - apt-get update
     - apt-get install -y --no-install-recommends ca-certificates curl xz-utils
-    - bun install --frozen-lockfile
     - bash .gitlab/scripts/install-linters.sh
   script:
     - cd core
     - scripts/lint.sh
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - core/deploy/**/*
+        - core/scripts/**/*
+        - core/package.json
+        - package.json
+        - bun.lock
+        - bunfig.toml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
 
-# Every successful push to main refreshes one release MR from the Conventional Commits since the latest
-# stable tag. A newly created MR starts ordinary MR CI; an existing job-token branch gets one downstream
-# current-SHA pipeline because GitLab does not emit an MR pipeline when that branch is force-refreshed.
+# Refresh the release MR after successful main validation. Bot refreshes use the same strict metadata
+# gate as new release MRs; merging a release still runs full main validation before publication.
 prepare-release:
   stage: automation
+  resource_group: prepare-release
+  interruptible: false
+  variables:
+    # Release preparation needs the complete Conventional Commit range and imported tags.
+    GIT_DEPTH: "0"
   before_script:
     - apt-get update
     - apt-get install -y --no-install-recommends ca-certificates curl git
   script:
+    - bash .gitlab/scripts/check-release-base.sh
     - version="$(bun .gitlab/scripts/prepare-release.ts)"
     - if [ -z "$version" ]; then echo "no release-triggering commits since the current tag"; exit 0; fi
-    - 'MR_DESCRIPTION="Release v${version}. Review the generated notes in [CHANGELOG.md](${CI_PROJECT_URL}/-/blob/release/main/CHANGELOG.md)." bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release"'
+    - MR_DESCRIPTION="$(bun .gitlab/scripts/release-notes.ts "$version")"
+    - export MR_DESCRIPTION
+    - bash .gitlab/scripts/check-release-base.sh
+    - 'bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release v${version}"'
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /(^|\n)chore\(main\): release(\n|$)/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'
 
 # Create two schedules in GitLab's UI and choose the corresponding schedule_task input for each.
 sync-prices:
   stage: automation
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 sqlite3
-    - bun install --frozen-lockfile
+    - apt-get install -y --no-install-recommends ca-certificates curl git
   script:
     - cd core
     - bun run cli/sync-prices.ts
@@ -142,17 +220,20 @@ sync-prices:
     - bun run sync:models
     - cd ..
     - if git diff --quiet -- core/src/cost/prices.json site/src/data/models.json; then echo "prices already current"; exit 0; fi
-    - bun run typecheck
-    - bun run test
+    - bun install --frozen-lockfile
+    # Keep pricing verification before a bot push; the resulting MR runs the complete application suite.
+    - bun test core/test/pricing.property.test.ts core/test/catalog-projection.test.ts core/test/models-endpoint.test.ts site/tests/models-contract.test.ts
     - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "fix(pricing): sync prices from models.dev" core/src/cost/prices.json site/src/data/models.json'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
     - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
 
-# Notify-only without a broad API token: a stale pin fails the scheduled job and leaves its report in the log.
+# Notify-only without a broad API token: stale pins or failed lookups fail the job and leave a report in the log.
 check-pins:
   stage: automation
-  before_script: []
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl
   script:
     - cd core
     - scripts/check-pins.sh
@@ -162,6 +243,7 @@ check-pins:
 
 # Merging the generated release MR builds, signs, packages, and publishes the release in this same pipeline.
 # The exact release marker can be the commit subject after a squash/fast-forward or a line in a merge commit.
+# Accept the legacy unversioned marker for pending release MRs; versioned markers must match the package.
 # The Releases API creates the vX.Y.Z tag at this exact commit; tag pipelines are intentionally disabled to
 # avoid building twice. Generic Packages provide durable backing storage for the public release links.
 publish-release:
@@ -177,7 +259,7 @@ publish-release:
     - bash .gitlab/scripts/install-cosign.sh
   script:
     - TAG="v$(bun -e 'console.log((await Bun.file("core/package.json").json()).version)')"
-    - 'printf "%s\n" "$CI_COMMIT_MESSAGE" | grep -qx "chore(main): release"'
+    - 'printf "%s\n" "$CI_COMMIT_MESSAGE" | grep -Fxq -e "chore(main): release" -e "chore(main): release ${TAG}"'
     - printf 'export const BUILD_VERSION = "%s";\n' "$TAG" > core/src/version.ts
     - bun --filter './core' build
     - bun --filter './core' build:nsk
@@ -191,4 +273,4 @@ publish-release:
     - COSIGN_YES=true cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json
     - bun .gitlab/scripts/publish-release.ts "$TAG"
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE =~ /(^|\n)chore\(main\): release(\n|$)/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE =~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'

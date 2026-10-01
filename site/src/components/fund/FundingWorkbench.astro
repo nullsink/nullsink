@@ -24,20 +24,16 @@ import FundingProgress from "./FundingProgress.astro";
         <section class="funding-rules" aria-labelledby="terminal-funding-rules-title">
           <h3 id="terminal-funding-rules-title">Before you fund</h3>
           <ul class="rules" role="list">
-            <li class="rule"><span class="rule-highlight rule-highlight--danger">Crypto payments are final</span> and generally non-refundable.</li>
+            <li class="rule"><span class="rule-highlight">Crypto payments are final</span> and generally non-refundable.</li>
             <li class="rule"><span class="rule-emphasis">Credit is for API use only</span>; it cannot be cashed out or moved to another key.</li>
-            <li class="rule">Each address is single-use; <span class="rule-emphasis">pay the full quoted amount in one transaction</span>.</li>
-            <li class="rule"><span class="rule-highlight rule-highlight--danger">Lose your key and you lose access to the credit</span>.</li>
-            <li class="rule">Confirmation time varies by coin and network conditions.</li>
+            <li class="rule">Each address or invoice is single-use; <span class="rule-emphasis">pay the full quoted amount once</span>.</li>
+            <li class="rule"><span class="rule-highlight">Lose your key and you lose access to the credit</span>.</li>
+            <li class="rule">Payment time varies by method and network conditions.</li>
           </ul>
           <p class="funding-rules__note">Summary only. <a href="/terms/" target="_blank" rel="noopener noreferrer">Full terms ↗</a></p>
-          <label class="fund-consent">
-            <input data-terms-input type="checkbox" form="terminal-setup-form" />
-            <span>I understand these funding rules and accept the <a href="/terms/">full terms</a>.</span>
-          </label>
         </section>
 
-        <form id="terminal-setup-form" data-setup-form novalidate>
+        <form data-setup-form novalidate>
           <div class="fund-field existing-key">
             <label for="terminal-existing-key">Existing key <small class="fund-field__optional">optional</small></label>
             <div class="existing-key__control">
@@ -63,7 +59,7 @@ import FundingProgress from "./FundingProgress.astro";
               >Show key</button>
             </div>
             <div class="existing-key__meta">
-              <p id="terminal-key-hint" class="fund-field__hint" data-key-hint aria-live="polite">Leave blank to create a new key.</p>
+              <p id="terminal-key-hint" class="fund-field__hint" aria-live="polite"><span class="fund-key-hint--new" data-key-hint>Leave blank to create a new key.</span></p>
               <button class="fund-button" data-recover-button type="button" disabled>Check balance or payment</button>
             </div>
           </div>
@@ -89,6 +85,10 @@ import FundingProgress from "./FundingProgress.astro";
                     aria-describedby="terminal-amount-hint"
                     disabled
                   />
+                  <div class="amount-stepper">
+                    <button type="button" data-amount-step="up" aria-label="Increase credit amount by $1" aria-controls="terminal-amount" disabled>↑</button>
+                    <button type="button" data-amount-step="down" aria-label="Decrease credit amount by $1" aria-controls="terminal-amount" disabled>↓</button>
+                  </div>
                 </div>
                 <div class="amount-presets" data-amount-presets hidden>
                   <span id="terminal-amount-presets-label" class="sr-only">Preset credit amounts</span>
@@ -120,7 +120,7 @@ import FundingProgress from "./FundingProgress.astro";
               aria-describedby="terminal-rail-hint"
               disabled
             >
-              <legend>Coin</legend>
+              <legend>Payment method</legend>
               <div class="fund-rail-options" data-rail-options aria-busy="true">
                 <span class="fund-rail-option fund-rail-option--loading" aria-hidden="true"></span>
                 <span class="fund-rail-option fund-rail-option--loading" aria-hidden="true"></span>
@@ -129,6 +129,10 @@ import FundingProgress from "./FundingProgress.astro";
             </fieldset>
           </div>
 
+          <label class="fund-consent">
+            <input data-terms-input type="checkbox" />
+            <span>I understand these funding rules and accept the <a href="/terms/">full terms</a>.</span>
+          </label>
           <div class="fund-actions">
             <button class="fund-button fund-button--primary" data-fund-button type="submit" disabled>Create key</button>
           </div>
@@ -158,8 +162,10 @@ import FundingProgress from "./FundingProgress.astro";
         <input data-saved-input type="checkbox" />
         <span>I saved this exact key somewhere private.</span>
       </label>
+      <p class="fund-field__hint" data-save-availability aria-live="polite"></p>
       <div class="fund-actions">
         <button class="fund-button fund-button--primary" data-continue-button type="button">Request payment address</button>
+        <button class="fund-button" data-edit-from-save type="button">Edit funding details</button>
         <button class="fund-button" data-clear-from-save type="button">Cancel and clear key</button>
       </div>
       <p class="fund-form-error" data-save-error role="alert"></p>
@@ -197,12 +203,12 @@ import FundingProgress from "./FundingProgress.astro";
                 <button class="fund-copy" data-copy-amount data-copy-announcement="Payment amount copied." type="button">Copy amount</button>
               </div>
               <div class="quote-row">
-                <div class="quote-cell quote-cell--address"><span>Pay to</span><code data-quote-address tabindex="-1">—</code></div>
+                <div class="quote-cell quote-cell--address"><span data-quote-address-label>Pay to</span><code data-quote-address tabindex="-1">—</code></div>
                 <button class="fund-copy" data-copy-address data-copy-announcement="Payment address copied." type="button">Copy address</button>
               </div>
               <div class="quote-facts">
                 <div class="quote-fact"><span>Expires</span><strong data-quote-expiry>—</strong></div>
-                <div class="quote-fact"><span>Confirmations required</span><strong data-quote-confirmations>—</strong></div>
+                <div class="quote-fact" data-quote-confirmations-row><span>Confirmations required</span><strong data-quote-confirmations>—</strong></div>
               </div>
             </div>
             <div class="pay-actions">
@@ -213,7 +219,7 @@ import FundingProgress from "./FundingProgress.astro";
             <div class="payment-qr__code" data-payment-qr-code></div>
           </figure>
         </div>
-        <p class="payment-rule">One transaction · exact amount · do not reuse this address</p>
+        <p class="payment-rule" data-payment-rule>One transaction · exact amount · do not reuse this address</p>
       </div>
 
       <div
@@ -228,16 +234,16 @@ import FundingProgress from "./FundingProgress.astro";
         <span class="fund-detected__kicker">Do not resend</span>
         <span class="sr-only" data-detected-relation>Payment detected</span>
         <div class="fund-detected__grid">
-          <div><span>Received</span><strong data-detected-amount>—</strong></div>
+          <div data-detected-amount-row><span>Received</span><strong data-detected-amount>—</strong></div>
           <div><span>Expected</span><strong data-detected-expected>—</strong></div>
-          <div><span>Confirmations</span><strong data-detected-confirmations>—</strong></div>
+          <div data-detected-confirmations-row><span>Confirmations</span><strong data-detected-confirmations>—</strong></div>
         </div>
       </div>
 
       <div class="fund-status" aria-labelledby="terminal-status-title">
         <span id="terminal-status-title">Payment status</span>
         <strong data-payment-status aria-live="polite">Watching this order…</strong>
-        <p data-payment-detail>Status checks send the derived key hash and quote address; the raw key stays in this tab.</p>
+        <p data-payment-detail>Waiting for payment. Keep this page open to follow its progress.</p>
         <div class="fund-actions">
           <button class="fund-button" data-check-button type="button">Check now</button>
           <button class="fund-button" data-new-quote-button type="button" hidden>I did not pay — request a new quote</button>
@@ -248,7 +254,7 @@ import FundingProgress from "./FundingProgress.astro";
 
     <section class="fund-stage" data-stage="recover" aria-labelledby="terminal-recover-title" hidden>
       <header class="stage-head"><h2 id="terminal-recover-title" tabindex="-1">Balance and open payment</h2></header>
-      <p class="recovery-context" data-recovery-context>Status and balance can be recovered from the key. The previous payment address and amount cannot be restored here.</p>
+      <p class="recovery-context" data-recovery-context>Status and balance can be recovered from the key. The previous payment instructions cannot be restored here.</p>
       <div class="result result--balance recovery-balance" role="status" aria-live="polite" aria-atomic="true">
         <span>Current balance</span><strong data-recovery-balance>Checking…</strong>
       </div>

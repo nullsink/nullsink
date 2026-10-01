@@ -16,7 +16,9 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     upstream: { throttle: 0, server: 0, auth: 0, billing: 0, timeout: 0, unreachable: 0, relayed4xx: 0, notfound: 0, other: 0 },
     reject: { buy: 0, read: 0, orders: 0 },
     bill: { refundedInFull: 0, holdExceeded: 0 },
+    billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
+    premium: {},
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
     failure: {
@@ -25,6 +27,12 @@ test("record / observe / snapshot / reset track every counter and high-water mar
       streamRefunded: 0,
       streamTimeout: 0,
       bufferedInputFloor: { count: 0, micros: 0 },
+    },
+    streamPartial: {
+      cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+      evidence: {
+        reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 },
+      },
     },
     requests: 0,
     served: 0,
@@ -52,10 +60,13 @@ test("record / observe / snapshot / reset track every counter and high-water mar
   metrics.recordReject("orders");
   metrics.recordBill("refundedInFull");
   metrics.recordBill("holdExceeded");
+  metrics.recordBillingEvidence("reported", 120);
+  metrics.recordBillingEvidence("estimated", 80);
+  metrics.recordBillingEvidence("estimated", 0);
   metrics.recordGate("auth");
   metrics.recordGate("request");
   metrics.recordGate("model");
-  metrics.recordGate("premium");
+  metrics.recordPremiumReject("web_search");
   metrics.recordGate("funds");
   metrics.recordBalance("ok");
   metrics.recordBalance("unknown");
@@ -73,7 +84,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
   metrics.recordRequest();
   metrics.recordRequest();
   metrics.recordServed();
-  metrics.recordServedPartial();
+  metrics.recordServedPartial("client_cancel", "estimated", 80);
   metrics.recordStreamAborted();
   metrics.recordRecoveredHolds(5); // adds a count (boot refunds N at once), not a +1
   metrics.observeStreams(3);
@@ -86,7 +97,9 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     upstream: { throttle: 2, server: 1, auth: 1, billing: 1, timeout: 1, unreachable: 1, relayed4xx: 1, notfound: 1, other: 1 },
     reject: { buy: 1, read: 1, orders: 1 },
     bill: { refundedInFull: 1, holdExceeded: 1 },
+    billingEvidence: { reported: { count: 1, micros: 120 }, estimated: { count: 2, micros: 80 } },
     gate: { auth: 1, request: 1, model: 1, premium: 1, funds: 1 },
+    premium: { web_search: 1 },
     balance: { ok: 1, unknown: 1, throttled: 1, error: 1 },
     credit: { enqueued: 3, acked: 2, alreadyApplied: 1, blocked: 1 },
     failure: {
@@ -95,6 +108,12 @@ test("record / observe / snapshot / reset track every counter and high-water mar
       streamRefunded: 1,
       streamTimeout: 1,
       bufferedInputFloor: { count: 1, micros: 45 },
+    },
+    streamPartial: {
+      cause: { client_cancel: 1, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+      evidence: {
+        reported: { count: 0, micros: 0 }, estimated: { count: 1, micros: 80 },
+      },
     },
     requests: 2,
     served: 1,
@@ -112,7 +131,9 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     upstream: { throttle: 0, server: 0, auth: 0, billing: 0, timeout: 0, unreachable: 0, relayed4xx: 0, notfound: 0, other: 0 },
     reject: { buy: 0, read: 0, orders: 0 },
     bill: { refundedInFull: 0, holdExceeded: 0 },
+    billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
+    premium: {},
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
     failure: {
@@ -121,6 +142,12 @@ test("record / observe / snapshot / reset track every counter and high-water mar
       streamRefunded: 0,
       streamTimeout: 0,
       bufferedInputFloor: { count: 0, micros: 0 },
+    },
+    streamPartial: {
+      cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+      evidence: {
+        reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 },
+      },
     },
     requests: 0,
     served: 0,
@@ -145,7 +172,7 @@ function makeHandler(upstreamFetch: (url: string, init: any) => Promise<Response
     margin: 1.15, buyMinUsd: 5, buyMaxUsd: 2000, orderTtlMs: 4 * 60 * 60 * 1000, maxOpenOrders: 1000,
     maxBuyBodyBytes: 4096, maxMessagesBodyBytes: 33_554_432, balances: localMeteringLedger(balances), orders: openOrderStore(":memory:"),
     upstreamFetch: upstreamFetch as typeof fetch,
-    rails: new Map<string, RailView>([["monero", { name: "monero", createAddress: async () => ({ address: "8a", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` }]]),
+    rails: new Map<string, RailView>([["monero", { name: "monero", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8a", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` }]]),
     defaultRail: "monero",
     ...over,
   };
@@ -215,6 +242,7 @@ test("the upstream-outcome map is complete + unique: every non-2xx / transport f
     // target bucket = 1 AND the whole family sums to 1 → this is the ONLY bucket that moved (uniqueness).
     expect([c.label, s.upstream[c.bucket], total]).toEqual([c.label, 1, 1]);
     expect([c.label, s.requests, s.served]).toEqual([c.label, 1, 0]); // forwarded, never served
+    expect(s.billingEvidence).toEqual(EMPTY.billingEvidence); // refunded without usage, not reported zero
   }
   // Completeness: the table must touch every UpstreamKind — a new kind with no row trips this.
   expect(new Set(cases.map((c) => c.bucket as string))).toEqual(new Set(Object.keys(EMPTY.upstream)));
@@ -339,6 +367,10 @@ test("a 2xx is counted as served + a forwarded request (volume heartbeat)", asyn
   expect((await handler(msg("pr_ok"))).status).toBe(200);
   const s = metrics.snapshot();
   expect([s.requests, s.served, s.bill.refundedInFull]).toEqual([1, 1, 0]);
+  expect(s.billingEvidence).toEqual({
+    reported: { count: 1, micros: 10_000_000_000 - balances.getBalance(hashToken("pr_ok"))! },
+    estimated: { count: 0, micros: 0 },
+  });
 });
 
 test("a 2xx without parseable usage records refundedInFull but NOT served (the leak is not a clean serve)", async () => {
@@ -351,7 +383,19 @@ test("a 2xx without parseable usage records refundedInFull but NOT served (the l
   // Forwarded (req=1), but metered nothing → the served-but-unbilled leak. `served` now means "billed clean", so
   // this is refundedInFull and NOT served — they're disjoint, so req reconciles as served + refundedInFull + …
   expect([s.requests, s.served, s.bill.refundedInFull]).toEqual([1, 0, 1]);
+  expect(s.billingEvidence).toEqual(EMPTY.billingEvidence);
   errSpy.mockRestore();
+});
+
+test("a zero-cost usage report remains reported evidence, not an evidence-free refund", async () => {
+  metrics.reset(0);
+  const { handler, balances } = makeHandler(okBuffered({ input_tokens: 0, output_tokens: 0 }));
+  balances.credit(hashToken("pr_zero"), 10_000_000_000);
+  expect((await handler(msg("pr_zero"))).status).toBe(200);
+  expect(metrics.snapshot().billingEvidence).toEqual({
+    reported: { count: 1, micros: 0 }, estimated: { count: 0, micros: 0 },
+  });
+  expect(balances.getBalance(hashToken("pr_zero"))).toBe(10_000_000_000);
 });
 
 test("an over-reported 2xx pricing above the hold records holdExceeded (refund clamped, no overdraft)", async () => {
@@ -364,6 +408,7 @@ test("an over-reported 2xx pricing above the hold records holdExceeded (refund c
   expect((await handler(msg("pr_he"))).status).toBe(200);
   const s = metrics.snapshot();
   expect([s.served, s.bill.holdExceeded]).toEqual([1, 1]);
+  expect(s.billingEvidence.reported).toEqual({ count: 1, micros: 10_000_000_000 - balances.getBalance(hashToken("pr_he"))! });
   errSpy.mockRestore();
 });
 
@@ -459,10 +504,10 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
     expect((await handler(msg("pr_zero"))).status).toBe(402); }
   gateOnly("funds");
 
-  // funds: funded a hair, but the byte-bound hold dwarfs it → openHold's atomic debit loses (402, race-loss / funds leg)
+  // funds: a positive balance cannot cover even the output reservation → pre-estimator 402
   metrics.reset(0);
   { const { handler, balances } = makeHandler(never);
-    balances.credit(hashToken("pr_race"), 1); // 1 micro passes the >0 pre-check; openHold then fails on the real hold
+    balances.credit(hashToken("pr_race"), 1);
     expect((await handler(msg("pr_race"))).status).toBe(402); }
   gateOnly("funds");
 
@@ -481,7 +526,7 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
   // A stateful balances stub: positive until openHold runs, null after — the only way to reach the gone=true branch.
   metrics.reset(0);
   { let held = false;
-    const balances = { getBalance: () => (held ? null : 5), openHold: () => { held = true; return false; }, settleHold: () => true } as any;
+    const balances = { getBalance: () => (held ? null : 5_000_000), openHold: () => { held = true; return false; }, settleHold: () => true } as any;
     const { handler } = makeHandler(never, { balances });
     expect((await handler(msg("pr_gone"))).status).toBe(401); } // gone → 401 invalid_token (matches the recorded auth kind)
   gateOnly("auth");
@@ -495,7 +540,9 @@ const EMPTY = {
   upstream: { throttle: 0, server: 0, auth: 0, billing: 0, timeout: 0, unreachable: 0, relayed4xx: 0, notfound: 0, other: 0 },
   reject: { buy: 0, read: 0, orders: 0 },
   bill: { refundedInFull: 0, holdExceeded: 0 },
+  billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
   gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
+  premium: {},
   balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
   credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
   failure: {
@@ -504,6 +551,12 @@ const EMPTY = {
     streamRefunded: 0,
     streamTimeout: 0,
     bufferedInputFloor: { count: 0, micros: 0 },
+  },
+  streamPartial: {
+    cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+    evidence: {
+      reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 },
+    },
   },
   requests: 0,
   served: 0,
@@ -519,6 +572,26 @@ const EMPTY = {
 
 test("formatMetricsLine: a clean window logs nothing (no spam)", () => {
   expect(metrics.formatMetricsLine(EMPTY, 60_000)).toBeNull();
+});
+
+test("premium detail counts reconcile, snapshot independently, and reset with the gate total", () => {
+  metrics.reset(0);
+  metrics.recordPremiumReject("web_search");
+  metrics.recordPremiumReject("mcp");
+  metrics.recordPremiumReject("mcp");
+  const saved = metrics.snapshot();
+  expect(saved.gate.premium).toBe(3);
+  expect(saved.premium).toEqual({ web_search: 1, mcp: 2 });
+  expect(Object.values(saved.premium).reduce((sum, count) => sum + count, 0)).toBe(saved.gate.premium);
+  saved.premium.mcp = 99;
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 60_000)).toEqual({
+    level: "info", line: "gate:premium=3 premium:mcp=2 premium:web_search=1 (last 1m)",
+  });
+  metrics.reset(60_000);
+  expect(metrics.snapshot().premium).toEqual({});
+  expect(metrics.snapshot().gate.premium).toBe(0);
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 120_000)).toBeNull();
+  expect(saved.premium).toEqual({ web_search: 1, mcp: 99 });
 });
 
 test("formatMetricsLine: peaks alone are a routine heartbeat → INFO", () => {
@@ -628,6 +701,32 @@ test("formatMetricsLine: streamed partial/abort outcomes ride the routine heartb
   expect(
     metrics.formatMetricsLine({ ...EMPTY, served: 94, requests: 100, servedPartial: 2, streamAborted: 3 }, 60 * 60_000),
   ).toEqual({ level: "info", line: "served=94 req=100 stream:partial=2 stream:aborted=3 (last 60m)" });
+});
+
+test("formatMetricsLine: partial cause and billing-evidence marginals stay fixed-cardinality and routine", () => {
+  const streamPartial = {
+    cause: { client_cancel: 2, deadline: 1, shutdown_drain: 1, upstream_error: 1, upstream_timeout: 1 },
+    evidence: {
+      reported: { count: 3, micros: 30 }, estimated: { count: 3, micros: 70 },
+    },
+  };
+  expect(metrics.formatMetricsLine({ ...EMPTY, requests: 6, servedPartial: 6, streamPartial }, 60 * 60_000)).toEqual({
+    level: "info",
+    line: "served=0 req=6 stream:partial=6 partial:cause-client=2 partial:cause-deadline=1 partial:cause-drain=1 partial:cause-upstream=1 partial:cause-timeout=1 partial:evidence-reported=3 partial:evidence-reported-microusd=30 partial:evidence-estimated=3 partial:evidence-estimated-microusd=70 (last 60m)",
+  });
+});
+
+test("billing evidence is copied in snapshots and emitted at INFO even when the charge is zero", () => {
+  metrics.reset(0);
+  metrics.recordBillingEvidence("reported", 20);
+  metrics.recordBillingEvidence("estimated", 0);
+  const snapshot = metrics.snapshot();
+  snapshot.billingEvidence.reported.micros = 999;
+  snapshot.billingEvidence.estimated.count = 999;
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 60_000)).toEqual({
+    level: "info",
+    line: "bill:evidence-reported=1 bill:evidence-reported-microusd=20 bill:evidence-estimated=1 bill:evidence-estimated-microusd=0 (last 1m)",
+  });
 });
 
 test("formatMetricsLine: accepted-failure detail is visible but does not create another primary request outcome", () => {

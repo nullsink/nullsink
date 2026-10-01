@@ -2,6 +2,7 @@
 // Upload immutable release files to Generic Packages, then create/update a GitLab Release whose public
 // direct asset paths remain stable for deploy/lib.sh.
 import { readFileSync } from "node:fs";
+import { releaseNotes } from "./release-notes";
 
 const tag = process.argv[2];
 if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag ?? "")) {
@@ -50,10 +51,7 @@ for (const asset of assets) {
 
 const version = tag.slice(1);
 const changelog = readFileSync("CHANGELOG.md", "utf8");
-const start = changelog.indexOf(`## [${version}]`);
-if (start < 0) throw new Error(`CHANGELOG.md has no ${version} section`);
-const end = changelog.indexOf("\n## [", start + 4);
-const notes = changelog.slice(start, end < 0 ? undefined : end).trim();
+const notes = releaseNotes(changelog, version);
 const releaseEndpoint = `${api}/projects/${projectId}/releases`;
 const releaseUrl = `${releaseEndpoint}/${encodeURIComponent(tag)}`;
 const releaseBody = { name: tag, tag_name: tag, ref: sha, description: notes };

@@ -3,12 +3,12 @@ import TerminalLayout from "../layouts/TerminalLayout.astro";
 import { modelProviderList } from "../lib/models/catalog";
 import "../styles/pages/legal.css";
 
-const effectiveDate = "2026-08-28";
+const effectiveDate = "2026-09-15";
 const sections = [
   ["agreement", "01", "Agreement and operator"],
   ["eligibility", "02", "Eligibility and compliance"],
   ["service", "03", "The service and charging"],
-  ["key", "04", "Bearer key and balance"],
+  ["key", "04", "API key and balance"],
   ["payment", "05", "Payment and refunds"],
   ["use", "06", "Acceptable use and providers"],
   ["risk", "07", "Availability and risk"],
@@ -19,20 +19,20 @@ const providers = modelProviderList;
 ---
 
 <TerminalLayout
-  title="nullsink: terms of service"
-  description="Rules for funding a bearer key and using prepaid credit with supported model providers."
+  title="Terms of Service"
+  description="Rules for funding an API key and using prepaid credit with supported model providers."
   productLabel="TERMS OF SERVICE"
   headingId="terms-title"
   currentFooter="terms"
 >
   <Fragment slot="hero">
     <h1 id="terms-title">Terms<br />of service.</h1>
-    <p class="deck">Rules for funding a bearer key and using prepaid credit with supported model providers.</p>
+    <p class="deck">Rules for funding an API key and using prepaid credit with supported model providers.</p>
   </Fragment>
 
   <Fragment slot="mastheadAfter">
     <dl class="terms-meta">
-      <div><dt>Effective date</dt><dd><time datetime={effectiveDate}>28 August 2026</time></dd></div>
+      <div><dt>Effective date</dt><dd><time datetime={effectiveDate}>15 September 2026</time></dd></div>
       <div><dt>Terms contact</dt><dd><a href="mailto:admin@nullsink.is">admin@nullsink.is</a></dd></div>
     </dl>
   </Fragment>
@@ -43,7 +43,7 @@ const providers = modelProviderList;
       <p>Summary only. The complete terms below govern.</p>
     </header>
     <div class="snapshot-grid">
-      <article class="snapshot-card"><h3>Bearer key</h3><p>Whoever holds the key can spend its balance. nullsink cannot reset, recover, transfer, or reissue it.</p></article>
+      <article class="snapshot-card"><h3>API key</h3><p>Whoever holds the key can spend its balance. nullsink cannot reset, recover, transfer, or reissue it.</p></article>
       <article class="snapshot-card"><h3>Payment and charging</h3><p>One single-use crypto quote funds the key. The system credits the first qualifying payment it detects, in proportion to the amount received. API requests deduct the published model rates after a temporary hold.</p></article>
       <article class="snapshot-card"><h3>Service risk</h3><p>Third-party models and networks can fail or change. There is no service-level commitment. Do not load more credit than you are prepared to lose.</p></article>
     </div>
@@ -81,8 +81,8 @@ const providers = modelProviderList;
         <header class="terms-card__head"><span>03</span><h2 id="service">The service and charging</h2></header>
         <div class="terms-card__body">
           <h3>What nullsink provides</h3>
-          <p>One prepaid bearer key can call supported models from the currently enabled {providers} routes. The model catalogue shows current published token rates; the running <code>GET /v1/models</code> response is authoritative for configured, priced IDs, but cannot guarantee current upstream availability.</p>
-          <p>nullsink does not create a customer account. The service still handles the bearer key in process, maintains financial records, and may process identifiers you place in request content or metadata as described in Privacy.</p>
+          <p>One prepaid API key can call supported models from the currently enabled {providers} routes. The model catalogue shows current published token rates; the running <code>GET /v1/models</code> response is authoritative for configured, priced IDs, but cannot guarantee current upstream availability.</p>
+          <p>nullsink does not create a customer account. The service still handles the API key in process, maintains financial records, and may process identifiers you place in request content or metadata as described in Privacy.</p>
           <h3>How API use is charged</h3>
           <p>Inference use deducts the published input, output, and cache-token rates. nullsink does not add another inference-time margin. Before forwarding a request, nullsink temporarily reserves enough credit for its estimated maximum cost, based on the input and output limit. A request rejected before forwarding is not charged. After the provider accepts the request, nullsink charges reported usage—or a bounded estimate if final usage is unavailable—and releases the rest.</p>
           <p>Streaming cancellation can still incur input and visible partial-output cost. Model prices, supported features, limits, and providers can change prospectively.</p>
@@ -91,10 +91,10 @@ const providers = modelProviderList;
     </div>
 
     <section class="terms-card terms-card--spaced" aria-labelledby="key">
-      <header class="terms-card__head"><span>04</span><h2 id="key">Bearer key and balance</h2></header>
+      <header class="terms-card__head"><span>04</span><h2 id="key">API key and balance</h2></header>
       <div class="terms-card__body">
         <dl class="fact-rows">
-          <div><dt>Creation or reuse</dt><dd>A new key can be generated locally on the Fund page, or you can enter an existing valid-format key. Funding and order-status calls send its derived SHA-256 hash. API and balance requests present the raw bearer key over TLS; nullsink hashes it in process.</dd></div>
+          <div><dt>Creation or reuse</dt><dd>A new key can be generated locally on the Fund page, or you can enter an existing valid-format key. Funding and order-status calls send its derived SHA-256 hash. API and balance requests present the raw API key over TLS; nullsink hashes it in process.</dd></div>
           <div><dt>Possession is authority</dt><dd>Anyone holding the key can spend the associated balance. Keep it secret and store it securely. nullsink has no account or holder-verification process.</dd></div>
           <div><dt>No recovery</dt><dd>nullsink cannot reset, recover, rotate, transfer, or reissue a lost or exposed key. Losing the key can make the balance unusable; sharing or exposing it lets another holder spend it.</dd></div>
           <div><dt>Balance lifetime</dt><dd>Credit does not expire during normal service operation. It is API-use credit, not legal tender, a bank deposit, or cash-redeemable value; it earns no interest and has no service-supported transfer process. None of this promises that the service will continue indefinitely.</dd></div>
@@ -105,11 +105,11 @@ const providers = modelProviderList;
     <section class="terms-card terms-card--spaced" aria-labelledby="payment">
       <header class="terms-card__head"><span>05</span><h2 id="payment">Payment and refunds</h2></header>
       <div class="terms-card__body">
-        <p>The Fund page obtains the active payment rails, limits, funding markup, confirmation depth, and exact quote from the running service. The exact coin amount incorporates that markup and locks the coin/USD rate for that order.</p>
+        <p>The Fund page obtains the available payment methods, limits, funding fee, confirmation requirements, and exact quote from the running service. The exact coin amount incorporates that fee and locks the coin/USD rate for that order.</p>
         <div class="payment-grid">
-          <section><h3>Before paying</h3><p>Use the displayed single-use address once. Send the exact quoted amount in one transaction before the pay-by time. Confirmation timing depends on the chosen network and the live requirement shown in the quote.</p></section>
-          <section><h3>What gets credited</h3><p>The system automatically credits the first qualifying payment it detects for an order. Credit is proportional to the amount received against the locked quote, so underpayment credits less and overpayment may credit more.</p></section>
-          <section><h3>Do not reuse</h3><p>A split, corrective, late, or later payment to the same address is not a new top-up and may not be automatically credited. Once payment is detected, do not resend. Create a fresh order for another top-up.</p></section>
+          <section><h3>Before paying</h3><p>Use the displayed address or Lightning invoice once, paying the exact quoted amount before the deadline. For Monero and on-chain Bitcoin, send one transaction and follow the confirmation requirement shown in the quote. For Lightning, use a Lightning wallet and wait for invoice settlement and credit delivery.</p></section>
+          <section><h3>What gets credited</h3><p>The system automatically credits the first qualifying payment it detects for an order, in proportion to the amount received against the locked quote. For Monero and on-chain Bitcoin, underpayment credits less and overpayment may credit more. Lightning requires a settled invoice with at least the quoted amount; a pending or partial payment does not receive credit.</p></section>
+          <section><h3>Do not reuse</h3><p>A split, corrective, late, or later payment to the same address is not a new top-up and may not be automatically credited. Do not reuse a Lightning invoice. Once payment is detected or your wallet reports it as pending, check its status instead of paying again. Create a fresh order for another top-up.</p></section>
         </div>
         <h3>Refunds and redemption</h3>
         <p>Crypto transfers are generally irreversible. nullsink credit is API-use credit, not cash, stored value redeemable for cash, or a transferable asset. Subject to rights that applicable law does not allow these terms to exclude, payments, credited balances, and unused credit are not refundable. nullsink may correct a demonstrated crediting error at its discretion or where law requires. After the privacy lifecycle removes a payment-to-key link, nullsink may be unable to reconstruct it.</p>

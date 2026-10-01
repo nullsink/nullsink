@@ -10,7 +10,7 @@ interface Props {
 }
 
 const { model, provider, includesOneHour } = Astro.props;
-const executionLabel = provider.trust === "sealed" ? "TEE-hosted" : "First-party API";
+const executionLabel = provider.trust === "sealed" ? "TEE-hosted" : "Model provider API";
 const weightsLabel = provider.source === "open-weight" ? "Open-weight models" : "Proprietary models";
 const search = [
   model.id,

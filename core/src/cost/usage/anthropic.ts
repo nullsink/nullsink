@@ -1,20 +1,47 @@
 // Anthropic usage adapter: extracts {model, usage} from an Anthropic response so we can price it. Two
 // shapes — a buffered JSON body (extractUsage) and an incremental SSE stream (streamUsageScanner). Both
-// read ONLY these meta fields — never the completion content — and store none of it.
+// retain only numeric usage and character counts, never completion content.
 import type { Usage } from "../pricing";
-import type { Metered, UsageScanner } from "./types";
+import { estimateTokensFromChars, isUsageCount, type Metered, type UsageScanner } from "./types";
+
+// message_delta may omit or null input/cache fields already supplied by message_start. Cache totals
+// are nullable in either shape; initial input and every output count are required numbers. Validate the
+// complete snapshot before replacing any previously observed evidence.
+function parseAnthropicUsage(u: any, previous?: Usage): Usage | null {
+  if (!u || typeof u !== "object" || Array.isArray(u)) return null;
+  if (u.cache_creation != null && (typeof u.cache_creation !== "object" || Array.isArray(u.cache_creation))) return null;
+  const usage = {
+    input_tokens: u.input_tokens ?? previous?.input_tokens,
+    output_tokens: u.output_tokens,
+    cache_creation_input_tokens: u.cache_creation_input_tokens ?? previous?.cache_creation_input_tokens ?? 0,
+    cache_creation_1h_input_tokens: u.cache_creation?.ephemeral_1h_input_tokens === undefined ? previous?.cache_creation_1h_input_tokens ?? 0 : u.cache_creation.ephemeral_1h_input_tokens,
+    cache_read_input_tokens: u.cache_read_input_tokens ?? previous?.cache_read_input_tokens ?? 0,
+  };
+  return Object.values(usage).every(isUsageCount) ? usage : null;
+}
+
+// Do not waive separately reported work if new multi-attempt/server-tool modes are admitted later.
+function noAdditionalWork(u: any): boolean {
+  if (u?.iterations != null && (!Array.isArray(u.iterations) || u.iterations.length > 0)) return false;
+  return [u?.server_tool_use, u?.output_tokens_details].every((details) => details == null
+    || (typeof details === "object" && !Array.isArray(details) && Object.values(details).every((count) => count === 0)));
+}
+
+function emptyMessage(message: any): boolean {
+  return message?.type === "message" && message.role === "assistant" && Array.isArray(message.content) && message.content.length === 0;
+}
 
 // Non-streaming path: the body is one JSON object carrying top-level model + usage.
 export function extractUsage(text: string): Metered {
   try {
     const obj = JSON.parse(text);
-    if (obj?.model && obj?.usage) {
-      const u = obj.usage;
-      // Normalize Anthropic's nested 1-hour cache-write slice (usage.cache_creation.ephemeral_1h_input_tokens)
-      // to the flat field priceUsage prices at 2× — the SAME shape the streaming scanner below produces, so
-      // both paths agree. Absent → 0 (no 1h writes, or a non-Anthropic shape). The flat total
-      // (cache_creation_input_tokens) is already top-level on the usage object and passes through verbatim.
-      return { model: obj.model, usage: { ...u, cache_creation_1h_input_tokens: u.cache_creation?.ephemeral_1h_input_tokens ?? 0 }, evidence: "reported" };
+    const usage = parseAnthropicUsage(obj?.usage);
+    if (typeof obj?.model === "string" && obj.model.trim() && usage) {
+      // Upfront classifier refusals report input/cache counters but Anthropic does not charge them.
+      // Partial refusals and ordinary zero-output replies still use normal pricing.
+      // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#what-a-refusal-looks-like
+      const unbilled = emptyMessage(obj) && obj.stop_reason === "refusal" && usage.output_tokens === 0 && noAdditionalWork(obj.usage);
+      return { model: obj.model, usage, evidence: "reported", ...(unbilled ? { unbilled: "upfront_refusal" as const } : {}) };
     }
   } catch {}
   return null;
@@ -23,15 +50,24 @@ export function extractUsage(text: string): Metered {
 // Streaming path: usage is split across SSE events. `message_start` carries the model and input/cache
 // tokens (plus an initial output_tokens); each `message_delta` restates the running cumulative
 // output_tokens, final value in the last delta before `message_stop`. Feed raw decoded chunks as they
-// pass to the client, then read result() at the end (clean close → exact) or at a client disconnect
-// (partial — bills the last total seen; the up-front hold covers the rest). Every event's `data:`
+// pass to the client, then read result() at termination. Final usage is exact even before message_stop;
+// otherwise use the greater of reported output and delivered-output estimate. Every event's `data:`
 // payload self-identifies via `.type`, so we dispatch on that and ignore SSE `event:` lines entirely.
 export function streamUsageScanner(): UsageScanner {
   let buf = "";
   let model: string | null = null;
   let usage: Usage | null = null;
-  // saw an `error` event → upstream failed. Any provider-reported usage already observed remains billable;
-  // the handler classifies it as a partial rather than a clean serve.
+  let contentChars = 0;
+  let finalDelta = false;
+  let terminalUsage = false;
+  let complete = false;
+  let emptyStart = false;
+  let sawStart = false;
+  let sawContent = false;
+  let additionalWork = false;
+  let malformedFrame = false;
+  let terminalStopReason: string | null = null;
+  // An error event marks the serve partial; it cannot change billing evidence from a completed message.
   let errored = false;
 
   return {
@@ -49,34 +85,46 @@ export function streamUsageScanner(): UsageScanner {
         try {
           evt = JSON.parse(payload);
         } catch {
+          if (!complete) malformedFrame = true; // Cannot establish that malformed forwarded data contained no output.
           continue; // ignore an unparseable frame rather than abort billing
         }
         if (evt?.type === "error") errored = true; // upstream error event (e.g. overloaded) → partial/refund at settle
-        if (evt?.type === "message_start" && evt.message?.usage) {
-          if (typeof evt.message.model === "string") model = evt.message.model;
-          const u = evt.message.usage;
-          usage = {
-            input_tokens: u.input_tokens ?? 0,
-            output_tokens: u.output_tokens ?? 0,
-            cache_creation_input_tokens: u.cache_creation_input_tokens ?? 0,
-            // 1-hour cache-write slice (nested under cache_creation) → flat field, billed at 2×. The buffered
-            // extractor lifts the same nested path so both shapes agree. Absent → 0.
-            cache_creation_1h_input_tokens: u.cache_creation?.ephemeral_1h_input_tokens ?? 0,
-            cache_read_input_tokens: u.cache_read_input_tokens ?? 0,
-          };
-        } else if (evt?.type === "message_delta" && evt.usage && usage) {
-          // Deltas carry cumulative output_tokens; newer APIs sometimes restate input/cache too.
-          const u = evt.usage;
-          if (typeof u.output_tokens === "number") usage.output_tokens = u.output_tokens;
-          if (typeof u.input_tokens === "number") usage.input_tokens = u.input_tokens;
-          if (typeof u.cache_creation_input_tokens === "number")
-            usage.cache_creation_input_tokens = u.cache_creation_input_tokens;
-          // Restate the 1-hour slice too, in lockstep with the flat total above, so a delta that re-reports
-          // the cache totals can't leave the 1h sub-count stale against an updated total.
-          if (typeof u.cache_creation?.ephemeral_1h_input_tokens === "number")
-            usage.cache_creation_1h_input_tokens = u.cache_creation.ephemeral_1h_input_tokens;
-          if (typeof u.cache_read_input_tokens === "number")
-            usage.cache_read_input_tokens = u.cache_read_input_tokens;
+        if (complete) continue;
+        // Content presence is independent of estimated text length and of usage arrival order. A tool,
+        // redacted thought, signature, or unfamiliar content block must never look like an empty refusal.
+        if (typeof evt?.type === "string" && evt.type.startsWith("content_block_")) sawContent = true;
+        if (evt?.type === "message_start") {
+          emptyStart = !sawStart && emptyMessage(evt.message);
+          sawStart = true;
+          additionalWork ||= !noAdditionalWork(evt.message?.usage);
+        }
+        if (evt?.type === "message_delta") additionalWork ||= !noAdditionalWork(evt.usage);
+        if (evt?.type === "message_start" && !usage) {
+          const parsed = parseAnthropicUsage(evt.message?.usage);
+          if (parsed && typeof evt.message?.model === "string" && evt.message.model.trim()) {
+            model = evt.message.model;
+            usage = parsed;
+          }
+        } else if (evt?.type === "message_delta" && usage) {
+          const parsed = parseAnthropicUsage(evt.usage, usage);
+          finalDelta = !!parsed && parsed.output_tokens! >= usage.output_tokens!;
+          terminalStopReason = null;
+          if (finalDelta) {
+            usage = parsed;
+            // A stop reason makes this usage final even if transport ends before message_stop.
+            terminalUsage ||= typeof evt.delta?.stop_reason === "string" && evt.delta.stop_reason.trim().length > 0;
+            if (typeof evt.delta?.stop_reason === "string") terminalStopReason = evt.delta.stop_reason;
+          }
+        } else if (evt?.type === "content_block_delta" && usage) {
+          const d = evt.delta;
+          const text = d?.type === "text_delta" ? d.text : d?.type === "thinking_delta" ? d.thinking : d?.type === "input_json_delta" ? d.partial_json : undefined;
+          if (typeof text === "string" && text.length > 0) {
+            contentChars += text.length;
+            finalDelta = false;
+            terminalUsage = false;
+          }
+        } else if (evt?.type === "message_stop" && finalDelta && !errored) {
+          complete = true;
         }
       }
     },
@@ -84,7 +132,18 @@ export function streamUsageScanner(): UsageScanner {
     // Snapshot for billing. null until a message_start with usage is seen → caller full-refunds,
     // mirroring extractUsage's "2xx without parseable usage" path.
     result(): Metered {
-      return model && usage ? { model, usage, evidence: "reported" } : null;
+      if (!model || !usage) return null;
+      // A final refusal delta is enough evidence even if the caller cancels before message_stop. Keep
+      // the reported counters so this known-free response cannot fall into the no-usage input floor.
+      // Completion freezes that evidence; subsequent errors affect outcome metrics, not the price.
+      if (emptyStart && !sawContent && !additionalWork && !malformedFrame && (!errored || complete) && finalDelta && terminalStopReason === "refusal" && usage.output_tokens === 0) {
+        return { model, usage: { ...usage }, evidence: "reported", unbilled: "upfront_refusal" };
+      }
+      const estimatedOutput = estimateTokensFromChars(contentChars);
+      if (!complete && !terminalUsage && estimatedOutput > usage.output_tokens!) {
+        return { model, usage: { ...usage, output_tokens: estimatedOutput }, evidence: "estimated" };
+      }
+      return { model, usage: { ...usage }, evidence: "reported" };
     },
     errored: () => errored,
   };

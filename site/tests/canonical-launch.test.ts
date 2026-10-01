@@ -9,6 +9,7 @@ const pages = [
   ["fund", "fund", "fund"],
   ["models", "models", "models"],
   ["docs", "api", "api"],
+  ["trust", "trust", "legal"],
   ["privacy", "privacy", "legal"],
   ["terms", "terms", "legal"],
   ["not-found", "404", "not-found"],
@@ -18,12 +19,14 @@ const source = (relative: string) => readFileSync(new URL(relative, import.meta.
 
 describe("canonical terminal launch architecture", () => {
   test("has one canonical route contract for the launch surface", () => {
-    expect(launchRoutes.map(({ id }) => id)).toEqual(["home", "fund", "models", "docs", "privacy", "terms"]);
+    expect(launchRoutes.map(({ id }) => id)).toEqual(["home", "fund", "models", "docs", "guides", "trust", "privacy", "terms"]);
     expect(Object.fromEntries(launchRoutes.map((route) => [route.id, route.canonicalHref]))).toEqual({
       home:"/",
       fund:"/fund/",
       models:"/models/",
       docs:"/api/",
+      guides:"/guides/",
+      trust:"/trust/",
       privacy:"/privacy/",
       terms:"/terms/",
     });
@@ -53,12 +56,11 @@ describe("canonical terminal launch architecture", () => {
     expect(layout).toContain('route.canonicalHref');
     expect(layout).toContain('currentPrimary === route.id ? "page"');
     expect(layout).toContain('currentFooter === route.id ? "page"');
-    expect(layout).toContain('content={noindex ? "noindex,nofollow" : "index,follow"}');
+    expect(layout).toContain('content={noindex ? "noindex,nofollow" : "index,follow,max-image-preview:large"}');
     expect(layout).toContain("const canonical = !noindex");
     expect(layout).toContain('href="/favicon.svg"');
     expect(layout).toContain('href="/favicon.ico"');
     expect(layout).toContain('href="/apple-touch-icon.png"');
-    expect(layout).toContain('new URL("/og.png", Astro.site)');
     expect(layout).toContain('name="twitter:card" content="summary_large_image"');
     expect(layout).toContain('const version = `v${corePackage.version}`');
     expect(`v${corePackage.version}`).toMatch(/^v\d+\.\d+\.\d+$/);

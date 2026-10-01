@@ -8,13 +8,16 @@
 import type { Incoming } from "../rails/types";
 import type { OrdersStore } from "./orders";
 
-export type SettleConfig = {
+export type SettlementConfig = {
   scale: number; // rail atomic-units per whole coin (PayRail.scale) — for booking gross USD at the locked rate
   asset: string; // rail name (PayRail.name) — booked on the sale row so the books label + render each coin
-  rail?: string; // which rail's orders to settle — scopes every pending_orders read/reap below to one rail,
+  rail?: string; // which rail's orders to settle — scopes every pending_orders read below to one rail,
   // so a concurrent rail's same-index orders are never read or reaped on this rail's tick. Defaults to
   // "monero" (and is normally == asset). The poller passes one settle() call per active rail, each its own.
-  backstopMs: number; // absolute safety horizon — reap ANY order older than this (paid-but-stuck included)
+};
+
+export type SettleConfig = SettlementConfig & {
+  backstopMs: number; // on-chain safety horizon — reap ANY order older than this (paid-but-stuck included)
   unfundedReapMs?: number; // optional shorter horizon — reap an order never seen with incoming (durably,
   // via pending_orders.seen_at); = quoted expires_at + a confirmation grace. Unset → only backstopMs applies.
 };
@@ -27,15 +30,18 @@ export type SettleConfig = {
 // loop runs each rail's settle to completion before the next begins, so two rails can never interleave
 // mid-settle on the shared store (no double-enqueue, no lost reap). Adding an await here would break that —
 // a regression test asserts settle()'s return is not a thenable.
-export function settle(
+export function settlePayments(
   inbounds: Incoming[],
   orders: OrdersStore,
   now: number,
-  cfg: SettleConfig,
+  cfg: SettlementConfig,
 ): number {
-  const rail = cfg.rail ?? "monero"; // rail-scope all reads/reaps below (see SettleConfig.rail)
+  const rail = cfg.rail ?? "monero";
+  const validAmount = (amount: number) => Number.isSafeInteger(amount) && amount >= 0;
+  const invalidAmount = (): never => { throw new Error("invalid settlement amount"); };
+  if (!validAmount(cfg.scale) || cfg.scale === 0) invalidAmount();
   const open = new Map(orders.openOrders(rail).map((o) => [o.order_index, o]));
-  let enqueued = 0;
+  const seen = new Set<number>();
 
   // Aggregate creditable inbounds by the rail's idempotency key. The rail returns one entry per output,
   // and several can share a key (Monero: outputs of one tx to the same subaddress), so we sum per key and
@@ -43,27 +49,43 @@ export function settle(
   // guard). Only `final` inbounds for an open order are credited; the rest still count as activity above.
   const groups = new Map<string, { orderIndex: number; amount: number }>();
   for (const t of inbounds) {
+    if (!open.has(t.orderIndex)) continue; // no open order for this index (settled/unknown)
+    if (!validAmount(t.amount)) invalidAmount();
     // Record the sighting durably, BEFORE anything can reap. Every inbound counts, final or not: a
     // still-confirming output still means "someone is paying this". Write-once, so re-observing the same
     // deposit on every tick costs nothing. Gates REAPING only — crediting still requires `final` — so a
     // sighting can't be abused into a credit; worst a dust send buys is one order lingering to the backstop.
-    orders.markSeen(t.orderIndex, rail, now);
+    seen.add(t.orderIndex);
     if (!t.final) continue;
-    if (!open.has(t.orderIndex)) continue; // no open order for this index (settled/unknown)
     const g = groups.get(t.idempotencyKey);
-    if (g) g.amount += t.amount;
+    if (g) {
+      if (g.orderIndex !== t.orderIndex || !validAmount(g.amount + t.amount)) invalidAmount();
+      g.amount += t.amount;
+    }
     else groups.set(t.idempotencyKey, { orderIndex: t.orderIndex, amount: t.amount });
   }
 
+  // Validate the complete batch before any money write. An unsafe result leaves every mapping intact
+  // and throws before the on-chain wrapper can reap; the next authoritative poll can recover it.
+  const bookings = [];
   for (const [key, g] of groups) {
     const o = open.get(g.orderIndex);
-    if (!o || o.expected_atomic <= 0) continue;
+    if (!o) continue;
+    if (!validAmount(o.expected_atomic) || o.expected_atomic === 0 || !validAmount(o.credit_micros) ||
+      !Number.isFinite(o.rate_usd) || o.rate_usd < 0) invalidAmount();
     // Credit proportional to coin received vs. the locked expectation. Multiply credit_micros by the
     // ratio — never amount × credit_micros, which would overflow Number for large atomics.
     const share = Math.round(o.credit_micros * (g.amount / o.expected_atomic));
     // Gross USD at the order's LOCKED rate (cfg.scale = rail atomic scale) so the books don't drift if MARGIN
     // changes. The revenue row carries only {when, coin atomic, usd_credited, usd_gross} — no hash/index.
     const grossMicros = Math.round((g.amount / cfg.scale) * o.rate_usd * 1_000_000);
+    if (!validAmount(share) || !validAmount(grossMicros)) invalidAmount();
+    bookings.push({ key, g, o, share, grossMicros });
+  }
+
+  for (const orderIndex of seen) orders.markSeen(orderIndex, rail, now);
+  let enqueued = 0;
+  for (const { key, g, o, share, grossMicros } of bookings) {
     // Enqueue the credit + book the sale + close the order in ONE pending.db transaction (see
     // orders.commitSettlement). The credit is delivered to the balance ledger asynchronously by the sender
     // (credit-sender.ts), idempotent per `key` — so this stays synchronous and the money-critical step is a
@@ -72,6 +94,15 @@ export function settle(
     if (orders.commitSettlement(key, o.hash, share, now, { asset: cfg.asset, assetAtomic: g.amount, scale: cfg.scale, grossMicros }, o.order_index, rail))
       enqueued++;
   }
+  return enqueued;
+}
+
+// Address rails retain their existing age-based cleanup. Lightning uses settlePayments directly and
+// removes only invoices the authenticated receiver has canceled; a local clock cannot retire them.
+export function settle(inbounds: Incoming[], orders: OrdersStore, now: number, cfg: SettleConfig): number {
+  const rail = cfg.rail ?? "monero";
+  if (rail === "lightning") throw new Error("Lightning requires invoice-specific cleanup");
+  const enqueued = settlePayments(inbounds, orders, now, cfg);
 
   // Absolute safety backstop: drop everything past the long horizon, including a paid-but-never-confirmed
   // order (a dropped pool tx) the fast-reaper would otherwise keep sparing.

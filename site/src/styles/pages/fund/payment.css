@@ -134,6 +134,16 @@
   user-select: all;
 }
 
+[data-payment-kind="lightning_invoice"] .quote-cell--address code {
+  max-height: 8em;
+  overflow-y: auto;
+}
+
+[data-payment-kind="lightning_invoice"] .quote-facts,
+[data-payment-kind="lightning_invoice"] .fund-detected__grid {
+  grid-template-columns: 1fr;
+}
+
 .quote-cell strong {
   user-select: all;
 }

@@ -50,6 +50,9 @@ function workspace() {
     join(bin, "id"),
     `#!/bin/sh
 if [ "$#" -eq 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi
+if [ "$#" -eq 1 ] && [ "$1" = nullsink-backup-upload ]; then
+  [ "\${FAKE_UPLOAD_INSTALLED:-0}" = 1 ]; exit $?
+fi
 exec /usr/bin/id "$@"
 `,
   );
@@ -172,8 +175,16 @@ PAY_RAILS=bitcoin,monero
 BITCOIN_RPC_URL=http://10.0.0.2:8332/wallet/nullsink
 BITCOIN_RPC_USER=rpc-user
 BITCOIN_RPC_PASSWORD=wallet-secret
+LIGHTNING_ADMISSION_ENABLED=false
+LND_REST_URL=https://10.0.0.2:8080
+LND_IDENTITY_PUBKEY=receiver-identity
+LND_NETWORK=signet
+LND_TLS_CERT_PATH=/etc/nullsink-lightning/tls.cert
+LND_MACAROON_PATH=/etc/nullsink-lightning/receiver.macaroon
 BACKUP_AGE_RECIPIENT=age1recipient
 BACKUP_KEEP=84
+BACKUP_PUSH_CMD=
+BACKUP_PUSH_ALLOW_PLAINTEXT=0
 NULLSINK_DOMAIN=nullsink.example
 TELEGRAM_BOT_TOKEN=alert-secret
 `,
@@ -200,8 +211,15 @@ TELEGRAM_BOT_TOKEN=alert-secret
   expect(paymentsEnv).toContain("BITCOIN_RPC_PASSWORD=wallet-secret");
   expect(paymentsEnv).not.toContain("ANTHROPIC_API_KEY");
   expect(backupEnv).toContain("BACKUP_AGE_RECIPIENT=age1recipient");
+  expect(backupEnv).not.toContain("BACKUP_PUSH_");
   expect(monitorEnv).toContain("TELEGRAM_BOT_TOKEN=alert-secret");
   expect(monitorEnv).not.toContain("BITCOIN_RPC_");
+  for (const setting of ["LIGHTNING_ADMISSION_ENABLED=false", "LND_REST_URL=https://10.0.0.2:8080",
+    "LND_IDENTITY_PUBKEY=receiver-identity", "LND_NETWORK=signet",
+    "LND_TLS_CERT_PATH=/etc/nullsink-lightning/tls.cert", "LND_MACAROON_PATH=/etc/nullsink-lightning/receiver.macaroon"]) {
+    expect(paymentsEnv).toContain(setting);
+    for (const other of [proxyEnv, backupEnv, monitorEnv]) expect(other).not.toContain(setting);
+  }
   for (const name of [
     "nullsink-proxy.env",
     "nullsink-payments.env",
@@ -302,6 +320,60 @@ test("service-isolation migration fails closed on an unclassified legacy setting
   expect(output).not.toContain("provider-secret");
   expect(existsSync(join(w.etc, "nullsink-proxy.env"))).toBe(false);
   expect(existsSync(join(w.etc, "nullsink-service-isolation.prepared"))).toBe(false);
+});
+
+test("upload-only publication survives migration and prepared-host setup reruns", () => {
+  const w = workspace();
+  seedQuietState(w.legacy);
+  writeFileSync(join(w.etc, "nullsink.env"), "BACKUP_AGE_RECIPIENT=age1recipient\n");
+  const encrypted = "backup-20260929T000000Z.tar.age";
+  const report = "report-20260929T000000Z.json";
+  const plaintext = "backup-20260928T000000Z.tar";
+  for (const name of [encrypted, report, plaintext]) {
+    writeFileSync(join(w.legacy, "backups", name), "fixture");
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = Bun.spawnSync(["bash", MIGRATION, "--prepare"], {
+      env: { ...migrationEnv(w), FAKE_UPLOAD_INSTALLED: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const output = result.stdout.toString() + result.stderr.toString();
+    expect(result.exitCode, output).toBe(0);
+    if (attempt === 1) expect(output).toContain("already prepared");
+    const backups = join(w.state, "nullsink-backup");
+    expect(statSync(backups).mode & 0o777).toBe(0o750);
+    expect(statSync(join(backups, encrypted)).mode & 0o777).toBe(0o640);
+    expect(statSync(join(backups, report)).mode & 0o777).toBe(0o640);
+    expect(statSync(join(backups, plaintext)).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(w.systemd, "backup.service.d", "export.conf"))).toBe(false);
+  }
+});
+
+test("service-isolation migration refuses a configured retired transfer without exposing it", () => {
+  const w = workspace();
+  seedQuietState(w.legacy);
+  const pushMarker = join(w.root, "push-called");
+  writeFileSync(
+    join(w.etc, "nullsink.env"),
+    'BACKUP_PUSH_CMD=: > "$FAKE_PUSH_MARKER"; echo private-transfer-destination\n',
+  );
+  const result = Bun.spawnSync(["bash", MIGRATION, "--prepare"], {
+    env: { ...migrationEnv(w), FAKE_PUSH_MARKER: pushMarker },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode).not.toBe(0);
+  expect(output).toContain("BACKUP_PUSH_CMD is retired");
+  expect(output).not.toContain("private-transfer-destination");
+  expect(existsSync(pushMarker)).toBe(false);
+  expect(existsSync(join(w.etc, "nullsink-backup.env"))).toBe(false);
+  expect(existsSync(join(w.etc, "nullsink-service-isolation.prepared"))).toBe(false);
+  expect(existsSync(join(w.state, "nullsink-proxy", "balances.db"))).toBe(false);
+  for (const unit of ["nullsink-proxy", "nullsink-payments", "backup.timer", "status-check.timer"]) {
+    expect(existsSync(join(w.systemdState, `${unit}.stopped`))).toBe(false);
+  }
 });
 
 test("Bitcoin label export is payments-owned data and remains best-effort", () => {

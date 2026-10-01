@@ -1,5 +1,5 @@
 // Pending orders: the transient map from a per-order receive address — identified by the rail's integer
-// index (Monero subaddress minor index / Bitcoin HD derivation index) — to the token hash it funds, plus
+// index (Monero subaddress minor index / Bitcoin HD derivation index / LND invoice add_index) — to the token hash it funds, plus
 // the expected coin amount and USD credit, and the address itself (the rail watches it; the buyer pays it).
 //
 // The ONLY place the payment↔token link lives, so it's deliberately a SEPARATE database from balances.db —
@@ -27,7 +27,15 @@ export type PendingOrder = {
   seen_at: number | null; // unix ms the rail FIRST reported any inbound for this order (final or not), else
   // NULL. Durable "someone is paying this" memory: it is what spares the order from the unfunded fast-reap,
   // across process restarts. See settle.ts.
+  payment_ref: string | null; // Lightning payment hash; address rails leave this NULL.
+  expires_at: number | null; // Actual absolute invoice expiry from LND, in unix ms.
 };
+
+export type NewPendingOrder = Omit<PendingOrder, "seen_at" | "payment_ref" | "expires_at"> &
+  Partial<Pick<PendingOrder, "payment_ref" | "expires_at">>;
+
+// Provisional qualification bound; measure polling at this cap before launch and lower it if needed.
+export const MAX_LIGHTNING_OPEN_ORDERS = 50;
 
 // Build a pending-orders store bound to one SQLite path. The composition root calls openOrderStore(path);
 // tests call openOrderStore(":memory:") for an isolated store per case (prepared statements close over
@@ -47,8 +55,16 @@ export function openOrderStore(path: string) {
   created_at      INTEGER NOT NULL,
   rate_usd        REAL NOT NULL DEFAULT 0,
   seen_at         INTEGER,
+  payment_ref     TEXT,
+  expires_at      INTEGER,
   PRIMARY KEY (rail, order_index)
 )`);
+
+  // Additive migration: existing address orders keep their original timing and lookup semantics.
+  const columns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(pending_orders)").all().map((c) => c.name));
+  if (!columns.has("payment_ref")) db.run("ALTER TABLE pending_orders ADD COLUMN payment_ref TEXT");
+  if (!columns.has("expires_at")) db.run("ALTER TABLE pending_orders ADD COLUMN expires_at INTEGER");
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_payment_ref ON pending_orders (rail, payment_ref) WHERE payment_ref IS NOT NULL");
 
   // A token's hash can have an open order (the /order-status + balance-page-resume lookup path). One
   // hash → at most a few in-flight orders, but the table is keyed by order_index, so index the hash for
@@ -95,8 +111,9 @@ export function openOrderStore(path: string) {
   // TOCTOU a bare check-then-insert leaves open across the rate/wallet awaits. The COUNT spans ALL rails:
   // MAX_OPEN_ORDERS is a deliberately GLOBAL cap (a shared DoS bound), not per-rail.
   const tryInsertStmt = db.query(
-    "INSERT INTO pending_orders (rail, order_index, address, hash, expected_atomic, credit_micros, received_atomic, created_at, rate_usd) " +
-      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM pending_orders) < ?",
+    "INSERT INTO pending_orders (rail, order_index, address, hash, expected_atomic, credit_micros, received_atomic, created_at, rate_usd, payment_ref, expires_at) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM pending_orders) < ? " +
+      "AND (? <> 'lightning' OR (SELECT COUNT(*) FROM pending_orders WHERE rail = 'lightning') < ?)",
   );
   const openStmt = db.query<PendingOrder, []>("SELECT * FROM pending_orders");
   const openByRailStmt = db.query<PendingOrder, [string]>("SELECT * FROM pending_orders WHERE rail = ?");
@@ -110,6 +127,9 @@ export function openOrderStore(path: string) {
   );
   const byHashAddrStmt = db.query<PendingOrder, [string, string]>(
     "SELECT * FROM pending_orders WHERE hash = ? AND address = ? LIMIT 1",
+  );
+  const byHashRefStmt = db.query<PendingOrder, [string, string]>(
+    "SELECT * FROM pending_orders WHERE rail = 'lightning' AND hash = ? AND payment_ref = ? LIMIT 1",
   );
   const countStmt = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM pending_orders");
   const markSeenStmt = db.query<never, [number, string, number]>(
@@ -154,9 +174,16 @@ export function openOrderStore(path: string) {
   // only sheds the bulk before the wallet round-trip.
   // `seen_at` is absent from the input by construction: a brand-new order has never been seen paying. It
   // back-fills NULL and only settle()'s markSeen ever sets it.
-  function tryAddOrder(o: Omit<PendingOrder, "seen_at">, maxOpen: number): boolean {
+  function tryAddOrder(o: NewPendingOrder, maxOpen: number): boolean {
+    if (o.rail === "lightning" &&
+      (typeof o.payment_ref !== "string" || !/^[0-9a-f]{64}$/.test(o.payment_ref) ||
+        !Number.isSafeInteger(o.expires_at) || (o.expires_at ?? 0) <= 0))
+      throw new Error("invalid Lightning order metadata");
+    // Keep at least one slot available for the address rails, even with a small global ceiling.
+    const lightningCap = Math.min(MAX_LIGHTNING_OPEN_ORDERS, maxOpen - 1);
     return (
-      tryInsertStmt.run(o.rail, o.order_index, o.address, o.hash, o.expected_atomic, o.credit_micros, o.received_atomic, o.created_at, o.rate_usd, maxOpen)
+      tryInsertStmt.run(o.rail, o.order_index, o.address, o.hash, o.expected_atomic, o.credit_micros, o.received_atomic, o.created_at, o.rate_usd,
+        o.payment_ref ?? null, o.expires_at ?? null, maxOpen, o.rail, lightningCap)
         .changes > 0
     );
   }
@@ -187,6 +214,11 @@ export function openOrderStore(path: string) {
   // property as above: a non-matching address is indistinguishable from a closed/never-existed order.
   function openOrderByHashAddress(hash: string, address: string): PendingOrder | null {
     return byHashAddrStmt.get(hash, address) ?? null;
+  }
+
+  // Invoice recovery uses the short payment hash, scoped to BOTH its key hash and Lightning rail.
+  function openOrderByHashPaymentRef(hash: string, paymentRef: string): PendingOrder | null {
+    return byHashRefStmt.get(hash, paymentRef) ?? null;
   }
 
   // Drop an order's row — on its first confirmed payment (pay-once) or a reap. Also drops the index→hash
@@ -289,7 +321,7 @@ export function openOrderStore(path: string) {
   }
 
   return {
-    db, tryAddOrder, openOrders, openCount, latestOpenOrderByHash, openOrderByHashAddress, removeOrder, purgeStale, markSeen,
+    db, tryAddOrder, openOrders, openCount, latestOpenOrderByHash, openOrderByHashAddress, openOrderByHashPaymentRef, removeOrder, purgeStale, markSeen,
     enqueueCredit, listUnackedCredits, unackedCreditCount, ackCredit, rearmLegacyAckedCredits, oldestUnackedCreditAt,
     recordRevenue, listRevenue, commitSettlement,
   };

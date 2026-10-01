@@ -30,6 +30,14 @@ export type HoldInput = {
 // converts it once to the standard bytes/4 billable estimate before it reaches any usage scanner.
 export type HoldResult = { micros: number; inputTokens: number; inputTokensSource: "counted" | "byte_bound" };
 
+export function isValidHoldResult(value: unknown): value is HoldResult {
+  if (value === null || typeof value !== "object") return false;
+  const hold = value as Partial<HoldResult>;
+  return typeof hold.micros === "number" && Number.isSafeInteger(hold.micros) && hold.micros >= 0
+    && typeof hold.inputTokens === "number" && Number.isSafeInteger(hold.inputTokens) && hold.inputTokens >= 0
+    && (hold.inputTokensSource === "counted" || hold.inputTokensSource === "byte_bound");
+}
+
 // Sync today; typed async-capable so a count_tokens estimator (one upstream round-trip) drops in without
 // touching the handler, which already awaits the result.
 export type HoldEstimator = (input: HoldInput) => HoldResult | Promise<HoldResult>;
@@ -166,7 +174,7 @@ export function makeCountTokensHold(opts: CountTokensHoldOptions): HoldEstimator
       const inputTokens = data?.input_tokens;
       // A gate-passing request always has ≥1 input token, so a 0/negative/NaN count is a bug not a tiny
       // prompt → fall back to the sound byte bound rather than trust a too-small hold.
-      if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens) || inputTokens < 1)
+      if (typeof inputTokens !== "number" || !Number.isSafeInteger(inputTokens) || inputTokens < 1)
         throw new Error(`count_tokens: bad input_tokens ${JSON.stringify(inputTokens)}`);
       const padded = Math.ceil(inputTokens * HOLD_INPUT_MARGIN) + HOLD_INPUT_PAD;
       // Cap at the byte bound (proven ceiling) so an absurd count can't inflate the hold beyond it. Return

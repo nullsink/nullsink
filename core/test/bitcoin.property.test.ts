@@ -40,19 +40,26 @@ test("createAddress throws BitcoinError when the derivation index can't be read"
   await expect(makeBitcoin({ ...CFG, fetchImpl }).createAddress()).rejects.toBeInstanceOf(BitcoinError);
 });
 
-test("incomingTransfers maps watched UTXOs: sats, txid:index key, final by confirmations, filters the rest", async () => {
+test("incomingTransfers includes unsafe zero-confirmation UTXOs as visible but non-final", async () => {
+  const calls: any[][] = [];
   const fetchImpl = router({
-    listunspent: () => [
-      { txid: "aa", vout: 0, address: "bc1a", label: "7", amount: 0.001, confirmations: 3 }, // final (>=3)
-      { txid: "bb", vout: 1, address: "bc1b", label: "8", amount: 0.1, confirmations: 1 }, // not final; 0.1 BTC rounds exactly
-      { txid: "cc", vout: 0, address: "bc1c", label: "9", amount: 0.01, confirmations: 10 }, // label 9 not watched → skipped
-    ],
+    listunspent: (params) => {
+      calls.push(params);
+      return [
+        { txid: "aa", vout: 0, address: "bc1a", label: "7", amount: 0.001, confirmations: 3 }, // final (>=3)
+        { txid: "bb", vout: 1, address: "bc1b", label: "8", amount: 0.1, confirmations: 1 }, // not final; 0.1 BTC rounds exactly
+        { txid: "dd", vout: 0, address: "bc1d", label: "10", amount: 0.002, confirmations: 0, safe: false }, // mempool, included by include_unsafe
+        { txid: "cc", vout: 0, address: "bc1c", label: "9", amount: 0.01, confirmations: 10 }, // label 9 not watched → skipped
+      ];
+    },
   });
   const { incomingTransfers } = makeBitcoin({ ...CFG, fetchImpl });
-  expect(await incomingTransfers([7, 8])).toEqual([
+  expect(await incomingTransfers([7, 8, 10])).toEqual([
     { orderIndex: 7, idempotencyKey: "bitcoin:aa:7", amount: 100_000, confirmations: 3, final: true },
     { orderIndex: 8, idempotencyKey: "bitcoin:bb:8", amount: 10_000_000, confirmations: 1, final: false },
+    { orderIndex: 10, idempotencyKey: "bitcoin:dd:10", amount: 200_000, confirmations: 0, final: false },
   ]);
+  expect(calls).toEqual([[0, 9_999_999, [], true]]);
 });
 
 test("two outputs of one tx to the same order share one idempotency key (settle aggregates them)", async () => {

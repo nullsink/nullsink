@@ -3,7 +3,8 @@
 // scoped to its own rail — and the open-order cap spans ALL rails (a global DoS bound, not per-rail).
 import { test, expect, afterEach } from "bun:test";
 import { unlinkSync } from "node:fs";
-import { openOrderStore } from "../src/ledger/orders";
+import { Database } from "bun:sqlite";
+import { MAX_LIGHTNING_OPEN_ORDERS, openOrderStore, type NewPendingOrder } from "../src/ledger/orders";
 
 const PENDING = "/tmp/nullsink-orders-pending.db";
 const rm = (p: string) => {
@@ -62,5 +63,85 @@ test("MAX_OPEN_ORDERS is a GLOBAL cap across rails: interleaved monero+bitcoin c
   expect(store.tryAddOrder(mk("bitcoin", 1), cap)).toBe(false); // count is 3, not < 3 → rejected (cap spans rails)
   expect(store.tryAddOrder(mk("monero", 2), cap)).toBe(false);
   expect(store.openCount()).toBe(3); // never overshot
+  store.db.close();
+});
+
+const invoiceOrder = (index = 1): NewPendingOrder => ({
+  rail: "lightning", order_index: index, address: "lnbcrt1invoice", hash: "key-hash",
+  expected_atomic: 1_000_000, credit_micros: 2_000_000, received_atomic: 0, created_at: 10_000,
+  rate_usd: 100_000, payment_ref: index.toString(16).padStart(64, "0"), expires_at: 910_000,
+});
+
+test("existing pending database migrates additively and preserves Lightning metadata across reopen", () => {
+  rm(PENDING);
+  const old = new Database(PENDING);
+  old.run(`CREATE TABLE pending_orders (
+    rail TEXT NOT NULL DEFAULT 'monero', order_index INTEGER NOT NULL, address TEXT NOT NULL,
+    hash TEXT NOT NULL, expected_atomic INTEGER NOT NULL, credit_micros INTEGER NOT NULL,
+    received_atomic INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+    rate_usd REAL NOT NULL DEFAULT 0, seen_at INTEGER, PRIMARY KEY (rail, order_index))`);
+  old.run("INSERT INTO pending_orders VALUES ('bitcoin', 1, 'bc1legacy', 'legacy-key', 1000, 2000000, 0, 10000, 100000, 20000)");
+  old.close();
+
+  const first = openOrderStore(PENDING);
+  expect(first.openOrders("bitcoin")).toEqual([expect.objectContaining({
+    address: "bc1legacy", hash: "legacy-key", seen_at: 20_000, payment_ref: null, expires_at: null,
+  })]);
+  expect(first.tryAddOrder(invoiceOrder(), 100)).toBe(true);
+  first.db.close();
+
+  const reopened = openOrderStore(PENDING);
+  expect(reopened.openOrders("bitcoin")[0]!.payment_ref).toBeNull();
+  expect(reopened.openOrders("lightning")).toEqual([expect.objectContaining(invoiceOrder())]);
+  expect(reopened.openOrderByHashPaymentRef("key-hash", invoiceOrder().payment_ref!)).not.toBeNull();
+  reopened.db.close();
+});
+
+test.each([
+  { payment_ref: undefined }, { payment_ref: null }, { payment_ref: "z".repeat(64) },
+  { payment_ref: "a".repeat(63) }, { expires_at: undefined }, { expires_at: null },
+  { expires_at: 0 }, { expires_at: -1 }, { expires_at: 1.5 }, { expires_at: Number.MAX_SAFE_INTEGER + 1 },
+])("Lightning metadata is required before insertion: %j", (patch) => {
+  const store = openOrderStore(":memory:");
+  expect(() => store.tryAddOrder({ ...invoiceOrder(), ...patch }, 100)).toThrow("invalid Lightning order metadata");
+  expect(store.openCount()).toBe(0);
+  store.db.close();
+});
+
+test("payment-ref lookup is scoped to the exact key and Lightning; invoice hashes cannot alias within a rail", () => {
+  const store = openOrderStore(":memory:");
+  const invoice = invoiceOrder();
+  store.tryAddOrder(invoice, 100);
+  store.tryAddOrder({ ...invoice, rail: "bitcoin", hash: "other-key", address: "bc1address" }, 100);
+  expect(store.openOrderByHashPaymentRef("key-hash", invoice.payment_ref!)?.rail).toBe("lightning");
+  expect(store.openOrderByHashPaymentRef("other-key", invoice.payment_ref!)).toBeNull();
+  expect(store.openOrderByHashPaymentRef("key-hash", "f".repeat(64))).toBeNull();
+  expect(() => store.tryAddOrder({ ...invoice, order_index: 2, hash: "another-key" }, 100)).toThrow();
+  expect(store.openCount()).toBe(2);
+  store.db.close();
+});
+
+test("Lightning's atomic ceiling holds across connections and leaves space for address rails", () => {
+  rm(PENDING);
+  const a = openOrderStore(PENDING);
+  const b = openOrderStore(PENDING);
+  for (let index = 1; index <= MAX_LIGHTNING_OPEN_ORDERS; index++)
+    expect((index % 2 ? a : b).tryAddOrder(invoiceOrder(index), 100)).toBe(true);
+  expect(a.tryAddOrder(invoiceOrder(51), 100)).toBe(false);
+  expect(b.tryAddOrder(invoiceOrder(52), 100)).toBe(false);
+  expect(b.tryAddOrder({ ...invoiceOrder(), rail: "bitcoin", payment_ref: null, expires_at: null }, 100)).toBe(true);
+  expect(a.openCount()).toBe(51);
+  a.db.close();
+  b.db.close();
+});
+
+test("a small global ceiling reserves one address slot and still caps the total", () => {
+  const store = openOrderStore(":memory:");
+  expect(store.tryAddOrder(invoiceOrder(), 1)).toBe(false);
+  expect(store.tryAddOrder(invoiceOrder(), 2)).toBe(true);
+  expect(store.tryAddOrder(invoiceOrder(2), 2)).toBe(false);
+  expect(store.tryAddOrder({ ...invoiceOrder(), rail: "bitcoin", payment_ref: null, expires_at: null }, 2)).toBe(true);
+  expect(store.tryAddOrder(invoiceOrder(2), 2)).toBe(false);
+  expect(store.openCount()).toBe(2);
   store.db.close();
 });

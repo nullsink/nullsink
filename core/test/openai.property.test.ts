@@ -36,7 +36,7 @@ function makeHandler(upstreamFetch: Upstream, over: Partial<HandlerDeps> = {}) {
     orders,
     upstreamFetch: upstreamFetch as typeof fetch,
     rails: new Map<string, RailView>([
-      ["monero", { name: "monero", createAddress: async () => ({ address: "8x", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a: string, amt: string) => `monero:${a}?tx_amount=${amt}` }],
+      ["monero", { name: "monero", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8x", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a: string, amt: string) => `monero:${a}?tx_amount=${amt}` }],
     ]),
     defaultRail: "monero",
     ...over,
@@ -449,7 +449,7 @@ test("gpt-5.6 chat buffered: cache_write_tokens bills at the cache-write rate, n
   expect(priceUsage("gpt-5.6", expected)).toBeGreaterThan(priceUsage("gpt-5.6", { input_tokens: 800, cache_read_input_tokens: 200, output_tokens: 100 })); // the surcharge is real money
 });
 
-test("gpt-5.6 Sol buffered: a mixed 272001-token prompt uses the long card and its counted hold covers settlement", async () => {
+test.each(["gpt-5.6-sol", "gpt-6.1-sol"])("%s buffered: a mixed 272001-token prompt uses the long card and its counted hold covers settlement", async (model) => {
   // OpenAI prompt_tokens INCLUDES cached + written slices. 100001 uncached + 100000 read + 72000 write
   // crosses the strictly-over-272K boundary by one token; the entire request, including output, is repriced.
   const usage = {
@@ -463,7 +463,7 @@ test("gpt-5.6 Sol buffered: a mixed 272001-token prompt uses the long card and i
     cache_creation_input_tokens: 72_000,
     output_tokens: 10_000,
   };
-  const long = pricedModels().find((m) => m.id === "gpt-5.6-sol")!.tiers![0]!;
+  const long = pricedModels().find((m) => m.id === model)!.tiers![0]!;
   const expectedLongCardCost = Math.floor(
     100_001 * long.input + 100_000 * long.cache_read + 72_000 * long.cache_write + 10_000 * long.output,
   );
@@ -474,18 +474,18 @@ test("gpt-5.6 Sol buffered: a mixed 272001-token prompt uses the long card and i
     return { micros: reserved, inputTokens: countedInput, inputTokensSource: "counted" };
   };
   const token = "pr_56sol_long";
-  const { handler, balances } = makeHandler(okChat("gpt-5.6-sol", usage), {
+  const { handler, balances } = makeHandler(okChat(model, usage), {
     openai: { apiKey: "real-openai-key", baseUrl: "https://openai.example", estimateHold },
   });
   fund(balances, token);
   const res = await handler(chatReq(token, {
-    model: "gpt-5.6-sol",
+    model,
     max_completion_tokens: 10_000,
     messages: [{ role: "user", content: "count supplied by the injected estimator" }],
   }));
 
   expect(res.status).toBe(200);
-  expect(priceUsage("gpt-5.6-sol", expectedUsage)).toBe(expectedLongCardCost);
+  expect(priceUsage(model, expectedUsage)).toBe(expectedLongCardCost);
   expect(reserved).toBeGreaterThanOrEqual(expectedLongCardCost);
   expect(debit(balances, token)).toBe(expectedLongCardCost);
 });
@@ -714,11 +714,8 @@ test("openai chat streaming: an error frame THEN a client disconnect still refun
 });
 
 test("off-card models are rejected at the gate, NOT re-admitted as their priced base via prefix-match", async () => {
-  // o3-deep-research and gpt-4o-audio-preview are excluded from prices.json, but findModel matches by
-  // prefix, so they resolve to priced `o3` / `gpt-4o` — without the isOffCardModel gate they would
-  // forward and bill at the base's TEXT token rates while the per-call web-search fee / audio token
-  // premium goes uncharged. Must reject (unsupported_model), on BOTH endpoints, before forwarding. The
-  // priced base `o3` itself must still be accepted (no over-rejection).
+  // Fee-bearing and audio variants must not inherit a base model's text-token card. Reject on both
+  // endpoints before forwarding, while retaining a positive control for the priced gpt-4o base.
   for (const model of ["o3-deep-research", "o4-mini-deep-research", "gpt-4o-audio-preview", "gpt-4o-mini-audio-preview", "gpt-4o-realtime-preview"]) {
     let reached = false;
     const { handler, balances } = makeHandler(async () => {
@@ -735,7 +732,27 @@ test("off-card models are rejected at the gate, NOT re-admitted as their priced 
   }
   // The priced base model is still accepted.
   const token = "pr_base";
-  const { handler, balances } = makeHandler(okChat("o3", { prompt_tokens: 10, completion_tokens: 10 }));
+  const { handler, balances } = makeHandler(okChat("gpt-4o", { prompt_tokens: 10, completion_tokens: 10 }));
   fund(balances, token);
-  expect((await handler(chatReq(token, { model: "o3", max_completion_tokens: 16, messages: [{ role: "user", content: "hi" }] }))).status).toBe(200);
+  expect((await handler(chatReq(token, { model: "gpt-4o", max_completion_tokens: 16, messages: [{ role: "user", content: "hi" }] }))).status).toBe(200);
+});
+
+test("excluded o-series models are neither listed nor forwarded on either OpenAI endpoint", async () => {
+  expect(pricedModels().filter((model) => model.provider === "openai" && /^o\d/.test(model.id))).toEqual([]);
+  let reached = false;
+  const { handler, balances } = makeHandler(async () => { reached = true; return new Response("unexpected"); });
+  const token = "pr_no_oseries";
+  fund(balances, token);
+  for (const id of ["o1", "o1-pro", "o3", "o3-mini", "o4-mini", "o4-mini-2025-04-16"]) {
+    for (const model of [id, `openai/${id}`]) {
+      const chat = await handler(chatReq(token, { model, max_completion_tokens: 16, messages: [{ role: "user", content: "hi" }] }));
+      const responses = await handler(responsesReq(token, { model, max_output_tokens: 16, input: "hi" }));
+      for (const response of [chat, responses]) {
+        expect(response.status, model).toBe(400);
+        expect((await response.json() as { error: { code: string } }).error.code, model).toBe("unsupported_model");
+      }
+    }
+  }
+  expect(reached).toBe(false);
+  expect(debit(balances, token)).toBe(0);
 });

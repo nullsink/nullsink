@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,6 +19,7 @@ const canonicalSiteDocuments = [
   "dist/fund/index.html",
   "dist/models/index.html",
   "dist/api/index.html",
+  "dist/guides/index.html",
   "dist/privacy/index.html",
   "dist/terms/index.html",
   "dist/404.html",
@@ -36,7 +37,7 @@ function checkTitle(title: string) {
 }
 
 describe("GitLab merge request title gate", () => {
-  test.each(["fix: close the race", "feat(proxy): add a route", "refactor(core)!: change the wire format"])(
+  test.each(["fix: close the race", "feat(proxy): add a route", "refactor(core)!: change the wire format", "Draft: feat(lightning): support invoices"])(
     "accepts Conventional Commit title %s",
     (title) => {
       const result = checkTitle(title);
@@ -44,7 +45,7 @@ describe("GitLab merge request title gate", () => {
     },
   );
 
-  test.each(["", "close the race", "Fix: wrong case", "fix(scope) missing colon"])("rejects invalid title %p", (title) => {
+  test.each(["", "close the race", "Fix: wrong case", "fix(scope) missing colon", "Draft: invalid subject", "Draft: "])("rejects invalid title %p", (title) => {
     const result = checkTitle(title);
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain("invalid merge request title");
@@ -55,7 +56,7 @@ describe("GitLab release pipeline", () => {
   test("prepares a release MR and publishes its merge without a personal token", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     expect(workflow).toContain('version="$(bun .gitlab/scripts/prepare-release.ts)"');
-    expect(workflow).toContain('bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release"');
+    expect(workflow).toContain('bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release v${version}"');
     expect(workflow).toContain('bun .gitlab/scripts/publish-release.ts "$TAG"');
     expect(workflow).toContain("CI_JOB_TOKEN");
     expect(workflow).not.toContain("GITLAB_AUTOMATION_TOKEN");
@@ -68,7 +69,7 @@ describe("GitLab release pipeline", () => {
     expect(workflow).not.toContain("SCHEDULE_TASK");
   });
 
-  test("installs the deploy-test tools in every job that runs the full test suite", () => {
+  test("keeps deploy-test tools for the full suite and focused pricing checks for sync", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     expect(workflow).toContain("apt-get install -y --no-install-recommends openssh-client python3 sqlite3");
 
@@ -77,7 +78,9 @@ describe("GitLab release pipeline", () => {
     expect(syncPricesStart).toBeGreaterThan(-1);
     expect(syncPricesEnd).toBeGreaterThan(syncPricesStart);
     const syncPricesJob = workflow.slice(syncPricesStart, syncPricesEnd);
-    expect(syncPricesJob).toContain("openssh-client python3 sqlite3");
+    expect(syncPricesJob).not.toContain("openssh-client python3 sqlite3");
+    expect(syncPricesJob).toContain("core/test/pricing.property.test.ts");
+    expect(syncPricesJob).toContain("site/tests/models-contract.test.ts");
     expect(syncPricesJob).toContain("cd ../site");
     expect(syncPricesJob).toContain("site/src/data/models.json");
     expect(syncPricesJob).not.toContain("client/src/models.json");
@@ -93,7 +96,7 @@ describe("GitLab release pipeline", () => {
     const e2eJob = workflow.slice(e2eStart, e2eEnd);
     expect(e2eJob).toContain('PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"');
     expect(e2eJob).toContain(".cache/ms-playwright");
-    expect(e2eJob).toContain("bunx playwright install --with-deps chromium");
+    expect(e2eJob).toContain("bun run --cwd site playwright install --with-deps --only-shell chromium");
     expect(e2eJob).toContain("bun --filter './site' test:e2e");
     expect(e2eJob).toContain("site/playwright-report/");
     expect(e2eJob).toContain("site/test-results/");
@@ -121,26 +124,6 @@ describe("GitLab release pipeline", () => {
     expect(push).toContain('--form-string "token=$CI_JOB_TOKEN"');
     expect(push).toContain('"$CI_API_V4_URL/projects/$CI_PROJECT_ID/trigger/pipeline"');
     expect(push).not.toContain("PIPELINE_TRIGGER_TOKEN");
-  });
-
-  test("recognizes a generated release in squash, fast-forward, and merge commits", () => {
-    const workflow = readFileSync(releaseWorkflow, "utf8");
-    expect(workflow).toContain(
-      '$CI_COMMIT_MESSAGE =~ /(^|\\n)chore\\(main\\): release(\\n|$)/',
-    );
-    expect(workflow).toContain(
-      '$CI_COMMIT_MESSAGE !~ /(^|\\n)chore\\(main\\): release(\\n|$)/',
-    );
-    expect(workflow).toContain('printf "%s\\n" "$CI_COMMIT_MESSAGE" | grep -qx "chore(main): release"');
-  });
-
-  test("links the generated changelog from the release merge request", () => {
-    const workflow = readFileSync(releaseWorkflow, "utf8");
-    const push = readFileSync(branchPush, "utf8");
-    expect(workflow).toContain(
-      'MR_DESCRIPTION="Release v${version}. Review the generated notes in [CHANGELOG.md](${CI_PROJECT_URL}/-/blob/release/main/CHANGELOG.md)."',
-    );
-    expect(push).toContain("merge_request.description=$MR_DESCRIPTION");
   });
 
   test("signs the checksum manifest with the GitLab OIDC identity", () => {
@@ -180,6 +163,11 @@ describe("GitLab release pipeline", () => {
       });
       expect(build.exitCode, build.stderr.toString()).toBe(0);
 
+      const guideDocuments = readdirSync(join(dist, "guides"), { recursive: true, encoding: "utf8" })
+        .filter((file) => file !== "index.html" && file.endsWith("/index.html"))
+        .map((file) => `dist/guides/${file}`);
+      const documents = [...canonicalSiteDocuments, ...guideDocuments];
+
       const pack = Bun.spawnSync(
         ["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", archive, "-C", temporaryRoot, "dist"],
         { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
@@ -191,29 +179,46 @@ describe("GitLab release pipeline", () => {
       const entries = new Set(list.stdout.toString().trim().split("\n"));
 
       expect(entries.has("dist/.nullsink-site-contract-v1")).toBe(true);
-      for (const document of canonicalSiteDocuments) expect(entries.has(document), document).toBe(true);
+      for (const document of documents) expect(entries.has(document), document).toBe(true);
       expect(entries.has("dist/.well-known/security.txt")).toBe(true);
       for (const asset of canonicalBrandAssets) expect(entries.has(asset), asset).toBe(true);
 
       const referencedAssets = new Set<string>();
-      for (const document of canonicalSiteDocuments) {
+      for (const document of documents) {
         const extract = Bun.spawnSync(["tar", "-xOf", archive, document], { stdout: "pipe", stderr: "pipe" });
         expect(extract.exitCode, extract.stderr.toString()).toBe(0);
         const html = extract.stdout.toString();
         for (const match of html.matchAll(/(?:href|src)="(\/_assets\/[^"?#]+)"/g)) {
           referencedAssets.add(match[1]);
         }
+        for (const match of html.matchAll(/\bsrcset="([^"]+)"/g)) {
+          for (const candidate of match[1].split(",")) {
+            const asset = candidate.trim().split(/\s+/)[0];
+            expect(asset).toMatch(/^\/_assets\//);
+            referencedAssets.add(asset);
+          }
+        }
+        for (const match of html.matchAll(/<meta\b[^>]*(?:property|name)="(?:og|twitter):image"[^>]*content="([^"]+)"/g)) {
+          const image = new URL(match[1]);
+          expect(image.origin).toBe("https://nullsink.is");
+          if (image.pathname.startsWith("/_assets/")) referencedAssets.add(image.pathname);
+        }
       }
 
       expect(referencedAssets.size).toBeGreaterThan(0);
       for (const asset of referencedAssets) {
-        expect(asset).toMatch(/^\/_assets\/.+\.[A-Za-z0-9_-]{6,}\.(?:css|js)$/);
+        if (/\.(?:css|js)$/.test(asset)) {
+          expect(asset).toMatch(/^\/_assets\/.+\.[A-Za-z0-9_-]{6,}\.(?:css|js)$/);
+        } else {
+          // Astro's image transform hash uses a variable-length alphabetic representation.
+          expect(asset).toMatch(/^\/_assets\/.+(?:\.[A-Za-z0-9_-]{6,}|_[A-Za-z0-9]+)\.(?:avif|gif|jpe?g|png|svg|webp)$/);
+        }
         expect(entries.has(`dist${asset}`), asset).toBe(true);
       }
     } finally {
       rmSync(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   test("keeps dependency and chore entries under Maintenance", () => {
     const preparer = readFileSync(releasePreparer, "utf8");

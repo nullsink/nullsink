@@ -1,11 +1,15 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures";
+import { publishedGuidePaths } from "./guide-helpers";
 
 const canonicalPages = [
   { path: "/", current: "Home" },
   { path: "/fund/", current: "Fund" },
   { path: "/models/", current: "Models" },
   { path: "/api/", current: "Docs" },
+  { path: "/guides/", current: "Articles" },
+  ...publishedGuidePaths.map((path) => ({ path, current: "Articles" })),
+  { path: "/trust/", current: "Trust model" },
   { path: "/privacy/", current: "Privacy" },
   { path: "/terms/", current: "Terms" },
 ] as const;
@@ -41,6 +45,7 @@ test.describe("canonical shell", () => {
       page.getByRole("link", { name: "Fund", exact: true }),
       page.getByRole("link", { name: "Models", exact: true }),
       page.getByRole("link", { name: "Docs", exact: true }),
+      page.getByRole("link", { name: "Articles", exact: true }),
     ];
     for (const link of expected) {
       await page.keyboard.press("Tab");
@@ -58,13 +63,13 @@ test.describe("canonical shell", () => {
 });
 
 test.describe("reflow and user preferences", () => {
-  for (const path of ["/", "/fund/", "/models/", "/api/", "/privacy/", "/terms/"] as const) {
+  for (const { path } of canonicalPages) {
     test(`${path} reflows without page-level overflow at 320px`, async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 780 });
       await page.goto(path);
       if (path === "/fund/") {
         await expect(page.locator("[data-amount-input]")).toBeEnabled();
-        await expect(page.locator("[data-rail-option]")).toHaveCount(2);
+        await expect(page.locator("[data-rail-options]")).toHaveAttribute("aria-busy", "false");
       }
       await expect.poll(() => page.evaluate(() =>
         document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
@@ -97,12 +102,12 @@ test.describe("reflow and user preferences", () => {
 });
 
 test.describe("accessibility smoke", () => {
-  for (const path of ["/", "/models/", "/api/", "/fund/", "/privacy/", "/terms/", "/definitely-missing-e2e/"] as const) {
+  for (const path of [...canonicalPages.map(({ path }) => path), "/definitely-missing-e2e/"]) {
     test(`${path} has no automated WCAG A/AA violations`, async ({ page }) => {
       await page.goto(path);
       if (path === "/fund/") {
         await expect(page.locator("[data-amount-input]")).toBeEnabled();
-        await expect(page.locator("[data-rail-option]")).toHaveCount(2);
+        await expect(page.locator("[data-rail-options]")).toHaveAttribute("aria-busy", "false");
       }
       const results = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])

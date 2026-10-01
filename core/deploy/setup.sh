@@ -37,7 +37,7 @@ todo() { PENDING+=("$1"); note "$1"; }                  # inline warning AND add
 # release WITHOUT editing this file (and without downgrading a box already past the default):
 # `sudo env RELEASE_TAG=vX.Y.Z deploy/setup.sh` — e.g. adding a setup-only component (the tinfoil-proxy
 # attestation sidecar) onto a newer box, or staging an RC.
-RELEASE_TAG="${RELEASE_TAG:-v1.15.3}"
+RELEASE_TAG="${RELEASE_TAG:-v1.24.0}"
 # All external dependency pins and verified installers live in lib.sh. setup.sh uses them for bootstrap;
 # upgrade-component.sh uses the same definitions for narrow day-two upgrades, so the two paths cannot drift.
 # --- Env/rail helpers. ---
@@ -267,7 +267,8 @@ step "Enabling timers (health check, four-hour backup)"
 #     (a NO-OP until TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are set — still logs to journald).
 #   - backup.timer runs deploy/backup.sh every four hours AS the service user: sqlite3 .backup of the explicit
 #     balance + payment DB paths, matched-pair validation, an aggregate-only report, optional age-encryption
-#     (BACKUP_AGE_RECIPIENT) + off-box push (BACKUP_PUSH_CMD), all configured in $BACKUP_ENV_FILE.
+#     (BACKUP_AGE_RECIPIENT), configured in $BACKUP_ENV_FILE. Off-box transfer uses a separate optional role
+#     (see backup-upload/README.md).
 #     Unset = local-only plaintext snapshots in /var/lib/nullsink-backup (status-check warns if the newest goes
 #     stale). Restore or TEST a backup with deploy/restore.sh (dry-run by default).
 enable_timers

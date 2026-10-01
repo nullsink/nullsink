@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import test from "node:test";
 import {
   cssRule,
@@ -41,12 +42,12 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.ok(source, "the page-scoped funding module is missing");
   assert.match(source, pageScriptPattern("fund"));
   assert.match(html, /Before you fund/);
-  assert.match(html, /<span class="rule-highlight rule-highlight--danger">Crypto payments are final<\/span> and generally non-refundable\./);
+  assert.match(html, /<span class="rule-highlight">Crypto payments are final<\/span> and generally non-refundable\./);
   assert.match(html, /<span class="rule-emphasis">Credit is for API use only<\/span>; it cannot be cashed out or moved to another key\./);
-  assert.match(html, /Each address is single-use; <span class="rule-emphasis">pay the full quoted amount in one transaction<\/span>\./);
-  assert.match(html, /<span class="rule-highlight rule-highlight--danger">Lose your key and you lose access to the credit<\/span>\./);
-  assert.match(html, /Confirmation time varies by coin and network conditions\./);
-  assert.equal(html.match(/rule-highlight--danger/g)?.length, 2, "only irreversible funding warnings should use the danger highlight");
+  assert.match(html, /Each address or invoice is single-use; <span class="rule-emphasis">pay the full quoted amount once<\/span>\./);
+  assert.match(html, /<span class="rule-highlight">Lose your key and you lose access to the credit<\/span>\./);
+  assert.match(html, /Payment time varies by method and network conditions\./);
+  assert.equal(html.match(/class="rule-highlight"/g)?.length, 2, "the two irreversible funding terms should retain their cobalt highlight");
   assert.doesNotMatch(html, /Arrow keys switch|terminal-rail-instructions/);
   assert.match(html, /data-rail-field aria-describedby="terminal-rail-hint"/);
   assert.match(html, /data-key-input type="password"/);
@@ -72,12 +73,8 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.ok(amountModulePosition >= 0 && amountModulePosition < amountOutputPosition && amountOutputPosition < railFieldPosition,
     "the amount, price preview, and rail chooser must retain their readable order");
   assert.match(html, /data-amount-presets hidden>[\s\S]*?class="sr-only">Preset credit amounts<\/span>[\s\S]*?role="group" aria-labelledby="terminal-amount-presets-label"/);
-  assert.match(html, /data-terms-input type="checkbox" form="terminal-setup-form"/);
-  const fundingRulesPosition = html.indexOf('class="funding-rules"');
-  const termsInputPosition = html.indexOf("data-terms-input", fundingRulesPosition);
-  const setupFormPosition = html.indexOf('id="terminal-setup-form"');
-  assert.ok(fundingRulesPosition >= 0 && fundingRulesPosition < termsInputPosition && termsInputPosition < setupFormPosition,
-    "terms consent must follow the summarized rules while remaining associated with the setup form");
+  assert.match(html, /data-rail-field[\s\S]*?data-terms-input type="checkbox"/);
+  assert.doesNotMatch(html, /data-terms-input[^>]*\sform=/);
   assert.doesNotMatch(html, /data-rail-select|<select id="fund-rail"/);
   assert.doesNotMatch(html, /No payment address yet/);
   assert.match(html, /<figure[^>]*data-payment-qr-panel[^>]*hidden>[\s\S]*?data-payment-qr-code/);
@@ -110,7 +107,7 @@ test("the funding route preserves the money-safe controller contract", async () 
     "price-total-group", "price-total", "price-message",
     "rail-field", "rail-options", "rail-hint", "terms-input", "fund-button",
     "recover-button", "setup-error", "generated-key", "toggle-key", "copy-key", "saved-input",
-    "continue-button", "save-error", "payable", "pay-title", "pay-intro", "expired-notice",
+    "continue-button", "save-error", "save-availability", "edit-from-save", "payable", "pay-title", "pay-intro", "expired-notice",
     "quote-amount", "quote-amount-value", "quote-unit", "quote-address", "quote-expiry", "quote-confirmations", "copy-amount",
     "copy-address", "wallet-link", "payment-qr-panel", "payment-qr-code",
     "detected-summary", "detected-relation", "detected-amount",
@@ -125,7 +122,9 @@ test("the funding route preserves the money-safe controller contract", async () 
   const bundleUrl = new URL(`../dist${source}`, import.meta.url);
   const bundle = await readFile(bundleUrl, "utf8");
   const file = await stat(bundleUrl);
-  assert.ok(file.size <= 32 * 1024, `funding JavaScript is ${file.size} bytes; budget is 32 KiB`);
+  // Invoice validation, availability refresh, saved-key repair, and bounded error recovery share this bundle.
+  assert.ok(file.size <= 43 * 1024, `funding JavaScript is ${file.size} bytes; budget is 43 KiB`);
+  assert.ok(gzipSync(bundle).length <= 14 * 1024, "funding JavaScript exceeds its 14 KiB gzip budget");
   assert.doesNotMatch(bundle, /https?:\/\//i);
   assert.doesNotMatch(bundle, /localStorage|sessionStorage|indexedDB|document\.cookie|sendBeacon|serviceWorker|Math\.random/);
 
@@ -161,13 +160,14 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundCss, /\.fund-price-preview\s*\{[^}]*display:\s*grid[^}]*min-height:\s*54px[^}]*color:\s*var\(--muted\)[^}]*font-size:\s*10px/);
   assert.match(fundCss, /\.fund-price-preview__fee > :first-child,\s*\.fund-price-preview__total > :first-child\s*\{[^}]*font-size:\s*10px[^}]*font-weight:\s*900/);
   assert.match(fundCss, /\.fund-price-preview strong\s*\{[^}]*padding:\s*2px 4px[^}]*color:\s*var\(--paper\)[^}]*font-size:\s*13px[^}]*font-weight:\s*900/);
+  assert.match(fundCss, /\.fund-price-preview__fee,\s*\.fund-price-preview__total\s*\{[^}]*flex-wrap:\s*wrap[^}]*justify-content:\s*flex-start[^}]*align-items:\s*baseline/);
   assert.match(fundCss, /\.fund-price-preview__total strong\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.amount-presets__list button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.fund-field > label \.fund-field__optional\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.fund-field > label \.fund-field__limits\s*\{[^}]*color:\s*var\(--paper\)/);
   assert.match(fundCss, /\.fund-field__limit > span\s*\{[^}]*background:\s*var\(--signal\)[^}]*color:\s*var\(--ink\)/);
   assert.match(fundCss, /\.terminal\s*\{[^}]*--fund-danger-highlight:\s*#ff2633/);
-  assert.match(fundCss, /\.rule-highlight--danger\s*\{[^}]*background:\s*var\(--fund-danger-highlight\)[^}]*color:\s*var\(--ink\)/);
+  assert.match(fundCss, /\.rule-highlight(?:\s*,[^{]+)?\s*\{[^}]*background:\s*var\(--cobalt\)[^}]*color:\s*var\(--paper\)/);
   assert.match(fundCss, /\.rule-emphasis\s*\{[^}]*color:\s*var\(--signal\)[^}]*font-weight:\s*900/);
   assert.match(fundCss, /\.key-warning strong\s*\{[^}]*background:\s*var\(--fund-danger-highlight\)[^}]*color:\s*var\(--ink\)/);
   assert.doesNotMatch(cssRule(fundCss, ".fund-price-preview"), /background:|border:/);
@@ -180,7 +180,7 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundSource, /existingKeyToggle\.disabled = empty/);
   assert.match(fundSource, /syncAmountPresetSelection\(amount\)/);
   assert.match(fundSource, /keyInput\.focus\(\{ preventScroll: true \}\)/);
-  assert.match(fundSource, /This order was recorded before its payment address was shown/);
+  assert.match(fundSource, /This order was recorded before its payment instructions were shown/);
   assert.match(fundSource, /A failed balance check does not remove credit/);
   assert.match(fundSource, /cannot verify this top-up while the key is in use/);
   assert.match(fundSource, /Quote expired; no payment is currently detected/);
@@ -200,11 +200,7 @@ test("the funding route preserves the money-safe controller contract", async () 
   assert.match(fundSource, /priceFeeGroup\.hidden = true[\s\S]*?priceTotalGroup\.hidden = true[\s\S]*?priceMessage\.hidden = false/);
   assert.match(fundSource, /priceMessage\.hidden = true[\s\S]*?priceFeeGroup\.hidden = false[\s\S]*?priceTotalGroup\.hidden = false/);
   assert.match(fundSource, /showAmountMessage\("Service fee unavailable\.", true\)/);
-  assert.match(
-    fundSource,
-    /catch \{[\s\S]*?railOptions\.replaceChildren\(\);[\s\S]*?railOptions\.setAttribute\("aria-busy", "false"\);[\s\S]*?Payment methods and limits are unavailable\. Funding is disabled\. Reload this page to try again\./,
-    "a failed rails read must end its busy state and explain the reload recovery",
-  );
+  // Availability failure/recovery and preserved form state are exercised in the browser suite.
   assert.doesNotMatch(html, /data-retry-rails|Retry loading/);
   assert.doesNotMatch(fundSource, /retryRailsButton|data-retry-rails/);
   assert.match(fundSource, /maskToken\(token\)/);

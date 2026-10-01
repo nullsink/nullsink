@@ -1,0 +1,86 @@
+---
+import type { MarkdownHeading } from "astro";
+import type { CollectionEntry } from "astro:content";
+import { Image, getImage } from "astro:assets";
+import TerminalLayout from "./TerminalLayout.astro";
+import { guideDate, guideReadTime } from "../lib/guides/catalog";
+import "../styles/pages/guides.css";
+
+interface Props { guide: CollectionEntry<"guides">; headings: MarkdownHeading[]; }
+const { guide, headings } = Astro.props;
+const sections = headings.filter((heading) => heading.depth === 2);
+const updatedAt = guide.data.updatedAt ?? guide.data.publishedAt;
+const cover = guide.data.cover;
+const socialCover = cover ? await getImage({ src: cover.src, width: Math.min(1200, cover.src.width), format: "jpeg", quality: 85 }) : undefined;
+const pageUrl = new URL(Astro.url.pathname, Astro.site).href;
+const articleSchema = {
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "@id": `${pageUrl}#article`,
+  url: pageUrl,
+  mainEntityOfPage: pageUrl,
+  headline: guide.data.title,
+  description: guide.data.description,
+  datePublished: guide.data.publishedAt.toISOString(),
+  dateModified: updatedAt.toISOString(),
+  inLanguage: "en",
+  articleSection: guide.data.topic,
+  publisher: { "@type": "Organization", name: "nullsink", url: Astro.site?.href },
+  ...(socialCover ? { image: new URL(socialCover.src, Astro.site).href } : {}),
+};
+// JSON-LD is data, not executable JavaScript. Escape '<' so future editorial
+// metadata cannot terminate the script element with a literal closing tag.
+const articleJson = JSON.stringify(articleSchema).replace(/</g, "\\u003c");
+---
+
+<TerminalLayout
+  title={guide.data.title}
+  description={guide.data.description}
+  productLabel="NULLSINK ARTICLES"
+  headingId="guide-title"
+  currentPrimary="guides"
+  ogType="article"
+  heroTone={cover ? "ink" : "cobalt"}
+  ogImage={socialCover && cover ? { src: socialCover.src, width: Number(socialCover.attributes.width), height: Number(socialCover.attributes.height), alt: cover.alt, type: "image/jpeg" } : undefined}
+>
+  <Fragment slot="head">
+    <script is:inline type="application/ld+json" set:html={articleJson} />
+    <meta property="article:published_time" content={guide.data.publishedAt.toISOString()} />
+    <meta property="article:modified_time" content={updatedAt.toISOString()} />
+  </Fragment>
+  <Fragment slot="hero">
+    <div class:list={["guide-heading", { "guide-heading-covered": Boolean(cover) }]}>
+      <a class="guide-back" href="/guides/">← All articles</a>
+      <span class="guide-topic">{guide.data.kind === "update" ? "Update" : "Guide"} · {guide.data.topic}</span>
+      <h1 id="guide-title">{guide.data.title}</h1>
+      <p class="deck">{guide.data.description}</p>
+    </div>
+  </Fragment>
+  <Fragment slot="mastheadAfter">
+    {cover && <figure class="guide-cover">
+      <Image src={cover.src} alt={cover.alt} class="guide-cover-image" width={Math.min(980, cover.src.width)} widths={[400, 760, 980, 1440, 1960]} sizes="(max-width: 500px) calc(100vw - 22px), (max-width: 1016px) calc(100vw - 38px), 978px" format="webp" quality={85} loading="eager" fetchpriority="high" />
+      {cover.caption && <figcaption>{cover.caption}</figcaption>}
+    </figure>}
+    <dl class="guide-facts">
+      <div><dt>Updated</dt><dd><time datetime={updatedAt.toISOString()}>{guideDate(updatedAt)}</time></dd></div>
+      <div><dt>Reading time</dt><dd>{guideReadTime(guide.body)} min</dd></div>
+      {guide.data.testedWith && <div><dt>Tested with</dt><dd>{guide.data.testedWith}</dd></div>}
+    </dl>
+  </Fragment>
+
+  <div class="guide-manual">
+    {sections.length > 0 && <aside class="guide-sidebar">
+      <nav aria-label="On this page">
+        <h2>On this page</h2>
+        <ol>{sections.map((section, index) => <li><a href={`#${section.slug}`}><span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>{section.text}</a></li>)}</ol>
+        <a class="guide-sidebar-back" href="/guides/">← All articles</a>
+      </nav>
+    </aside>}
+    <article class="guide-content" aria-labelledby="guide-title">
+      <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-copy-status></p>
+      <slot />
+      <footer class="guide-end"><a href="/guides/">← All articles</a><a href="#guide-title">Back to top ↑</a></footer>
+    </article>
+  </div>
+  <Fragment slot="scripts"><script src="../scripts/guides.ts"></script></Fragment>
+</TerminalLayout>
