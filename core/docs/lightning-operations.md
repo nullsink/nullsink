@@ -273,9 +273,10 @@ artifact. Use `deploy/restore.sh ARTIFACT` for the offline dry-run. An actual
 pause admission before recovery. Never mix snapshots or assume scrubbed payloads
 can recreate a missing credit.
 
-The snapshot timer is four hours plus up to fifteen minutes jitter. The optional
-collector adds an hourly pull plus up to ten minutes jitter; run/transfer failures
-can extend this further. Measure the age of the newest usable off-box pair.
+Snapshot scheduling is defined by [backup.timer](../deploy/backup.timer). For off-box
+transfer, use the [B2 uploader guide](../deploy/backup-upload/README.md) or the optional
+[SSH pull collector](../deploy/backup-collector/pull.sh). Their schedules and failure
+handling differ; measure the age of the newest usable off-box pair.
 Orders and delivered credits created after it can be lost with the application
 disk. Fifty concurrent orders does not bound all turnover during this interval.
 Close that loss window under the chosen failure model or explicitly quantify and

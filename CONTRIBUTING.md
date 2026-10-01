@@ -23,6 +23,11 @@ bun run build
 Use a Conventional Commit merge-request title and squash merge. Match the surrounding
 code and keep comments focused on invariants or non-obvious constraints.
 
+## Operations
+
+See the [operations guide](core/deploy/README.md) for host setup, application deployment,
+component upgrades, backups, recovery and configuration ownership.
+
 ## CI and releases
 
 Open a merge request, including a draft, to run CI for a feature branch. Pushing a branch

@@ -24,7 +24,7 @@ HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-60}"    # seconds to wait for EACH service's /
 DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/nullsink-deploy.lock}"
 
 # install_units() + health_ok() + the LEDGER_UNIT/PROXY_UNIT/PAYMENTS_UNIT names live here — the shared "apply repo
-# config" library, so the unit-install glob is the single source of truth for both this script and setup.sh.
+# config" library, so the explicit app-host unit allowlist is shared by this script and setup.sh.
 # Sourced after APP_DIR and the role-specific env paths.
 # shellcheck source=deploy/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Same low-privilege user as the proxy. The loaded wallet is a WATCH-ONLY descriptor wallet (imported from
+# Dedicated node-host service user. The loaded wallet is a WATCH-ONLY descriptor wallet (imported from
 # your xpub, NO private keys) — it detects deposits and derives receive addresses but CANNOT spend. The
 # spend key never touches the box (the "watch-only online, cold custody" invariant).
 User=nullsink

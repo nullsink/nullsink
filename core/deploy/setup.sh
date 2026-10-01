@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bootstrap nullsink on a fresh Ubuntu box. Run as root: `bash setup.sh`.
-# Idempotent — safe to re-run to redeploy the latest code.
+# Broad host setup for the configured release; use deploy.sh for routine application releases.
 set -euo pipefail
 
 # Quiet, non-interactive apt: skip needrestart's repeated "Scanning processes…" blocks + any prompts.
@@ -197,8 +197,8 @@ step "Configuring tinfoil-proxy (enclave attestation sidecar)"
 # the app's first Tinfoil request reaches a ready proxy (and the flipped TINFOIL_BASE_URL resolves). The unit
 # was refreshed by install_units above. GUARDED like the binary install: a transient Tinfoil release fetch
 # failure must NOT abort the bootstrap — Tinfoil simply fails closed until it's installed; OpenAI/Anthropic are
-# unaffected. To bump the proxy, bump the pin above + re-run setup.sh (the rail-daemon model — deploy.sh refreshes
-# the unit but never installs this binary).
+# unaffected. For an already installed, healthy proxy, review the pin in the installed lib.sh and run
+# upgrade-component.sh tinfoil. deploy.sh refreshes the unit but does not upgrade the sidecar binary.
 if tinfoil_active; then
   if install_verified_tinfoil_proxy; then
     systemctl enable tinfoil-proxy
