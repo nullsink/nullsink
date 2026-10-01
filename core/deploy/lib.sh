@@ -12,6 +12,45 @@ NULLSINK_BINARY_DIR="${NULLSINK_BINARY_DIR:-/usr/local/lib/nullsink}"
 NSK_WRAPPER_PATH="${NSK_WRAPPER_PATH:-/usr/local/bin/nsk}"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 CADDYFILE_PATH="${CADDYFILE_PATH:-/etc/caddy/Caddyfile}"
+HOST_CONFIG_OWNER_FILE="${HOST_CONFIG_OWNER_FILE:-/etc/nullsink-host-config-owner}"
+DEPLOY_LIBRARY_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+HOST_CONFIG_OWNER=release
+HOST_CONFIG_SOURCE_VALIDATED=0
+
+load_host_config_owner() {
+  HOST_CONFIG_OWNER=release
+  if [ -e "$HOST_CONFIG_OWNER_FILE" ] || [ -L "$HOST_CONFIG_OWNER_FILE" ]; then
+    if [ ! -f "$HOST_CONFIG_OWNER_FILE" ] || [ -L "$HOST_CONFIG_OWNER_FILE" ] \
+      || ! cmp -s "$HOST_CONFIG_OWNER_FILE" <(printf 'ansible-v1\n'); then
+      echo "!! invalid host configuration ownership; refusing to select a configuration writer" >&2
+      return 1
+    fi
+    HOST_CONFIG_OWNER=ansible-v1
+  fi
+}
+
+require_host_config_contract() {  # $1=deploy tree, already verified or retained by the release transaction
+  if [ ! -f "$1/host-config-contract" ] || [ -L "$1/host-config-contract" ] \
+    || ! cmp -s "$1/host-config-contract" <(printf 'ansible-v1\n'); then
+    echo "!! deploy tree lacks the ansible-v1 host configuration contract: $1" >&2
+    return 1
+  fi
+}
+
+require_running_host_config_contract() {
+  # The installed deploy path can disappear during its atomic swap. Pin the already-loaded library's
+  # successful validation for this invocation so rollback does not depend on that mutable pathname.
+  [ "$HOST_CONFIG_SOURCE_VALIDATED" -eq 0 ] || return 0
+  require_host_config_contract "$DEPLOY_LIBRARY_DIR" || return 1
+  HOST_CONFIG_SOURCE_VALIDATED=1
+}
+
+check_host_config_ownership() {  # re-read AFTER acquiring the deployment/adoption lock
+  load_host_config_owner || return 1
+  [ "$HOST_CONFIG_OWNER" = ansible-v1 ] || return 0
+  require_running_host_config_contract || return 1
+  require_host_config_contract "${1:-$APP_DIR}/deploy"
+}
 SERVICE_ISOLATION_FINALIZED_MARKER="${SERVICE_ISOLATION_FINALIZED_MARKER:-/etc/nullsink-service-isolation.finalized}"
 
 # Public GitLab Release base used by every nullsink artifact fetch. Env-overridable so a public fork or
@@ -223,15 +262,18 @@ DEPLOY_RUNTIME_UNITS=(
 
 install_units() {  # refresh the explicit app-box unit allowlist; other host roles cannot leak into this box
   local unit
+  load_host_config_owner || return 1
   for unit in "${APP_UNIT_FILES[@]}"; do
     # deploy.sh invokes this helper on the left of `|| return 1`, which disables Bash's implicit `set -e`
     # handling throughout the function. Keep every mutation explicit so one failed copy cannot be hidden by a
     # later successful copy or daemon-reload.
     install -m644 "$APP_DIR/deploy/$unit" "$SYSTEMD_UNIT_DIR/$unit" || return 1
   done
-  install -d -m755 "$SYSTEMD_UNIT_DIR/caddy.service.d" || return 1
-  install -m644 "$APP_DIR/deploy/caddy-drain.conf" \
-    "$SYSTEMD_UNIT_DIR/caddy.service.d/nullsink-drain.conf" || return 1
+  if [ "$HOST_CONFIG_OWNER" = release ]; then
+    install -d -m755 "$SYSTEMD_UNIT_DIR/caddy.service.d" || return 1
+    install -m644 "$APP_DIR/deploy/caddy-drain.conf" \
+      "$SYSTEMD_UNIT_DIR/caddy.service.d/nullsink-drain.conf" || return 1
+  fi
   systemctl daemon-reload || return 1
 }
 
@@ -431,20 +473,20 @@ EOF
   echo "    read-only operator CLI nsk $tag installed"
 }
 
-install_deploy_tree() {  # $1=tag $2=dest — fetch+verify+extract deploy-<tag>.tar.gz so $2/deploy/ exists
+stage_deploy_tree() {  # $1=tag $2=dest — verify once, before any live release activation
   # Source-free box: the systemd units ExecStart $APP_DIR/deploy/*.sh, so the box needs deploy/ (NOT src/ or
-  # cli/). Extract away from the live path, discard archive ownership, then replace the complete directory;
-  # a corrupt/partial archive can never splice the scripts that root timers execute.
-  local tag="$1" dest="$2" tmp staging previous had_previous=0
+  # cli/). Extract away from the live path and discard archive ownership. Activation later promotes exactly
+  # this verified directory, after control jobs have drained; no second download can change its contract.
+  local tag="$1" dest="$2" tmp staging
+  load_host_config_owner || return 1
   tmp="$(mktemp -d)" || return 1
-  fetch_asset "$tag" "deploy-${tag}.tar.gz" "$tmp"
-  fetch_asset "$tag" 'SHA256SUMS' "$tmp"
-  test -f "$tmp/deploy-${tag}.tar.gz"
-  verify_sums "$tmp" || return 1
+  fetch_asset "$tag" "deploy-${tag}.tar.gz" "$tmp" || { rm -rf "$tmp"; return 1; }
+  fetch_asset "$tag" 'SHA256SUMS' "$tmp" || { rm -rf "$tmp"; return 1; }
+  test -f "$tmp/deploy-${tag}.tar.gz" || { rm -rf "$tmp"; return 1; }
+  verify_sums "$tmp" || { rm -rf "$tmp"; return 1; }
   mkdir -p "$dest" || { rm -rf "$tmp"; return 1; }
   staging="$dest/.deploy-${tag}.new"
-  previous="$dest/.deploy.previous"
-  rm -rf -- "$staging" "$previous" || { rm -rf "$tmp"; return 1; }
+  rm -rf -- "$staging" || { rm -rf "$tmp"; return 1; }
   mkdir -p "$staging" || { rm -rf "$tmp"; return 1; }
   tar --no-same-owner -xzf "$tmp/deploy-${tag}.tar.gz" -C "$staging" || {
     rm -rf "$tmp" "$staging"; return 1;
@@ -458,17 +500,36 @@ install_deploy_tree() {  # $1=tag $2=dest — fetch+verify+extract deploy-<tag>.
   done
   chown -R root:root "$staging/deploy" || { rm -rf "$tmp" "$staging"; return 1; }
   chmod -R go-w "$staging/deploy" || { rm -rf "$tmp" "$staging"; return 1; }
+  if [ "$HOST_CONFIG_OWNER" = ansible-v1 ]; then
+    require_host_config_contract "$staging/deploy" || { rm -rf "$tmp" "$staging"; return 1; }
+  fi
+  rm -rf "$tmp"
+}
+
+activate_deploy_tree() {  # $1=tag $2=dest — promote the same verified staged bytes, without downloading again
+  local tag="$1" dest="$2" staging="$2/.deploy-$1.new" previous="$2/.deploy.previous" had_previous=0
+  load_host_config_owner || return 1
+  [ -d "$staging/deploy" ] || return 1
+  if [ "$HOST_CONFIG_OWNER" = ansible-v1 ]; then
+    require_host_config_contract "$staging/deploy" || return 1
+  fi
+  rm -rf -- "$previous" || return 1
   if [ -e "$dest/deploy" ] || [ -L "$dest/deploy" ]; then
-    mv "$dest/deploy" "$previous" || { rm -rf "$tmp" "$staging"; return 1; }
+    mv "$dest/deploy" "$previous" || { rm -rf "$staging"; return 1; }
     had_previous=1
   fi
   if ! mv "$staging/deploy" "$dest/deploy"; then
     [ "$had_previous" -eq 0 ] || mv "$previous" "$dest/deploy" || true
-    rm -rf "$tmp" "$staging"
+    rm -rf "$staging"
     return 1
   fi
-  rm -rf "$tmp" "$staging" "$previous"
+  rm -rf "$staging" "$previous"
   echo "    deploy tree $tag extracted to $dest/deploy"
+}
+
+install_deploy_tree() {  # legacy bootstrap convenience; deployments stage before activating any binaries
+  stage_deploy_tree "$1" "$2" || return 1
+  activate_deploy_tree "$1" "$2"
 }
 
 client_ui_contract_for_tag() {  # $1=release tag — independent artifact-layout boundary
@@ -712,6 +773,7 @@ snapshot_safe_target() {  # $1=relative symlink target
 capture_deploy_snapshot() {  # $1=snapshot dir $2=app dir $3=web base — exact pre-mutation recovery state
   local snapshot="$1" appdir="$2" webbase="$3" component target unit relative enabled active
   local deadline state
+  check_host_config_ownership "$appdir" || return 1
   mkdir -p "$snapshot/binaries" "$snapshot/units" || return 1
 
   if [ -d "$appdir/deploy" ]; then
@@ -722,7 +784,7 @@ capture_deploy_snapshot() {  # $1=snapshot dir $2=app dir $3=web base — exact 
     cp -p "$appdir/REVISION" "$snapshot/REVISION" || return 1
     : > "$snapshot/revision.present" || return 1
   fi
-  if [ -f "$CADDYFILE_PATH" ]; then
+  if [ "$HOST_CONFIG_OWNER" = release ] && [ -f "$CADDYFILE_PATH" ]; then
     cp -p "$CADDYFILE_PATH" "$snapshot/Caddyfile" || return 1
     : > "$snapshot/caddy.present" || return 1
   fi
@@ -735,7 +797,7 @@ capture_deploy_snapshot() {  # $1=snapshot dir $2=app dir $3=web base — exact 
     fi
   done
   relative="caddy.service.d/nullsink-drain.conf"
-  if [ -f "$SYSTEMD_UNIT_DIR/$relative" ]; then
+  if [ "$HOST_CONFIG_OWNER" = release ] && [ -f "$SYSTEMD_UNIT_DIR/$relative" ]; then
     mkdir -p "$snapshot/units/$(dirname "$relative")" || return 1
     cp -p "$SYSTEMD_UNIT_DIR/$relative" "$snapshot/units/$relative" || return 1
   fi
@@ -771,6 +833,7 @@ capture_deploy_snapshot() {  # $1=snapshot dir $2=app dir $3=web base — exact 
 
   : > "$snapshot/runtime-state" || return 1
   for unit in "${DEPLOY_RUNTIME_UNITS[@]}"; do
+    [ "$HOST_CONFIG_OWNER" != ansible-v1 ] || [ "$unit" != caddy ] || continue
     case "$unit" in
       status-check.timer|backup.timer)
         # Full rollback uses this snapshot, while pre-activation cleanup uses the later admission capture.
@@ -857,6 +920,10 @@ restore_release_snapshot() {  # $1=snapshot $2=webbase $3=attempted tag — bina
 
 restore_deploy_tree_snapshot() {  # $1=snapshot $2=appdir — atomic enough for parsed-in-memory deploy.sh
   local snapshot="$1" appdir="$2" staging="$2/.deploy.rollback.new"
+  load_host_config_owner || return 1
+  if [ "$HOST_CONFIG_OWNER" = ansible-v1 ]; then
+    require_host_config_contract "$snapshot/deploy" || return 1
+  fi
   rm -rf "$staging" || return 1
   if [ -f "$snapshot/deploy.present" ]; then
     cp -a "$snapshot/deploy" "$staging" || return 1
@@ -874,7 +941,9 @@ restore_deploy_tree_snapshot() {  # $1=snapshot $2=appdir — atomic enough for 
 
 restore_unit_snapshot() {  # $1=snapshot — exact bytes or exact prior absence, then daemon-reload
   local snapshot="$1" relative failed=0
+  load_host_config_owner || return 1
   for relative in "${APP_UNIT_FILES[@]}" caddy.service.d/nullsink-drain.conf; do
+    [ "$HOST_CONFIG_OWNER" != ansible-v1 ] || [ "$relative" != caddy.service.d/nullsink-drain.conf ] || continue
     if [ -f "$snapshot/units/$relative" ]; then
       mkdir -p "$SYSTEMD_UNIT_DIR/$(dirname "$relative")" || { failed=1; continue; }
       install -m644 "$snapshot/units/$relative" "$SYSTEMD_UNIT_DIR/$relative" || failed=1
@@ -888,6 +957,8 @@ restore_unit_snapshot() {  # $1=snapshot — exact bytes or exact prior absence,
 
 restore_caddy_snapshot() {  # $1=snapshot — validate prior bytes before replacing the live edge config
   local snapshot="$1" domain candidate directory failed=0
+  load_host_config_owner || return 1
+  [ "$HOST_CONFIG_OWNER" = release ] || return 0
   if [ ! -f "$snapshot/caddy.present" ]; then
     rm -f "$CADDYFILE_PATH"
     return
@@ -908,8 +979,10 @@ restore_caddy_snapshot() {  # $1=snapshot — validate prior bytes before replac
 restore_runtime_snapshot() {  # $1=snapshot — Caddy, app services, then timers, preserving enabled+active state
   local snapshot="$1" unit enabled active failed=0
   local active_app=() active_timers=() active_sidecars=() caddy_active=0
+  load_host_config_owner || return 1
   while read -r unit enabled active; do
     [ -n "$unit" ] || continue
+    [ "$HOST_CONFIG_OWNER" != ansible-v1 ] || [ "$unit" != caddy ] || continue
     if [ "$enabled" -eq 1 ]; then systemctl enable "$unit" || failed=1; else systemctl disable "$unit" || failed=1; fi
     case "$unit" in
       "$LEDGER_UNIT"|"$PROXY_UNIT"|"$PAYMENTS_UNIT") [ "$active" -eq 0 ] || active_app+=("$unit") ;;
@@ -919,10 +992,12 @@ restore_runtime_snapshot() {  # $1=snapshot — Caddy, app services, then timers
     esac
   done < "$snapshot/runtime-state"
 
-  if [ "$caddy_active" -eq 1 ]; then
-    if systemctl is-active --quiet caddy 2>/dev/null; then systemctl reload caddy || failed=1; else systemctl start caddy || failed=1; fi
-  else
-    systemctl stop caddy || failed=1
+  if [ "$HOST_CONFIG_OWNER" = release ]; then
+    if [ "$caddy_active" -eq 1 ]; then
+      if systemctl is-active --quiet caddy 2>/dev/null; then systemctl reload caddy || failed=1; else systemctl start caddy || failed=1; fi
+    else
+      systemctl stop caddy || failed=1
+    fi
   fi
   systemctl stop "$LEDGER_UNIT" "$PROXY_UNIT" "$PAYMENTS_UNIT" || failed=1
   [ "${#active_app[@]}" -eq 0 ] || systemctl start "${active_app[@]}" || failed=1
@@ -952,9 +1027,15 @@ restore_complete_deploy_snapshot() {  # $1=snapshot $2=appdir $3=webbase $4=atte
   # The sole restoration pipeline. Do not short-circuit: one failed step must not prevent later independent
   # state from being recovered. The caller retains the snapshot regardless of this return value.
   local snapshot="$1" appdir="$2" webbase="$3" attempted_tag="$4" failed=0
+  load_host_config_owner || return 1
+  if [ "$HOST_CONFIG_OWNER" = ansible-v1 ]; then
+    require_running_host_config_contract || return 1
+    require_host_config_contract "$snapshot/deploy" || return 1
+  fi
   quiesce_release_runtime_for_restore || failed=1
   restore_release_snapshot "$snapshot" "$webbase" "$attempted_tag" || failed=1
   restore_deploy_tree_snapshot "$snapshot" "$appdir" || failed=1
+  rm -rf -- "$appdir/.deploy-$attempted_tag.new" || failed=1
   restore_unit_snapshot "$snapshot" || failed=1
   restore_caddy_snapshot "$snapshot" || failed=1
   restore_runtime_snapshot "$snapshot" || failed=1

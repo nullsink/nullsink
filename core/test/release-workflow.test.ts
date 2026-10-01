@@ -250,6 +250,10 @@ describe("GitLab release pipeline", () => {
       bootstrap.indexOf('bash "$tmp/extracted/deploy/deploy.sh" "$tag"'),
     );
     expect(bootstrap).not.toContain('bash /opt/nullsink/deploy/deploy.sh "$tag"');
+    const contract = bootstrap.indexOf('cmp -s "$tmp/extracted/deploy/host-config-contract"');
+    expect(contract).toBeGreaterThan(bootstrap.indexOf("sha256sum --check"));
+    expect(contract).toBeLessThan(bootstrap.indexOf('bash "$tmp/extracted/deploy/deploy.sh" "$tag"'));
+    expect(bootstrap).toContain('release lacks the ansible-v1 ownership contract');
   });
 
 });
