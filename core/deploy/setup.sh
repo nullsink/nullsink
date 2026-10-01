@@ -15,11 +15,25 @@ BACKUP_ENV_FILE="/etc/nullsink-backup.env"
 MONITOR_ENV_FILE="/etc/nullsink-monitor.env"
 LEGACY_ENV_FILE="/etc/nullsink.env"
 WEB_BASE="/var/www/nullsink"   # base for the versioned client UI ($WEB_BASE/web-<tag> + current-web symlink)
+DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/nullsink-deploy.lock}"
 
 # Shared "apply repo config" library (install_units + health_ok + the three app-unit names), also sourced by
 # deploy.sh so the unit-install allowlist is one source of truth across bootstrap + redeploy.
 # shellcheck source=deploy/lib.sh
 source "$(dirname "$0")/lib.sh"
+
+# Read ownership under the same lock as releases and infrastructure adoption, before changing host state.
+command -v flock >/dev/null 2>&1 || {
+  echo "!! flock is required (normally provided by util-linux)" >&2
+  exit 2
+}
+exec 9>"$DEPLOY_LOCK_FILE"
+flock -n 9 || { echo "!! another nullsink deployment or configuration operation is already running" >&2; exit 2; }
+load_host_config_owner || exit 1
+if [ "$HOST_CONFIG_OWNER" != release ]; then
+  echo "!! host configuration is owned by $HOST_CONFIG_OWNER; use the infrastructure owner instead of setup.sh" >&2
+  exit 1
+fi
 
 # --- Output: numbered, colorized (tty only) section headers + a collected "next steps" checklist ---
 if [ -t 1 ]; then _b=$'\e[1m'; _c=$'\e[1;36m'; _g=$'\e[1;32m'; _y=$'\e[1;33m'; _z=$'\e[0m'; else _b=''; _c=''; _g=''; _y=''; _z=''; fi

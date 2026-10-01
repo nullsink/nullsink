@@ -287,7 +287,8 @@ test("control-plane storage paths are isolated while retaining an explicit legac
 test("redeploy requires the finalized three-service release floor before any mutation", () => {
   const binary = deployScript.indexOf('install_binary "$REF"');
   const suspend = deployScript.indexOf("suspend_control_timers");
-  const tree = deployScript.indexOf('install_deploy_tree "$REF" "$APP_DIR"');
+  const stageTree = deployScript.indexOf('stage_deploy_tree "$REF" "$APP_DIR"');
+  const tree = deployScript.indexOf('activate_deploy_tree "$REF" "$APP_DIR"');
   const marker = deployScript.indexOf("if [ ! -f /etc/nullsink-service-isolation.prepared ]");
   const finalizedLedger = deployScript.indexOf("if [ ! -f /etc/nullsink-ledger-extraction.finalized ]");
   const transaction = deployScript.indexOf("begin_deploy_transaction               #");
@@ -299,7 +300,8 @@ test("redeploy requires the finalized three-service release floor before any mut
   expect(suspend).toBeGreaterThan(finalizedLedger);
   expect(suspend).toBeGreaterThan(marker);
   expect(binary).toBeGreaterThan(suspend);
-  expect(tree).toBeGreaterThan(-1);
+  expect(stageTree).toBeGreaterThan(transaction);
+  expect(stageTree).toBeLessThan(suspend);
   expect(tree).toBeGreaterThan(binary);
   expect(apply).toBeGreaterThan(tree);
   expect(restart).toBeGreaterThan(apply);
@@ -351,8 +353,8 @@ test("release archives and root extraction cannot inherit the CI runner identity
   expect(deployLib).toContain('normalize_client_ui_permissions "$staging"');
 
   const installTree = deployLib.slice(
-    deployLib.indexOf("install_deploy_tree()"),
-    deployLib.indexOf("install_client_ui()"),
+    deployLib.indexOf("stage_deploy_tree()"),
+    deployLib.indexOf("client_ui_contract_for_tag()"),
   );
   expect(installTree.indexOf('tar --no-same-owner')).toBeGreaterThan(-1);
   expect(installTree.indexOf('chown -R root:root')).toBeGreaterThan(

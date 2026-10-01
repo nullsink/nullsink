@@ -19,7 +19,7 @@ fail() {
 [ -f /etc/nullsink-service-isolation.prepared ] \
   || fail "service isolation is not prepared; run the installed migrate-service-isolation.sh --prepare first"
 
-for command in awk curl sha256sum tar; do
+for command in awk curl sha256sum tar cmp; do
   command -v "$command" >/dev/null || fail "$command is required"
 done
 
@@ -53,6 +53,14 @@ for required in deploy.sh lib.sh; do
 done
 grep -Fq 'https://gitlab.com/c99e/nullsink/-/releases' "$tmp/extracted/deploy/lib.sh" \
   || fail "$archive does not contain the GitLab-aware deploy library"
+
+# Even on a legacy host, adoption can finish while this bridge downloads. Only invoke a child that will
+# recheck ownership under the deployment lock; never launch an obsolete writer after that race.
+if [ ! -f "$tmp/extracted/deploy/host-config-contract" ] \
+  || [ -L "$tmp/extracted/deploy/host-config-contract" ] \
+  || ! cmp -s "$tmp/extracted/deploy/host-config-contract" <(printf 'ansible-v1\n'); then
+  fail "release lacks the ansible-v1 ownership contract; use a handover-capable release"
+fi
 
 # Preserve an operator-supplied public mirror for the verified tree's subsequent artifact downloads.
 export RELEASE_BASE_URL="$release_base"

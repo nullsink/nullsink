@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Health-gated redeploy for an EXISTING box (use setup.sh for the first bootstrap). Binary-only: fetches +
 # verifies a release TAG's assets (three service binaries, optional nsk, deploy tarball, UI), atomically
-# activates them, reinstalls units + Caddy edge so the box can't drift, restarts the app, waits for ledger
+# activates them, reinstalls app units and release-owned Caddy configuration, restarts the app, waits for ledger
 # readiness, matching /healthz release versions, public /rails availability, and the target release's declared
 # web contract through Caddy, and ROLLS BACK binaries + UI if any part of that release is unhealthy.
 # Run as root:
@@ -42,6 +42,8 @@ sync_caddy() {  # validate a staged edge config before atomically replacing the 
   # NOT — so pass the domain in, or validation sees an empty site address and fails. reload (not restart) is
   # correct on a redeploy: the domain is unchanged, and reload re-resolves {$VAR} from the running env.
   local domain candidate
+  load_host_config_owner || return 1
+  [ "$HOST_CONFIG_OWNER" = release ] || return 0
   domain="$(grep -E '^NULLSINK_DOMAIN=' "$MONITOR_ENV_FILE" 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
   candidate="$(mktemp /etc/caddy/.Caddyfile.nullsink.XXXXXX)"
   if ! install -o root -g root -m 0644 "$APP_DIR/deploy/Caddyfile" "$candidate"; then
@@ -60,7 +62,8 @@ sync_caddy() {  # validate a staged edge config before atomically replacing the 
   # Install the validated config now, then reload an already-active edge.
   if systemctl is-active --quiet caddy 2>/dev/null; then systemctl reload caddy || return 1; fi
 }
-# Everything the box derives from the repo except timers. The timers stay suspended until the refreshed
+# Apply release-owned configuration only; an adopted host keeps infrastructure-owned Caddy untouched.
+# The timers stay suspended until the refreshed
 # services pass their health gate, so no control one-shot executes across a mixed old/new layout.
 apply_repo_config() {
   install_units || return 1
@@ -93,6 +96,7 @@ cleanup_pre_live_deploy_transaction() {
     failed=1
   else
     rm -rf -- "$WEB_BASE/web-$REF.new" || failed=1
+    rm -rf -- "$APP_DIR/.deploy-$REF.new" || failed=1
   fi
   if [ "$failed" -eq 0 ]; then
     if rm -rf -- "$DEPLOY_TRANSACTION_DIR"; then
@@ -201,10 +205,11 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
   fi
   begin_deploy_transaction               # exact old bytes/state + one rollback trap, before first mutation
   stage_client_ui "$REF" "$WEB_BASE"    # current-web remains untouched; retained assets merge additively
+  stage_deploy_tree "$REF" "$APP_DIR"  # verify target tool compatibility before any live binary changes
   suspend_control_timers                 # drain admitted control one-shots before release activation
   DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=1
   install_binary "$REF"                  # fetch+verify+activate current-{ledger,proxy,payments}
-  install_deploy_tree "$REF" "$APP_DIR"  # atomically refresh deploy/ (units + scripts + Caddyfile)
+  activate_deploy_tree "$REF" "$APP_DIR" # promote the already-verified tree (units + scripts + templates)
   if [ -x "$NSK_WRAPPER_PATH" ]; then install_nsk "$REF"; fi
   new_ledger="$(readlink "$NULLSINK_BINARY_DIR/current-ledger" 2>/dev/null || true)"
   new_proxy="$(readlink "$NULLSINK_BINARY_DIR/current-proxy" 2>/dev/null || true)"
@@ -257,6 +262,7 @@ deploy_main() {
   # or automation cannot validate or restore each other's transaction.
   exec 9>"$DEPLOY_LOCK_FILE"
   flock -n 9 || { echo "!! another nullsink deployment is already running" >&2; exit 2; }
+  check_host_config_ownership || exit 1
   deploy_binary   # exits within (health-gated, symlink rollback on failure)
 }
 
