@@ -1,84 +1,169 @@
-// The deploy checksum gate is the ONLY thing between a corrupted/tampered release asset and an
-// installed+activated binary — and on the split it guards BOTH the proxy and payments binaries the sealed
-// tier attests. #79 fixed a silent bypass: install_binary/install_nsk/install_deploy_tree/install_client_ui
-// are invoked as `if install_binary ...` in setup.sh/deploy.sh, and bash SUSPENDS `set -e` for the whole body
-// of a function called in a condition, so a bare `sha256sum -c` failure would fall THROUGH to install + the
-// `ln -sfn` activation while the function still returned success. The fix routes every gate through
-// verify_sums with an explicit `|| return 1`. shellcheck can't catch the reintroduction (a bare `sha256sum -c`
-// under `if` is valid shell), so this test does — driving the REAL lib.sh, not a reimplementation.
+// Exercise the trusted release verifier and real lib.sh callers with a bounded test-only Cosign stub.
+// These are policy/flow tests, not cryptographic qualification. Actual signature compatibility is checked separately with real Cosign.
+// Explicit returns matter: setup/deploy call installers under `if`, suspending Bash's implicit set -e gate.
 import { test, expect } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 
 const LIB = fileURLToPath(new URL("../deploy/lib.sh", import.meta.url));
+const VERIFIER = fileURLToPath(new URL("../deploy/verify-release.sh", import.meta.url));
+const FIXTURE = fileURLToPath(new URL("./fixtures/release-verification.sh", import.meta.url));
 
-// A bash harness that sources the real lib.sh, plants a release asset + a matching SHA256SUMS, optionally
-// tampers the asset, and exercises the gate. It prints structured RESULT:/IF:/ACTIVATED: lines we assert on.
 const HARNESS = String.raw`
 set -euo pipefail
-LIB="$1"; MODE="$2"
+LIB="$1"; VERIFIER="$2"; FIXTURE="$3"; ENTRY="$4"; MODE="$5"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-# shellcheck source=/dev/null
+fixture="$work/assets"; tag=v1.24.0
+NULLSINK_BINARY_DIR="$work/installed"
+mkdir -p "$fixture" "$NULLSINK_BINARY_DIR"
+source "$FIXTURE"
+fixture_cosign "$work/test-bin"
 source "$LIB"
-
-plant_good() {                     # a valid asset whose hash is recorded in SHA256SUMS
-  printf 'GOOD-BINARY\n' > "$work/nullsink-proxy-linux-x64"
-  ( cd "$work" && sha256sum nullsink-proxy-linux-x64 > SHA256SUMS )
-}
-tamper() { printf 'TAMPERED\n' > "$work/nullsink-proxy-linux-x64"; }   # now mismatches SHA256SUMS
-
+fetch_asset() { cp "$fixture/$2" "$3/$2"; }
+for service in ledger proxy payments; do
+  printf 'new-%s\n' "$service" > "$fixture/nullsink-$service-linux-x64"
+  printf 'old-%s\n' "$service" > "$NULLSINK_BINARY_DIR/$service-old"
+  ln -s "$service-old" "$NULLSINK_BINARY_DIR/current-$service"
+done
+fixture_release_manifest "$fixture" "$tag" nullsink-ledger-linux-x64 nullsink-proxy-linux-x64 nullsink-payments-linux-x64
 case "$MODE" in
-  good)
-    plant_good
-    if verify_sums "$work"; then echo RESULT:PASS; else echo RESULT:FAIL; fi ;;
-  tampered)
-    plant_good; tamper
-    if verify_sums "$work"; then echo RESULT:FAIL; else echo RESULT:PASS; fi ;;
-  under_if)
-    # Reproduce install_binary's exact caller shape: a gate, then a sentinel "activation" that must NEVER run
-    # on a checksum mismatch — invoked as \`if fake_install\`, which suspends set -e for the whole body.
-    plant_good; tamper
-    fake_install() {
-      verify_sums "$1" || return 1
-      touch "$1/ACTIVATED"         # the unverified-artifact activation the gate must prevent
-    }
-    if fake_install "$work"; then echo IF:REACHED_INSTALL; else echo IF:ABORTED; fi
-    [ -e "$work/ACTIVATED" ] && echo ACTIVATED:YES || echo ACTIVATED:NO ;;
+  unsigned) rm "$fixture/SHA256SUMS.sigstore.json" ;;
+  bad_bundle) printf 'not a bundle\n' > "$fixture/SHA256SUMS.sigstore.json" ;;
+  wrong_identity)
+    sed 's/refs\/heads\/main/refs\/heads\/untrusted/' "$fixture/SHA256SUMS.sigstore.json" > "$work/bundle"
+    mv "$work/bundle" "$fixture/SHA256SUMS.sigstore.json"
+    ;;
+  wrong_issuer)
+    sed 's/"issuer":"https:\/\/gitlab.com"/"issuer":"https:\/\/attacker.invalid"/' "$fixture/SHA256SUMS.sigstore.json" > "$work/bundle"
+    mv "$work/bundle" "$fixture/SHA256SUMS.sigstore.json"
+    ;;
+  manifest_mutation) printf '\n' >> "$fixture/SHA256SUMS" ;;
+  malformed_manifest)
+    printf 'not-a-sha256  unexpected.bin\n' >> "$fixture/SHA256SUMS"
+    fixture_release_bundle "$fixture"
+    ;;
+  wrong_release)
+    fixture_release_manifest "$fixture" v1.24.1 nullsink-ledger-linux-x64 nullsink-proxy-linux-x64 nullsink-payments-linux-x64
+    ;;
+  tampered) printf 'TAMPERED\n' > "$fixture/nullsink-proxy-linux-x64" ;;
+  omitted_proxy)
+    # The old --ignore-missing gate accepted this ledger match and activated the unlisted proxy.
+    fixture_release_manifest "$fixture" "$tag" nullsink-ledger-linux-x64 nullsink-payments-linux-x64
+    printf 'UNLISTED-TAMPERED\n' > "$fixture/nullsink-proxy-linux-x64"
+    ;;
+  missing_proxy) rm "$fixture/nullsink-proxy-linux-x64" ;;
+  missing_manifest) rm "$fixture/SHA256SUMS" ;;
+  duplicate_entry)
+    grep ' nullsink-proxy-linux-x64$' "$fixture/SHA256SUMS" >> "$work/duplicate"
+    cat "$work/duplicate" >> "$fixture/SHA256SUMS"
+    fixture_release_bundle "$fixture"
+    ;;
+  path_escape|absolute_path|dot_path)
+    asset='../outside'
+    [ "$MODE" != absolute_path ] || asset="$work/outside"
+    [ "$MODE" != dot_path ] || asset='./nullsink-proxy-linux-x64'
+    digest="$(sha256sum "$fixture/nullsink-proxy-linux-x64")"; digest="${"${"}digest%% *}"
+    printf '%s  %s\n' "$digest" "$asset" >> "$fixture/SHA256SUMS"
+    fixture_release_bundle "$fixture"
+    ;;
+  symlink_asset)
+    mv "$fixture/nullsink-proxy-linux-x64" "$work/outside"
+    ln -s "$work/outside" "$fixture/nullsink-proxy-linux-x64"
+    ;;
+  good_subset)
+    rm "$fixture/nullsink-ledger-linux-x64" "$fixture/nullsink-payments-linux-x64" \
+      "$fixture/deploy-$tag.tar.gz" "$fixture/nullsink-ui-$tag.tar.gz"
+    ;;
 esac
+if [ "$ENTRY" = install ]; then
+  if install_binary "$tag"; then result=accepted; else result=refused; fi
+  for service in ledger proxy payments; do
+    printf '%s_target=%s\n' "$service" "$(readlink "$NULLSINK_BINARY_DIR/current-$service")"
+    printf '%s_candidate=%s\n' "$service" "$([ -e "$NULLSINK_BINARY_DIR/nullsink-$service-$tag" ] && echo yes || echo no)"
+  done
+else
+  set -- nullsink-proxy-linux-x64
+  [ "$MODE" != requested_escape ] || set -- ../outside
+  [ "$MODE" != no_assets ] || set --
+  if [ "$ENTRY" = cli ]; then
+    if bash "$VERIFIER" "$tag" "$fixture" "$@"; then result=accepted; else result=refused; fi
+  else
+    activate_like_caller() {
+      verify_release_assets "$tag" "$fixture" "$@" || return 1
+      touch "$work/ACTIVATED"
+    }
+    if activate_like_caller "$@"; then result=accepted; else result=refused; fi
+    printf 'activated=%s\n' "$([ -e "$work/ACTIVATED" ] && echo yes || echo no)"
+  fi
+fi
+printf 'result=%s\n' "$result"
 `;
 
-const run = (mode: string) =>
-  Bun.spawnSync({ cmd: ["bash", "-c", HARNESS, "harness", LIB, mode], stdout: "pipe", stderr: "pipe" });
+function run(entry: "cli" | "wrapper" | "install", mode: string) {
+  const result = Bun.spawnSync({
+    cmd: ["bash", "-c", HARNESS, "release-verification-harness", LIB, VERIFIER, FIXTURE, entry, mode],
+    stdout: "pipe", stderr: "pipe", timeout: 10_000,
+  });
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, output).toBe(0);
+  return output;
+}
 
-const out = (r: ReturnType<typeof run>) => r.stdout.toString() + r.stderr.toString();
+for (const entry of ["cli", "wrapper"] as const) {
+  test(`${entry} accepts an authenticated matching asset subset without requiring other downloads`, () => {
+    const output = run(entry, "good_subset");
+    expect(output).toContain("test-only cosign boundary accepted");
+    expect(output).toContain("result=accepted");
+    if (entry === "wrapper") expect(output).toContain("activated=yes");
+  });
+}
 
-test("verify_sums accepts an asset that matches SHA256SUMS", () => {
-  const r = run("good");
-  expect(out(r)).toContain("RESULT:PASS");
+for (const mode of [
+  "unsigned", "bad_bundle", "wrong_identity", "wrong_issuer", "manifest_mutation", "malformed_manifest",
+  "wrong_release", "tampered", "omitted_proxy", "missing_proxy", "missing_manifest", "duplicate_entry",
+  "path_escape", "absolute_path", "dot_path", "symlink_asset", "requested_escape", "no_assets",
+]) {
+  test(`the real verification wrapper refuses ${mode} under if before activation`, () => {
+    const output = run("wrapper", mode);
+    expect(output).toContain("result=refused");
+    expect(output).toContain("activated=no");
+  });
+}
+
+test("the real binary installer activates all three authenticated assets under if", () => {
+  const output = run("install", "good");
+  expect(output).toContain("test-only cosign boundary accepted");
+  expect(output).toContain("result=accepted");
+  for (const service of ["ledger", "proxy", "payments"]) {
+    expect(output).toContain(`${service}_target=nullsink-${service}-v1.24.0`);
+    expect(output).toContain(`${service}_candidate=yes`);
+  }
 });
 
-test("verify_sums rejects a tampered asset (checksum mismatch → non-zero)", () => {
-  const r = run("tampered");
-  expect(out(r)).toContain("RESULT:PASS"); // PASS == the gate returned non-zero, as it must
-});
+for (const mode of ["unsigned", "malformed_manifest", "wrong_release", "tampered", "omitted_proxy", "missing_proxy"]) {
+  test(`the real binary installer refuses ${mode} under if without changing any binary`, () => {
+    const output = run("install", mode);
+    expect(output).toContain("result=refused");
+    for (const service of ["ledger", "proxy", "payments"]) {
+      expect(output).toContain(`${service}_target=${service}-old`);
+      expect(output).toContain(`${service}_candidate=no`);
+    }
+  });
+}
 
-test("the gate holds when called under `if` with set -e suspended — the #79 bypass stays closed", () => {
-  const r = run("under_if");
-  const o = out(r);
-  // The function must ABORT on mismatch and must NOT reach the activation, even though `if fake_install`
-  // suspends set -e for its body. This is the exact regression #79 fixed.
-  expect(o).toContain("IF:ABORTED");
-  expect(o).not.toContain("IF:REACHED_INSTALL");
-  expect(o).toContain("ACTIVATED:NO");
-});
-
-test("every release-asset stage or install gates its checksum with an explicit failure return", () => {
+test("all release install paths pass expected names through explicit verification failure gates", () => {
   const lib = readFileSync(LIB, "utf8");
-  // Cleanup before the explicit return is allowed; implicit set -e is not a gate inside an if/OR caller.
-  const gates = lib.match(/verify_sums "\$\w+"\s*\|\|\s*(?:return 1|\{[^}]*return 1;\s*\})/g) ?? [];
-  expect(gates.length).toBe(4); // install_binary, install_nsk, stage_deploy_tree, stage_client_ui
-  // And none may fall back to the bare form that #79 removed (the shape set -e suspension bypasses). Target the
-  // install-site temp var ("$tmp") specifically: verify_sums's OWN body legitimately runs `cd "$1" && sha256sum
-  // -c`, so a looser pattern would false-match the very helper this gate routes through.
-  expect(lib).not.toMatch(/cd "\$tmp"\s*&&\s*sha256sum -c/);
+  for (const [start, end, assets] of [
+    ["install_binary()", "install_nsk()", ["nullsink-ledger-linux-x64", "nullsink-proxy-linux-x64", "nullsink-payments-linux-x64"]],
+    ["install_nsk()", "stage_deploy_tree()", ["nsk-linux-x64"]],
+    ["stage_deploy_tree()", "activate_deploy_tree()", ["deploy-${tag}.tar.gz"]],
+    ["stage_client_ui()", "activate_client_ui()", ["nullsink-ui-${tag}.tar.gz"]],
+  ] as const) {
+    const body = lib.slice(lib.indexOf(start), lib.indexOf(end));
+    const gate = body.match(/verify_release_assets[\s\S]*?\|\|\s*(?:return 1|\{[^}]*return 1;\s*\})/)?.[0] ?? "";
+    expect(gate, start).not.toBe("");
+    for (const asset of assets) expect(gate, start).toContain(asset);
+    expect(body, start).toContain("SHA256SUMS.sigstore.json");
+    expect(body, start).not.toContain("verify_sums");
+  }
 });

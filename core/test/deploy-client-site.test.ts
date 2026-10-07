@@ -1,4 +1,4 @@
-// The release-site installer runs on a source-free box, so exercise the real dependency-free shell gate with
+// The release-site installer runs on a source-free box, so exercise the real release-verification and shell gates with
 // local release fixtures. A malformed but correctly checksummed archive must never move current-web.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -6,11 +6,15 @@ import { fileURLToPath } from "node:url";
 
 const LIB = fileURLToPath(new URL("../deploy/lib.sh", import.meta.url));
 const DEPLOY = fileURLToPath(new URL("../deploy/deploy.sh", import.meta.url));
+const RELEASE_FIXTURES = fileURLToPath(new URL("./fixtures/release-verification.sh", import.meta.url));
 
 const INSTALL_HARNESS = String.raw`
 set -euo pipefail
-LIB="$1"; MODE="$2"
+LIB="$1"; MODE="$2"; RELEASE_FIXTURES="$3"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# shellcheck source=/dev/null
+source "$RELEASE_FIXTURES"
+fixture_cosign "$work/test-bin"
 fixture="$work/fixture"; build="$work/build"; web="$work/web"
 tag=v1.15.0
 mkdir -p "$fixture" "$build/dist" "$web/web-vold"
@@ -65,7 +69,7 @@ case "$MODE" in
 esac
 
 tar -czf "$fixture/nullsink-ui-$tag.tar.gz" -C "$build" dist
-( cd "$fixture" && sha256sum "nullsink-ui-$tag.tar.gz" > SHA256SUMS )
+fixture_release_manifest "$fixture" "$tag" "nullsink-ui-$tag.tar.gz"
 
 if install_client_ui "$tag" "$web"; then result=installed; else result=refused; fi
 printf 'result=%s\n' "$result"
@@ -82,11 +86,15 @@ fi
 `;
 
 function runInstall(mode: string) {
-  return Bun.spawnSync({
-    cmd: ["bash", "-c", INSTALL_HARNESS, "client-site-harness", LIB, mode],
+  const result = Bun.spawnSync({
+    cmd: ["bash", "-c", INSTALL_HARNESS, "client-site-harness", LIB, mode, RELEASE_FIXTURES],
     stdout: "pipe",
     stderr: "pipe",
   });
+  const out = output(result);
+  expect(out).toContain("test-only cosign boundary accepted");
+  expect(out).toContain("nullsink-ui-v1.15.0.tar.gz: OK");
+  return result;
 }
 
 function output(result: ReturnType<typeof runInstall>) {
@@ -141,8 +149,11 @@ for (const [mode, diagnostic] of [
 
 const LEGACY_INSTALL_HARNESS = String.raw`
 set -euo pipefail
-LIB="$1"; MODE="$2"; TAG="$3"
+LIB="$1"; MODE="$2"; TAG="$3"; RELEASE_FIXTURES="$4"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# shellcheck source=/dev/null
+source "$RELEASE_FIXTURES"
+fixture_cosign "$work/test-bin"
 fixture="$work/fixture"; build="$work/build"; web="$work/web"
 tag="$TAG"
 mkdir -p "$fixture" "$build/dist/assets" "$build/dist/_assets" "$web"
@@ -163,7 +174,7 @@ if [ "$MODE" = permissive ]; then
 fi
 
 tar -czf "$fixture/nullsink-ui-$tag.tar.gz" -C "$build" dist
-( cd "$fixture" && sha256sum "nullsink-ui-$tag.tar.gz" > SHA256SUMS )
+fixture_release_manifest "$fixture" "$tag" "nullsink-ui-$tag.tar.gz"
 if install_client_ui "$tag" "$web"; then result=installed; else result=refused; fi
 printf 'result=%s\n' "$result"
 printf 'current=%s\n' "$(readlink "$web/current-web" 2>/dev/null || true)"
@@ -176,11 +187,15 @@ fi
 `;
 
 function runLegacyInstall(mode: string, tag = "v1.14.7") {
-  return Bun.spawnSync({
-    cmd: ["bash", "-c", LEGACY_INSTALL_HARNESS, "legacy-client-site-harness", LIB, mode, tag],
+  const result = Bun.spawnSync({
+    cmd: ["bash", "-c", LEGACY_INSTALL_HARNESS, "legacy-client-site-harness", LIB, mode, tag, RELEASE_FIXTURES],
     stdout: "pipe",
     stderr: "pipe",
   });
+  const out = output(result);
+  expect(out).toContain("test-only cosign boundary accepted");
+  expect(out).toContain(`nullsink-ui-${tag}.tar.gz: OK`);
+  return result;
 }
 
 for (const tag of ["v1.14.4", "v1.14.5", "v1.14.6", "v1.14.7"]) {

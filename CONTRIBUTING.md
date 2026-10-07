@@ -50,6 +50,18 @@ changes. It executes the generator from main, not from the release branch. Stale
 must be refreshed; non-generated edits belong in an ordinary feature MR with application
 CI. The release's main pipeline still validates, builds, signs, and publishes normally.
 
+Published signatures cover one checksum manifest for the application binaries, website and operating
+bundles. Keep the signer policy and verifier in `core/deploy/verify-release.sh`; CI and operators share
+`core/deploy/install-cosign.sh` for the pinned verification client. Changes to release files must update
+both the checksum command and publisher asset list. The verifier itself remains in the reviewed source
+and signed deploy bundle; it does not need a separate published asset. Publication retries compare all
+existing package files with the candidate before uploading missing files. Reuse the exact original files,
+including the signature bundle; rebuilt or re-signed conflicts fail without overwriting retained files.
+Resolve partial-publication conflicts deliberately before retrying rather than replacing immutable assets.
+Installation checks exact required entries, not
+merely whichever downloaded files happen to appear in a manifest. See the
+[release verification procedure](core/deploy/README.md#release-verification).
+
 Price-sync schedules skip setup when data is unchanged. Changed data gets focused pricing,
 catalog, and models-endpoint checks before pushing; its bot MR runs normal application CI.
 The deliberate `FUND_MOCK=1` production-build exclusion check remains in site tests.

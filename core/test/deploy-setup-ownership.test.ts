@@ -13,6 +13,7 @@ function runGuard(operation: Operation, options: {
   marker?: string;
   lock?: "acquire" | "contended" | "adopt";
   installedContract?: boolean;
+  cosign?: boolean;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "nullsink-setup-ownership-"));
   try {
@@ -26,6 +27,11 @@ function runGuard(operation: Operation, options: {
       const executable = Bun.which(command);
       if (executable === null) throw new Error(`${command} is required for ownership guard tests`);
       symlinkSync(executable, join(bin, command));
+    }
+    // This guard fixture stops at the first package command. It only needs prerequisite availability;
+    // any attempt to actually verify with this sentinel is an unexpected operation and fails.
+    if (options.cosign !== false) {
+      writeFileSync(join(bin, "cosign"), '#!/bin/sh\nprintf "unexpected cosign execution\\n" >&2\nexit 78\n', { mode: 0o755 });
     }
     mkdirSync(join(app, "deploy"), { recursive: true });
     writeFileSync(log, "");
@@ -89,6 +95,13 @@ test("setup refuses managed ownership before package operations", () => {
   expect(result.output).toContain("use the infrastructure owner instead of setup.sh");
   expect(result.operations).toEqual(["flock -n 9"]);
   expect(result.lockContents).toBe("held\n");
+});
+
+test("setup requires trusted Cosign before its first package operation", () => {
+  const result = runGuard("setup", { cosign: false });
+  expect(result.status, result.output).toBe(1);
+  expect(result.output).toContain("trusted cosign is required");
+  expect(result.operations).toEqual(["flock -n 9"]);
 });
 
 for (const operation of ["setup", "deploy"] as const) {

@@ -2,10 +2,13 @@ import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 const SOURCE = fileURLToPath(new URL("../deploy", import.meta.url));
+const FIXTURE = fileURLToPath(new URL("./fixtures/release-verification.sh", import.meta.url));
 const HARNESS = String.raw`
 set -euo pipefail
 SOURCE="$1"; MODE="$2"
 root="$(mktemp -d)"; trap 'rm -rf "$root"' EXIT
+source "$3"
+fixture_cosign "$root/test-bin"
 APP_DIR="$root/app"; WEB_BASE="$root/web"
 NULLSINK_BINARY_DIR="$root/binaries"; NSK_WRAPPER_PATH="$root/nsk"
 SYSTEMD_UNIT_DIR="$root/systemd"; CADDYFILE_PATH="$root/caddy/Caddyfile"
@@ -80,7 +83,7 @@ make_release() {
     malformed) printf 'ansible-v1' > "$root/package/deploy/host-config-contract" ;;
   esac
   tar -czf "$root/fixtures/deploy-$tag.tar.gz" -C "$root/package" deploy
-  (cd "$root/fixtures" && sha256sum "deploy-$tag.tar.gz" > SHA256SUMS)
+  fixture_release_manifest "$root/fixtures" "$tag" "deploy-$tag.tar.gz"
 }
 print_state() {
   printf 'deploy=%s\n' "$(cat "$APP_DIR/deploy/sentinel")"
@@ -251,7 +254,7 @@ print_state
 
 function run(mode: string) {
   const result = Bun.spawnSync({
-    cmd: ["bash", "-c", HARNESS, "host-config", SOURCE, mode], stdout: "pipe", stderr: "pipe",
+    cmd: ["bash", "-c", HARNESS, "host-config", SOURCE, mode, FIXTURE], stdout: "pipe", stderr: "pipe",
   });
   const output = result.stdout.toString() + result.stderr.toString();
   expect(result.exitCode, output).toBe(0);
@@ -300,7 +303,7 @@ test("a compatible target stages without activation and promotion reuses its ver
   expect(output).toContain("stage=accepted");
   expect(output).toContain("before_activation=old-deploy");
   expect(output).toContain("deploy=candidate-v1.15.0");
-  expect(output).toContain("fetch_count=2");
+  expect(output).toContain("fetch_count=3");
   expect(output).toContain("deploy_stage=no");
 });
 
