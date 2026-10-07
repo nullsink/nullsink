@@ -225,6 +225,14 @@ infrastructure:
     - ansible-playbook -i infra/ansible/inventory.example.yml infra/ansible/configure.yml --syntax-check
     - ansible-inventory -i infra/ansible/inventory.example.yml --list > /dev/null
     - ansible-playbook -i localhost, -c local infra/ansible/tests/render.yml
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/adopt-wireguard.yml --syntax-check
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/configure-edge-firewall.yml --syntax-check
+    - python infra/ansible/tests/edge-firewall.py
+    - python infra/ansible/tests/wireguard.py
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/prepare-app-ingress.yml --syntax-check
+    - python infra/ansible/tests/app-ingress.py
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/configure-app-ingress.yml --syntax-check
+    - python infra/ansible/tests/app-ingress-apply.py
   rules:
     - *skip-schedule
     - *skip-maintenance

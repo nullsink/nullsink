@@ -1,0 +1,13 @@
+# Managed by Ansible. Existing host key; wg0 is managed separately.
+[Interface]
+PrivateKey = {{ nullsink_wg_key.content | b64decode | trim }}
+Address = {{ nullsink_wg_address }}
+ListenPort = 51820
+
+[Peer]
+PublicKey = {{ nullsink_wg_peer_public_key }}
+AllowedIPs = {{ nullsink_wg_peer_address }}
+Endpoint = {{ nullsink_wg_peer_endpoint }}
+{% if nullsink_wg_keepalive != 0 %}
+PersistentKeepalive = {{ nullsink_wg_keepalive }}
+{% endif %}

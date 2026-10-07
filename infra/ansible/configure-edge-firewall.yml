@@ -1,0 +1,117 @@
+---
+# Adopt the already qualified edge policy before activating public Caddy.
+- name: Configure the existing clearnet edge firewall
+  hosts: nullsink_edge
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Validate the existing WireGuard inventory
+      ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
+
+    - name: Require an explicit public interface without nftables syntax
+      ansible.builtin.assert:
+        that:
+          - nullsink_public_interface is defined
+          - nullsink_public_interface is string
+          - nullsink_public_interface is match('^[a-zA-Z0-9_.-]{1,15}\Z')
+          - nullsink_public_interface not in ['lo', 'wg-edge']
+
+    - name: Inspect paths identifying an existing application host
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /opt/nullsink
+        - /etc/nullsink-host-config-owner
+        - /etc/systemd/system/caddy.service.d/nullsink.conf
+      register: nullsink_edge_app_paths
+
+    - name: Refuse to apply the edge firewall to an application host
+      ansible.builtin.assert:
+        that: not item.stat.exists
+      loop: "{{ nullsink_edge_app_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Inspect the selected public interface
+      ansible.builtin.command:
+        argv: [ip, -j, link, show, dev, "{{ nullsink_public_interface }}"]
+      register: nullsink_edge_public_link
+      changed_when: false
+      check_mode: false
+
+    - name: Require the public interface to be up
+      ansible.builtin.assert:
+        that: "'UP' in (nullsink_edge_public_link.stdout | from_json)[0].flags"
+
+    - name: Inspect the existing private address
+      ansible.builtin.command:
+        argv: [ip, -j, address, show, dev, wg-edge]
+      register: nullsink_edge_private_address
+      changed_when: false
+      check_mode: false
+
+    - name: Require the expected private host address
+      vars:
+        addresses: "{{ (nullsink_edge_private_address.stdout | from_json)[0].addr_info }}"
+      ansible.builtin.assert:
+        that:
+          - addresses | length == 1
+          - addresses[0].family == 'inet'
+          - addresses[0].local == nullsink_wg_address.split('/')[0]
+          - addresses[0].prefixlen == 32
+
+    - name: Require the existing tunnel service to be active
+      ansible.builtin.command:
+        argv: [systemctl, is-active, wg-quick@wg-edge.service]
+      changed_when: false
+      check_mode: false
+
+    - name: Inspect whether UFW is installed
+      ansible.builtin.stat:
+        path: /usr/sbin/ufw
+      register: nullsink_edge_ufw
+
+    - name: Require an installed UFW manager to be inactive
+      ansible.builtin.command:
+        argv: [/usr/sbin/ufw, status]
+      environment:
+        LC_ALL: C
+      register: nullsink_edge_ufw_status
+      changed_when: false
+      failed_when: >-
+        nullsink_edge_ufw_status.rc != 0 or nullsink_edge_ufw_status.stdout != 'Status: inactive'
+      check_mode: false
+      when: nullsink_edge_ufw.stat.exists
+
+    - name: Explain the preview boundary
+      ansible.builtin.debug:
+        msg: Check mode verifies host prerequisites only; it does not render, validate, install or activate firewall rules.
+      when: ansible_check_mode
+
+    - name: Reconcile the reviewed saved and running edge firewall
+      when: not ansible_check_mode
+      block:
+        - name: Install the validated edge firewall policy
+          ansible.builtin.template:
+            src: templates/edge-nftables.conf.j2
+            dest: /etc/nftables.conf
+            owner: root
+            group: root
+            mode: '0644'
+            backup: true
+            validate: /usr/sbin/nft --check --file %s
+
+        # Always replay the atomic replacement, including after an interrupted file install.
+        - name: Apply the owned table without flushing other tables
+          ansible.builtin.command:
+            argv: [/usr/sbin/nft, --file, /etc/nftables.conf]
+          changed_when: true
+
+        - name: Keep the saved firewall enabled for boot
+          ansible.builtin.systemd_service:
+            name: nftables
+            enabled: true
+            state: started

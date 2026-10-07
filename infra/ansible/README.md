@@ -5,13 +5,30 @@ Ansible modules over SSH; systemd continues to run Caddy and the existing applic
 It does not adopt or change the application host. Real inventory and private-network details stay
 outside source control.
 
+An existing dedicated `wg-edge` tunnel can be adopted separately using
+[the WireGuard adoption playbook](wireguard-adoption.md). It preserves existing keys and
+does not configure firewall policy or private application listeners.
+
+An already qualified edge firewall can then be adopted with the separate
+[edge firewall playbook](edge-firewall.md). It preserves the existing single-peer policy, opens
+public TCP 80/443 and owns only the `inet nullsink_filter` table. Review the first-apply/recovery
+plan before use; the Caddy play below does not change firewall rules.
+
+[Application ingress preparation](app-ingress.md) renders local candidates for the next
+restricted listener and firewall. It does not perform the application-host ownership handover.
+
 This is the Caddy source slice of M2, not a qualified separate-edge deployment. Before applying it,
 prepare the host's SSH/sudo access and Python, install a verified UI at
 `/var/www/nullsink/current-web` (including `/fund/index.html` and `/404.html`), and qualify the two
 private IPv4 ingress endpoints. Set a test hostname whose DNS reaches this edge and permit ACME/TLS
-on ports 80/443. VPS provisioning, UI distribution, WireGuard, firewall policy, app-side private
+on ports 80/443. VPS provisioning, UI distribution, fresh WireGuard setup, firewall policy, app-side private
 listeners remain M2 integration work. Public cutover is M3. The application's current loopback
 listeners are not reachable merely because a WireGuard link exists.
+
+For the existing tunnel and application host, use the separate
+[WireGuard adoption guide](wireguard-adoption.md) and
+[application ingress guide](app-ingress.md). The latter includes controller preparation and native
+routine apply after a controlled ownership handover. The commands below remain the edge-only play.
 
 ## Routine use
 

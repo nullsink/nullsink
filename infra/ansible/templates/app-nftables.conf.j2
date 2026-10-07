@@ -1,0 +1,31 @@
+#!/usr/sbin/nft -f
+# Infrastructure owns inet filter. Replace it atomically, preserving other tables.
+# add is harmless when the table exists, and permits loading on an empty boot ruleset.
+add table inet filter
+delete table inet filter
+
+table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iifname "lo" accept
+
+		# Replies are accepted above. Limit new edge requests to ICMP and the API listener.
+		iifname "wg-edge" ip saddr {{ nullsink_wg_peer_address }} ip daddr {{ nullsink_wg_address.split('/')[0] }} ip protocol icmp accept
+		iifname "wg-edge" ip saddr {{ nullsink_wg_peer_address }} ip daddr {{ nullsink_wg_address.split('/')[0] }} tcp dport 8082 accept
+		iifname "wg-edge" drop
+
+		# Preserve the current public/operator and wg0 policy during staging migration.
+		ip protocol icmp accept
+		ip6 nexthdr ipv6-icmp accept
+		tcp dport 22 accept
+		tcp dport { 80, 443 } accept
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}

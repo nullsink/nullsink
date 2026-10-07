@@ -21,8 +21,8 @@
 #     so /buy is publicly reachable. That's fine: /buy hands out a payment address, not free value, and is
 #     bounded by the app's resource caps. No CAPTCHA/PoW gate (decided). We simply don't advertise it.
 #     (Taking /buy genuinely off the public net would need a BFF — a different design.)
-#   - NO `log` directive → Caddy keeps no access logs / no client IPs. Access logging is off by default
-#     in Caddy v2; this comment makes the no-identity intent explicit. Don't add `log` without thought.
+#   - No site-level `log` directive: HTTP access logging stays off. The global filter below also
+#     removes request credentials and client metadata from operational proxy-error logs.
 {
 	# Slow-loris guard: bound how long a client may take to send request HEADERS and the full request BODY.
 	# read_body maps to Go's ReadTimeout (the whole-request READ deadline); it does NOT bound response WRITES,
@@ -30,6 +30,16 @@
 	# 5m tolerates a 32 MiB multimodal upload over a slow link while still cutting a dribble (slow-body)
 	# attack. Do NOT add a `write` timeout here: it WOULD cut a long generation. flush_interval -1 (below)
 	# keeps SSE flushing immediately regardless.
+	# Runtime proxy errors can include request headers even with access logging off.
+	# Keep operational diagnostics without retaining customer credentials or client metadata.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
 	servers {
 		timeouts {
 			read_header 15s
@@ -60,13 +70,25 @@
 	}
 }
 
-{$NULLSINK_DOMAIN} {
-	import security_headers
+# Shared by public edges and the restricted application ingress. Keep API policy in one place.
+(nullsink_api_routes) {
+	# Reject a declared oversize before proxying its headers. request_body limits reads, but Bun can
+	# otherwise reject Content-Length first with a bare 413 (or reset the connection). Unknown-length
+	# uploads remain bounded by request_body below. Never rewrite a genuine upstream 413 response.
+	@metered_content_length {
+		path /v1/messages /v1/chat/completions /v1/responses
+		expression {http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > 33554432
+	}
+	error @metered_content_length "payload_too_large" 413
+	@payments_content_length {
+		path /buy /order-status
+		expression {http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > 4096
+	}
+	error @payments_content_length "payload_too_large" 413
 
 	# --- Metered API. Large multimodal prompts allowed; SSE streamed through untouched. ---
 	handle /v1/messages {
-		# Caddy enforces max_size on the ACTUAL bytes received, so this also closes the
-		# chunked-transfer bypass that the app's content-length-header check misses.
+		# Limit actual bytes even without Content-Length; the application also bounds its own read.
 		request_body {
 			max_size 32MiB
 		}
@@ -145,22 +167,111 @@
 			header_up -X-Forwarded-For
 		}
 	}
+}
 
-	# --- Everything else → the static purchase UI. (/healthz is intentionally NOT routed; both HTTP services
-	#     expose it for internal liveness checks, so public requests for it just 404 here.) ---
-	handle {
-		root * {$NULLSINK_WEBROOT:/var/www/nullsink/current-web}
-		# Legacy Vite releases use /assets/*; the canonical Astro site uses /_assets/*. Both namespaces contain
-		# content-fingerprinted files that remain byte-stable across release cutovers, so browsers may retain them.
-		@immutable_assets path /assets/* /_assets/*
-		header @immutable_assets Cache-Control "public, max-age=31536000, immutable"
-		# Every other file-server response is release-addressed content (principally HTML). Revalidate it on each
-		# navigation so a cached document cannot outlive the current release's route and asset references. Keeping
-		# this policy inside the fallback handle means it cannot alter any API response above.
-		@revalidated_static not path /assets/* /_assets/*
-		header @revalidated_static Cache-Control "no-cache, max-age=0, must-revalidate"
-		encode gzip zstd
-		file_server
+(nullsink_api_errors) {
+	@anthropic_too_large {
+		path /v1/messages
+		expression {err.status_code} == 413
+	}
+	handle @anthropic_too_large {
+		header Content-Type "application/json"
+		header x-should-retry "false"
+		respond `{"type":"error","error":{"type":"request_too_large","message":"payload_too_large"}}` 413
+	}
+
+	@openai_too_large {
+		path /v1/chat/completions /v1/responses
+		expression {err.status_code} == 413
+	}
+	handle @openai_too_large {
+		header Content-Type "application/json"
+		header x-should-retry "false"
+		respond `{"error":{"message":"payload_too_large","type":"invalid_request_error","code":"payload_too_large"}}` 413
+	}
+
+	@payments_too_large {
+		path /buy /order-status
+		expression {err.status_code} == 413
+	}
+	handle @payments_too_large {
+		header Content-Type "application/json"
+		respond `{"error":"payload_too_large"}` 413
+	}
+
+	@anthropic_outage {
+		path /v1/messages
+		expression {err.status_code} >= 500 && {err.status_code} <600
+	}
+	handle @anthropic_outage {
+		header Content-Type "application/json"
+		header x-should-retry "true"
+		respond `{"type":"error","error":{"type":"api_error","message":"service_unavailable"}}` 503
+	}
+
+	@openai_outage {
+		path /v1/chat/completions /v1/responses
+		expression {err.status_code} >= 500 && {err.status_code} <600
+	}
+	handle @openai_outage {
+		header Content-Type "application/json"
+		header x-should-retry "true"
+		respond `{"error":{"message":"service_unavailable","type":"server_error","code":"service_unavailable"}}` 503
+	}
+
+	@balance_outage {
+		path /balance
+		expression {err.status_code} >= 500 && {err.status_code} <600
+	}
+	handle @balance_outage {
+		header Cache-Control "no-store"
+		header Content-Type "application/json"
+		respond `{"error":"proxy_error"}` 503
+	}
+
+	@proxy_outage {
+		path /v1/models
+		expression {err.status_code} >= 500 && {err.status_code} <600
+	}
+	handle @proxy_outage {
+		header Cache-Control "no-store"
+		header Content-Type "application/json"
+		respond `{"error":"proxy_error"}` 503
+	}
+
+	@payments_outage {
+		path /buy /order-status /rails
+		expression {err.status_code} >= 500 && {err.status_code} <600
+	}
+	handle @payments_outage {
+		header Content-Type "application/json"
+		respond `{"error":"payments_error"}` 503
+	}
+}
+
+{$NULLSINK_DOMAIN} {
+	import security_headers
+
+	# Keep declared-size rejection ahead of proxying and the static fallback.
+	route {
+		import nullsink_api_routes
+
+		# --- Everything else → the static purchase UI. (/healthz is intentionally NOT routed; both HTTP services
+		#     expose it for internal liveness checks, so public requests for it just 404 here.) ---
+		handle {
+			root * {$NULLSINK_WEBROOT:/var/www/nullsink/current-web}
+			# Legacy Vite releases use /assets/*; the canonical Astro site uses /_assets/*. Both namespaces contain
+			# content-fingerprinted files that remain byte-stable across release cutovers, so browsers may retain them.
+			@immutable_assets path /assets/* /_assets/*
+			header @immutable_assets Cache-Control "public, max-age=31536000, immutable"
+			# Every other file-server response is release-addressed content (principally HTML). Revalidate it on each
+			# navigation so a cached document cannot outlive the current release's route and asset references. Keeping
+			# this policy inside the fallback handle means it cannot alter any API response above.
+			@revalidated_static not path /assets/* /_assets/*
+			header @revalidated_static Cache-Control "no-cache, max-age=0, must-revalidate"
+			encode gzip zstd
+			file_server
+		}
 	}
 
 	# --- Edge error contract. request_body and reverse_proxy can both raise errors into this route, so every
@@ -170,83 +281,7 @@
 	handle_errors {
 		import security_headers
 
-		@anthropic_too_large {
-			path /v1/messages
-			expression {err.status_code} == 413
-		}
-		handle @anthropic_too_large {
-			header Content-Type "application/json"
-			header x-should-retry "false"
-			respond `{"type":"error","error":{"type":"request_too_large","message":"payload_too_large"}}` 413
-		}
-
-		@openai_too_large {
-			path /v1/chat/completions /v1/responses
-			expression {err.status_code} == 413
-		}
-		handle @openai_too_large {
-			header Content-Type "application/json"
-			header x-should-retry "false"
-			respond `{"error":{"message":"payload_too_large","type":"invalid_request_error","code":"payload_too_large"}}` 413
-		}
-
-		@payments_too_large {
-			path /buy /order-status
-			expression {err.status_code} == 413
-		}
-		handle @payments_too_large {
-			header Content-Type "application/json"
-			respond `{"error":"payload_too_large"}` 413
-		}
-
-		@anthropic_outage {
-			path /v1/messages
-			expression {err.status_code} >= 500 && {err.status_code} <600
-		}
-		handle @anthropic_outage {
-			header Content-Type "application/json"
-			header x-should-retry "true"
-			respond `{"type":"error","error":{"type":"api_error","message":"service_unavailable"}}` 503
-		}
-
-		@openai_outage {
-			path /v1/chat/completions /v1/responses
-			expression {err.status_code} >= 500 && {err.status_code} <600
-		}
-		handle @openai_outage {
-			header Content-Type "application/json"
-			header x-should-retry "true"
-			respond `{"error":{"message":"service_unavailable","type":"server_error","code":"service_unavailable"}}` 503
-		}
-
-		@balance_outage {
-			path /balance
-			expression {err.status_code} >= 500 && {err.status_code} <600
-		}
-		handle @balance_outage {
-			header Cache-Control "no-store"
-			header Content-Type "application/json"
-			respond `{"error":"proxy_error"}` 503
-		}
-
-		@proxy_outage {
-			path /v1/models
-			expression {err.status_code} >= 500 && {err.status_code} <600
-		}
-		handle @proxy_outage {
-			header Cache-Control "no-store"
-			header Content-Type "application/json"
-			respond `{"error":"proxy_error"}` 503
-		}
-
-		@payments_outage {
-			path /buy /order-status /rails
-			expression {err.status_code} >= 500 && {err.status_code} <600
-		}
-		handle @payments_outage {
-			header Content-Type "application/json"
-			respond `{"error":"payments_error"}` 503
-		}
+		import nullsink_api_errors
 
 		# file_server raises a 404 for an unknown static path. Serve the prerendered page but KEEP its 404
 		# status. API 404s from an upstream are successful proxy responses and never arrive here.

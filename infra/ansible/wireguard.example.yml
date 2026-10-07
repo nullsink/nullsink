@@ -1,0 +1,29 @@
+---
+# Documentation addresses and synthetic public-key placeholders; replace privately.
+# No private keys belong in inventory. Both hosts must already have a qualified tunnel.
+all:
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+  children:
+    nullsink_edge:
+      hosts:
+        edge_test:
+          ansible_host: edge-ssh-alias
+          # Used by configure-edge-firewall.yml; inspect the real public interface first.
+          nullsink_public_interface: ens3
+          nullsink_wg_address: 10.77.0.2/32
+          nullsink_wg_peer_address: 10.77.0.1/32
+          nullsink_wg_public_key: KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+          nullsink_wg_peer_public_key: TU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU0=
+          nullsink_wg_peer_endpoint: 203.0.113.10:51820
+          nullsink_wg_keepalive: 0
+    nullsink_app:
+      hosts:
+        app_test:
+          ansible_host: app-ssh-alias
+          nullsink_wg_address: 10.77.0.1/32
+          nullsink_wg_peer_address: 10.77.0.2/32
+          nullsink_wg_public_key: TU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU0=
+          nullsink_wg_peer_public_key: KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=
+          nullsink_wg_peer_endpoint: 203.0.113.20:51820
+          nullsink_wg_keepalive: 25

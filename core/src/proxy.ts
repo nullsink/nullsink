@@ -38,7 +38,7 @@ const STREAM_SETTLE_DEADLINE_MS = numEnv("STREAM_SETTLE_DEADLINE_MS", UPSTREAM_T
 // error. "byte" forces the deterministic no-extra-call bound. Either is sound.
 const HOLD_ESTIMATOR = process.env.HOLD_ESTIMATOR ?? "count_tokens";
 const COUNT_TOKENS_TIMEOUT_MS = numEnv("COUNT_TOKENS_TIMEOUT_MS", 10_000, 100, 600_000);
-// Fixed public body contract: Caddy and this direct-service backstop both enforce exactly 32 MiB.
+// Fixed public body contract: Caddy and the handler's bounded read both enforce exactly 32 MiB.
 // Keeping this non-configurable prevents an env override from silently disagreeing with the edge.
 const MAX_MESSAGES_BODY_BYTES = 32 * 1024 * 1024;
 // Output cap applied (and injected into the forwarded request) when a client OMITS one — so stock OpenAI clients
@@ -165,9 +165,9 @@ const server = Bun.serve({
   port: PORT,
   hostname: HOST,
   idleTimeout: 0, // a long generation must not be cut while we await upstream
-  // Hard ceiling on request body size — a backstop for any request reaching the service directly (bypassing
-  // Caddy's edge cap). Bun enforces it on bytes actually read, so it also bounds chunked uploads.
-  maxRequestBodySize: MAX_MESSAGES_BODY_BYTES,
+  // Leave headroom for the handler to return a native JSON 413 before Bun's own empty 413/connection close
+  // wins. The bounded reader still stops at 32 MiB; this is a backstop, not a larger accepted body size.
+  maxRequestBodySize: MAX_MESSAGES_BODY_BYTES * 2,
   fetch: handler,
   error() {
     // This is Bun's last-resort handler: request logic normally catches and classifies every expected

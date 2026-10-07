@@ -8,6 +8,10 @@
     nullsink_domain: edge.example.invalid
     nullsink_proxy_upstream: 10.77.0.2:8080
     nullsink_payments_upstream: 10.77.0.2:8081
+    nullsink_public_interface: ens3
+    nullsink_wg_address: 10.77.0.2/32
+    nullsink_wg_peer_address: 10.77.0.1/32
+    nullsink_wg_peer_endpoint: 203.0.113.10:51820
   tasks:
     - name: Create a temporary render directory
       ansible.builtin.tempfile:
@@ -17,6 +21,23 @@
 
     - name: Render, parse and compare the route policy
       block:
+        - name: Render the edge firewall without contacting a host
+          ansible.builtin.template:
+            src: ../templates/edge-nftables.conf.j2
+            dest: "{{ nullsink_render_work.path }}/nftables.conf"
+            mode: '0600'
+
+        - name: Render the edge firewall a second time
+          ansible.builtin.template:
+            src: ../templates/edge-nftables.conf.j2
+            dest: "{{ nullsink_render_work.path }}/nftables.conf"
+            mode: '0600'
+          register: nullsink_firewall_second_render
+
+        - name: Require an unchanged second firewall render
+          ansible.builtin.assert:
+            that: not nullsink_firewall_second_render.changed
+
         - name: Render the same template used on the edge
           ansible.builtin.template:
             src: ../templates/Caddyfile.j2
