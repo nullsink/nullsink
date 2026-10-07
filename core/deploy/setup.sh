@@ -310,7 +310,7 @@ _webroot="$(grep -E '^NULLSINK_WEBROOT=' "$MONITOR_ENV_FILE" 2>/dev/null | tail 
 if [ -z "$_domain" ]; then
   todo "Public edge: set NULLSINK_DOMAIN in $MONITOR_ENV_FILE + re-run setup.sh (Caddy needs the domain)"
 else
-  # A drop-in (not an EnvironmentFile) so Caddy gets only the domain.
+  # A drop-in (not an EnvironmentFile) so Caddy gets only the domain and webroot.
   install -d -m755 /etc/systemd/system/caddy.service.d
   cat > /etc/systemd/system/caddy.service.d/nullsink.conf <<EOF
 [Service]

@@ -26,15 +26,17 @@ code and keep comments focused on invariants or non-obvious constraints.
 ## Operations
 
 See the [operations guide](core/deploy/README.md) for host setup, application deployment,
-component upgrades, backups, recovery and configuration ownership.
+component upgrades, backups, recovery and configuration ownership. The
+[Ansible entry point](infra/ansible/README.md) covers conventional edge configuration and its render checks.
 
 ## CI and releases
 
 Open a merge request, including a draft, to run CI for a feature branch. Pushing a branch
 without an MR does not start CI; a manual pipeline remains available when needed. Ordinary
 MRs always run workspace tests, typechecks, and builds. Browser E2E runs when site files,
-shared core source, dependencies, or CI configuration change. Deploy lint runs when deploy
-files, its scripts, dependencies, or CI configuration change. CI changes select all checks.
+shared core source, dependencies, or CI configuration change. Deploy lint runs when infrastructure,
+deploy files, its scripts, dependencies, or CI configuration change. Infrastructure render/parsing checks run
+on infrastructure, deploy or CI changes. CI changes select all checks.
 Every merge to `main` still runs all checks, including release merges. A manual pipeline
 with `schedule_task=none` also runs all checks regardless of changed paths.
 

@@ -1,0 +1,6 @@
+{{ nullsink_caddy_source
+   | replace('{$NULLSINK_DOMAIN}', nullsink_domain)
+   | replace('{$NULLSINK_WEBROOT:/var/www/nullsink/current-web}', '/var/www/nullsink/current-web')
+   | replace('{$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080}', nullsink_proxy_upstream)
+   | replace('{$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081}', nullsink_payments_upstream)
+}}

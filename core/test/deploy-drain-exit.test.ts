@@ -189,7 +189,9 @@ WEB_BASE="$TEST_STATE/web"
 DEPLOY_LOCK_FILE="$TEST_STATE/deploy.lock"
 source "$DEPLOY"
 REF=v1.15.9
-CONTROL_SERVICE_DRAIN_TIMEOUT=1
+# Bash SECONDS ticks on integer wall-clock boundaries, so a one-second budget can expire
+# during timer admission. Leave setup margin while retaining real bounded query termination.
+CONTROL_SERVICE_DRAIN_TIMEOUT=3
 export TEST_DEPLOY_PID=$$
 # Snapshot content is incidental here. Keep capture on test paths while exercising the actual transaction
 # arming, suspension and EXIT/TERM traps, rather than manually setting phase flags or calling rollback.

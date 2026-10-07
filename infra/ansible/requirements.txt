@@ -1,0 +1,2 @@
+# Control machine only; no Ansible installation is needed on application hosts.
+ansible-core==2.21.4

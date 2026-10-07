@@ -1,0 +1,97 @@
+---
+- name: Exercise the real edge template without contacting a host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    nullsink_caddy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../../core/deploy/Caddyfile') }}"
+    nullsink_domain: edge.example.invalid
+    nullsink_proxy_upstream: 10.77.0.2:8080
+    nullsink_payments_upstream: 10.77.0.2:8081
+  tasks:
+    - name: Create a temporary render directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: nullsink-edge-render-
+      register: nullsink_render_work
+
+    - name: Render, parse and compare the route policy
+      block:
+        - name: Render the same template used on the edge
+          ansible.builtin.template:
+            src: ../templates/Caddyfile.j2
+            dest: "{{ nullsink_render_work.path }}/Caddyfile"
+            mode: '0600'
+            validate: caddy validate --adapter caddyfile --config %s
+
+        - name: Render the policy a second time
+          ansible.builtin.template:
+            src: ../templates/Caddyfile.j2
+            dest: "{{ nullsink_render_work.path }}/Caddyfile"
+            mode: '0600'
+            validate: caddy validate --adapter caddyfile --config %s
+          register: nullsink_second_render
+
+        - name: Require an unchanged second render
+          ansible.builtin.assert:
+            that:
+              - not nullsink_second_render.changed
+
+        - name: Read the rendered policy
+          ansible.builtin.slurp:
+            src: "{{ nullsink_render_work.path }}/Caddyfile"
+          register: nullsink_rendered
+
+        - name: Require a self-contained configuration
+          ansible.builtin.assert:
+            that:
+              - "'{$NULLSINK_' not in (nullsink_rendered.content | b64decode)"
+              - "nullsink_proxy_upstream in (nullsink_rendered.content | b64decode)"
+              - "nullsink_payments_upstream in (nullsink_rendered.content | b64decode)"
+
+        - name: Adapt the rendered policy
+          ansible.builtin.command:
+            argv:
+              - caddy
+              - adapt
+              - --adapter
+              - caddyfile
+              - --config
+              - "{{ nullsink_render_work.path }}/Caddyfile"
+          register: nullsink_rendered_json
+          changed_when: false
+
+        # file_server includes the source filename in its automatic hide list. Use the same
+        # temporary path for both adaptations so the comparison needs no normalization.
+        - name: Put the canonical policy at the same temporary path
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../../core/deploy/Caddyfile"
+            dest: "{{ nullsink_render_work.path }}/Caddyfile"
+            mode: '0600'
+
+        - name: Adapt the canonical policy with equivalent native Caddy variables
+          ansible.builtin.command:
+            argv:
+              - caddy
+              - adapt
+              - --adapter
+              - caddyfile
+              - --config
+              - "{{ nullsink_render_work.path }}/Caddyfile"
+          environment:
+            NULLSINK_DOMAIN: "{{ nullsink_domain }}"
+            NULLSINK_WEBROOT: /var/www/nullsink/current-web
+            NULLSINK_PROXY_UPSTREAM: "{{ nullsink_proxy_upstream }}"
+            NULLSINK_PAYMENTS_UPSTREAM: "{{ nullsink_payments_upstream }}"
+          register: nullsink_canonical_json
+          changed_when: false
+
+        - name: Require identical adapted route policy
+          ansible.builtin.assert:
+            that:
+              - (nullsink_rendered_json.stdout | from_json) == (nullsink_canonical_json.stdout | from_json)
+      always:
+        - name: Remove the temporary render directory
+          ansible.builtin.file:
+            path: "{{ nullsink_render_work.path }}"
+            state: absent

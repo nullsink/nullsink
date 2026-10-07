@@ -172,12 +172,43 @@ lint:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
+        - infra/**/*
         - core/deploy/**/*
         - core/scripts/**/*
         - core/package.json
         - package.json
         - bun.lock
         - bunfig.toml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
+# The infrastructure controller is independent of Bun and never receives live host credentials.
+infrastructure:
+  stage: test
+  image: python:3.14-slim
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl xz-utils
+    - bash .gitlab/scripts/install-linters.sh
+    - python -m pip install --disable-pip-version-check -r infra/ansible/requirements.txt
+  script:
+    - ansible-playbook -i infra/ansible/inventory.example.yml infra/ansible/configure.yml --syntax-check
+    - ansible-inventory -i infra/ansible/inventory.example.yml --list > /dev/null
+    - ansible-playbook -i localhost, -c local infra/ansible/tests/render.yml
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - infra/**/*
+        - core/deploy/**/*
         - .gitlab-ci.yml
         - .gitlab/**/*
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

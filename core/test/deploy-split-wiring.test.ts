@@ -46,7 +46,7 @@ function upstreamFor(path: string): string | null {
   // Caddy's exact-path `handle` blocks are the deploy contract. Stop at the next handle block so a
   // later reverse_proxy cannot make a missing route falsely pass.
   const block = caddy.match(new RegExp(`handle ${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([\\s\\S]*?)(?=\\n\\thandle |\\n\\t# --- Everything else|$)`));
-  return block?.[1].match(/reverse_proxy 127\.0\.0\.1:(\d+)/)?.[1] ?? null;
+  return block?.[1].match(/reverse_proxy (\S+)/)?.[1] ?? null;
 }
 
 function namedMatcher(name: string): string {
@@ -57,7 +57,7 @@ function namedMatcher(name: string): string {
   return end === -1 ? "" : caddy.slice(start, end + "\n\t\t}".length);
 }
 
-test("the HTTP roots, Caddy routes, and service units agree on the split ports", () => {
+test("the HTTP roots, Caddy upstream defaults, and service units agree on the split ports", () => {
   expect(proxy).toContain('numEnv("PORT", 8080');
   expect(payments).toContain('numEnv("PAYMENTS_PORT", 8081');
   expect(migration).toContain("PORT=8080");
@@ -66,8 +66,9 @@ test("the HTTP roots, Caddy routes, and service units agree on the split ports",
   expect(paymentsUnit).toContain("EnvironmentFile=/etc/nullsink-payments.env");
 
   for (const path of ["/v1/messages", "/v1/chat/completions", "/v1/responses", "/v1/models", "/balance"])
-    expect(upstreamFor(path)).toBe("8080");
-  for (const path of ["/buy", "/order-status", "/rails"]) expect(upstreamFor(path)).toBe("8081");
+    expect(upstreamFor(path)).toBe("{$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080}");
+  for (const path of ["/buy", "/order-status", "/rails"])
+    expect(upstreamFor(path)).toBe("{$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081}");
 });
 
 test("the proxy proves a fresh ledger session before opening its HTTP listener", () => {
@@ -228,7 +229,7 @@ test("balance responses are never stored by an intermediary", () => {
   // /balance is a GET keyed by the bearer-like x-api-key header. Caddy's deferred set means an upstream
   // response cannot overwrite no-store while its headers are copied to the client. An error route is a new
   // handler chain, so its Caddy-generated proxy outage also sets no-store explicitly.
-  expect(caddy).toMatch(/handle \/balance \{[\s\S]*?header >Cache-Control "no-store"[\s\S]*?reverse_proxy 127\.0\.0\.1:8080/);
+  expect(caddy).toMatch(/handle \/balance \{[\s\S]*?header >Cache-Control "no-store"[\s\S]*?reverse_proxy \{\$NULLSINK_PROXY_UPSTREAM:127\.0\.0\.1:8080\}/);
   expect(caddy).toMatch(/handle @balance_outage \{\n\t\t\theader Cache-Control "no-store"/);
   expect(caddy).toMatch(/handle @proxy_outage \{\n\t\t\theader Cache-Control "no-store"/);
 });
