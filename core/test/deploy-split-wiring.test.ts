@@ -50,11 +50,11 @@ function upstreamFor(path: string): string | null {
 }
 
 function namedMatcher(name: string): string {
-  const startMarker = `\t\t@${name} {\n`;
+  const startMarker = `\t@${name} {\n`;
   const start = caddy.indexOf(startMarker);
   if (start === -1) return "";
-  const end = caddy.indexOf("\n\t\t}\n", start + startMarker.length);
-  return end === -1 ? "" : caddy.slice(start, end + "\n\t\t}".length);
+  const end = caddy.indexOf("\n\t}\n", start + startMarker.length);
+  return end === -1 ? "" : caddy.slice(start, end + "\n\t}".length);
 }
 
 test("the HTTP roots, Caddy upstream defaults, and service units agree on the split ports", () => {
@@ -216,11 +216,11 @@ test("edge body caps and outages are disjoint, status-aware contracts", () => {
   expect(proxy).not.toContain('numEnv("MAX_MESSAGES_BODY_BYTES"');
   expect(payments).not.toContain('numEnv("MAX_BUY_BODY_BYTES"');
 
-  expect(caddy).toMatch(/header x-should-retry "false"\n\t\t\trespond `\{"type":"error","error":\{"type":"request_too_large","message":"payload_too_large"\}\}` 413/);
-  expect(caddy).toMatch(/header x-should-retry "false"\n\t\t\trespond `\{"error":\{"message":"payload_too_large","type":"invalid_request_error","code":"payload_too_large"\}\}` 413/);
+  expect(caddy).toMatch(/header x-should-retry "false"\n[\t ]+respond `\{"type":"error","error":\{"type":"request_too_large","message":"payload_too_large"\}\}` 413/);
+  expect(caddy).toMatch(/header x-should-retry "false"\n[\t ]+respond `\{"error":\{"message":"payload_too_large","type":"invalid_request_error","code":"payload_too_large"\}\}` 413/);
   expect(caddy).toContain('respond `{"error":"payload_too_large"}` 413');
-  expect(caddy).toMatch(/header x-should-retry "true"\n\t\t\trespond `\{"type":"error","error":\{"type":"api_error","message":"service_unavailable"\}\}` 503/);
-  expect(caddy).toMatch(/header x-should-retry "true"\n\t\t\trespond `\{"error":\{"message":"service_unavailable","type":"server_error","code":"service_unavailable"\}\}` 503/);
+  expect(caddy).toMatch(/header x-should-retry "true"\n[\t ]+respond `\{"type":"error","error":\{"type":"api_error","message":"service_unavailable"\}\}` 503/);
+  expect(caddy).toMatch(/header x-should-retry "true"\n[\t ]+respond `\{"error":\{"message":"service_unavailable","type":"server_error","code":"service_unavailable"\}\}` 503/);
   expect(caddy).toContain('respond `{"error":"proxy_error"}` 503');
   expect(caddy).toContain('respond `{"error":"payments_error"}` 503');
 });
@@ -230,8 +230,8 @@ test("balance responses are never stored by an intermediary", () => {
   // response cannot overwrite no-store while its headers are copied to the client. An error route is a new
   // handler chain, so its Caddy-generated proxy outage also sets no-store explicitly.
   expect(caddy).toMatch(/handle \/balance \{[\s\S]*?header >Cache-Control "no-store"[\s\S]*?reverse_proxy \{\$NULLSINK_PROXY_UPSTREAM:127\.0\.0\.1:8080\}/);
-  expect(caddy).toMatch(/handle @balance_outage \{\n\t\t\theader Cache-Control "no-store"/);
-  expect(caddy).toMatch(/handle @proxy_outage \{\n\t\t\theader Cache-Control "no-store"/);
+  expect(caddy).toMatch(/handle @balance_outage \{\n\t\theader Cache-Control "no-store"/);
+  expect(caddy).toMatch(/handle @proxy_outage \{\n\t\theader Cache-Control "no-store"/);
 });
 
 test("static documents revalidate while both fingerprinted asset namespaces are immutable", () => {

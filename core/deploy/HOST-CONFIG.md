@@ -1,8 +1,9 @@
 # Host configuration ownership
 
 Release tools enforce the ownership boundary below. The [Ansible playbook](../../infra/ansible/README.md)
-configures a separate edge and refuses application-host adoption. Origin handover is a separately
-planned migration; application releases do not run Ansible or adopt hosts automatically.
+configures a separate edge and refuses application-host adoption. Origin handover remains a controlled operator migration; the separate
+[application ingress play](../../infra/ansible/app-ingress.md) requires its existing ownership marker.
+Application releases do not run Ansible or adopt hosts automatically.
 
 The default ownership marker is `/etc/nullsink-host-config-owner`. Its absence keeps the legacy
 release-owned configuration path. An exact `ansible-v1` line marks infrastructure ownership;

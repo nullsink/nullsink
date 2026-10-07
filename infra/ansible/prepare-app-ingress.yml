@@ -1,0 +1,67 @@
+---
+# Controller-only candidate generation. It cannot publish ownership, install or reload host files.
+- name: Prepare application ingress candidates on the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    nullsink_caddy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../core/deploy/Caddyfile') }}"
+    nullsink_proxy_upstream: 127.0.0.1:8080
+    nullsink_payments_upstream: 127.0.0.1:8081
+  tasks:
+    - name: Require an explicit origin and local output directory
+      ansible.builtin.assert:
+        that:
+          - nullsink_origin_host is defined
+          - nullsink_origin_host in groups['nullsink_app']
+          - nullsink_domain is defined
+          - nullsink_domain is match('^(?:localhost|(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)\Z')
+          - nullsink_candidate_dir is defined
+          - nullsink_candidate_dir is match('^/')
+        fail_msg: Supply the existing origin hostname, one application inventory host, and an absolute controller output path.
+
+    - name: Use the already qualified tunnel inventory
+      ansible.builtin.set_fact:
+        nullsink_wg_address: "{{ hostvars[nullsink_origin_host].nullsink_wg_address }}"
+        nullsink_wg_peer_address: "{{ hostvars[nullsink_origin_host].nullsink_wg_peer_address }}"
+        nullsink_wg_public_key: "{{ hostvars[nullsink_origin_host].nullsink_wg_public_key }}"
+        nullsink_wg_peer_public_key: "{{ hostvars[nullsink_origin_host].nullsink_wg_peer_public_key }}"
+        nullsink_wg_peer_endpoint: "{{ hostvars[nullsink_origin_host].nullsink_wg_peer_endpoint }}"
+        nullsink_wg_keepalive: "{{ hostvars[nullsink_origin_host].nullsink_wg_keepalive }}"
+
+    - name: Validate the tunnel inputs before rendering configuration
+      ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
+
+    - name: Create the private controller candidate directory
+      ansible.builtin.file:
+        path: "{{ nullsink_candidate_dir }}"
+        state: directory
+        mode: '0700'
+
+    - name: Render and validate the Caddy candidate without starting a listener
+      ansible.builtin.template:
+        src: templates/app-Caddyfile.j2
+        dest: "{{ nullsink_candidate_dir }}/Caddyfile"
+        mode: '0600'
+        validate: caddy validate --adapter caddyfile --config %s
+
+    - name: Render the firewall candidate for later Linux validation
+      ansible.builtin.template:
+        src: templates/app-nftables.conf.j2
+        dest: "{{ nullsink_candidate_dir }}/nftables.conf"
+        mode: '0600'
+
+    - name: Prepare Caddy startup ordering for the private interface
+      ansible.builtin.copy:
+        src: files/caddy-wg-edge.conf
+        dest: "{{ nullsink_candidate_dir }}/caddy-wg-edge.conf"
+        mode: '0600'
+
+    - name: Report the preparation boundary
+      ansible.builtin.debug:
+        msg:
+          origin: "{{ nullsink_origin_host }}"
+          listener: "http://{{ nullsink_wg_address.split('/')[0] }}:8082"
+          candidates: "{{ nullsink_candidate_dir }}"
+          scope: Controller files only. Firewall syntax/behavior and live handover are not qualified by rendering.

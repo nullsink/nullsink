@@ -1,0 +1,22 @@
+---
+# This deliberately narrow profile excludes hooks, SaveConfig, policy routing and extra peers.
+- name: Refuse unsupported saved settings or a mismatched stored key
+  vars:
+    profile_lines: "{{ nullsink_wg_saved.splitlines() | map('regex_replace', '#.*$', '') | map('trim') | reject('equalto', '') | list }}"
+    fields: "{{ nullsink_wg_saved | regex_findall('(?m)^\\s*([A-Za-z]+)\\s*=') }}"
+    allowed_fields: [PrivateKey, Address, ListenPort, PublicKey, AllowedIPs, Endpoint, PersistentKeepalive]
+    interface_fields: "{{ (profile_lines | join('\n')).split('[Peer]')[0] | regex_findall('(?m)^([A-Za-z]+)\\s*=') }}"
+    peer_fields: "{{ (profile_lines | join('\n')).split('[Peer]')[-1] | regex_findall('(?m)^([A-Za-z]+)\\s*=') }}"
+  ansible.builtin.assert:
+    that:
+      - (nullsink_wg_key.content | b64decode | trim) is match('^[A-Za-z0-9+/]{43}=\Z')
+      - profile_lines | select('match', '^\[') | list == ['[Interface]', '[Peer]']
+      - profile_lines | reject('match', '^(\[Interface\]|\[Peer\]|(?:' ~ (allowed_fields | join('|')) ~ ')\s*=.+)$') | list | length == 0
+      - fields | length == fields | unique | length
+      - interface_fields | sort == ['Address', 'ListenPort', 'PrivateKey']
+      - peer_fields | difference(['PublicKey', 'AllowedIPs', 'Endpoint', 'PersistentKeepalive']) | length == 0
+      - "['PublicKey', 'AllowedIPs', 'Endpoint'] | difference(peer_fields) | length == 0"
+      - nullsink_wg_saved | regex_findall('(?m)^\s*PrivateKey\s*=\s*([^\s#]+)') == [nullsink_wg_key.content | b64decode | trim]
+      - nullsink_wg_saved | regex_findall('(?m)^\s*PublicKey\s*=\s*([^\s#]+)') == [nullsink_wg_peer_public_key]
+    fail_msg: The saved tunnel is outside the reviewed profile; inspect it privately before proceeding.
+  no_log: true

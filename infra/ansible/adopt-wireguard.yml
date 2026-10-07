@@ -1,0 +1,189 @@
+---
+# Existing, qualified tunnels only. Host bootstrap, key rotation and routing changes are separate work.
+- name: Adopt the existing dedicated edge tunnel without restarting it
+  hosts: nullsink_edge:nullsink_app
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Validate the requested network profile
+      ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
+
+    - name: Inspect existing protected WireGuard paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+        get_checksum: false
+        get_mime: false
+      loop: [/etc/wireguard, /etc/wireguard/wg-edge.key, /etc/wireguard/wg-edge.conf]
+      register: nullsink_wg_paths
+
+    - name: Require existing root-owned files with restrictive permissions
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - not item.stat.islnk
+          - item.stat.uid == 0 and item.stat.gid == 0
+          - item.stat.isdir if item.item == '/etc/wireguard' else item.stat.isreg
+          - item.stat.mode == ('0700' if item.item == '/etc/wireguard' else '0600')
+        fail_msg: Inspect existing key/configuration paths before adoption; this play never generates keys.
+      loop: "{{ nullsink_wg_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the existing key and saved configuration without logging secrets
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: [/etc/wireguard/wg-edge.key, /etc/wireguard/wg-edge.conf]
+      register: nullsink_wg_secrets
+      no_log: true
+
+    - name: Keep secret material in non-cached task variables
+      ansible.builtin.set_fact:
+        nullsink_wg_key: "{{ nullsink_wg_secrets.results[0] }}"
+        nullsink_wg_saved: "{{ nullsink_wg_secrets.results[1].content | b64decode }}"
+      no_log: true
+
+    - name: Require the supported saved profile
+      ansible.builtin.import_tasks: tasks/wireguard-profile.yml
+
+    - name: Derive only the public identity from the existing key
+      ansible.builtin.command:
+        argv: [wg, pubkey]
+        stdin: "{{ nullsink_wg_key.content | b64decode | trim }}"
+      register: nullsink_wg_derived
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Inspect live public settings
+      ansible.builtin.import_tasks: tasks/wireguard-state.yml
+
+    - name: Require the pinned identity and exactly one expected peer
+      ansible.builtin.assert:
+        that:
+          - nullsink_wg_derived.stdout == nullsink_wg_public_key
+          - nullsink_wg_live['public-key'] == nullsink_wg_public_key
+          - nullsink_wg_live.peers == nullsink_wg_peer_public_key
+          - nullsink_wg_live.fwmark == 'off'
+        fail_msg: Key rotation, peer replacement and policy routing require a separate migration.
+
+    - name: Inspect whether a live preshared key is configured without disclosing it
+      ansible.builtin.command:
+        argv: [wg, show, wg-edge, preshared-keys]
+      register: nullsink_wg_psk
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Refuse to remove an unexpected preshared key
+      ansible.builtin.assert:
+        that: nullsink_wg_psk.stdout == nullsink_wg_peer_public_key ~ '\t(none)'
+      no_log: true
+
+    - name: Inspect the existing address, route and service
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [ip, -j, address, show, dev, wg-edge]
+        - [ip, -j, -4, route, show, dev, wg-edge]
+        - [ip, -j, -6, route, show, dev, wg-edge]
+        - [systemctl, is-active, wg-quick@wg-edge.service]
+      register: nullsink_wg_topology
+      changed_when: false
+      check_mode: false
+
+    - name: Require the already configured address and peer route
+      vars:
+        addresses: "{{ (nullsink_wg_topology.results[0].stdout | from_json)[0].addr_info }}"
+        routes: "{{ nullsink_wg_topology.results[1].stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - addresses | length == 1
+          - addresses[0].family == 'inet'
+          - addresses[0].local == nullsink_wg_address.split('/')[0]
+          - addresses[0].prefixlen == 32
+          - routes | length == 1
+          - routes[0].dst in [nullsink_wg_peer_address, nullsink_wg_peer_address.split('/')[0]]
+          - nullsink_wg_topology.results[2].stdout | from_json | length == 0
+          - nullsink_wg_topology.results[3].stdout == 'active'
+        fail_msg: Bootstrap, address/route changes and interface recovery are outside this adoption play.
+
+    - name: Define the desired public runtime settings
+      ansible.builtin.set_fact:
+        nullsink_wg_desired:
+          public-key: "{{ nullsink_wg_public_key }}"
+          peers: "{{ nullsink_wg_peer_public_key }}"
+          fwmark: 'off'
+          listen-port: '51820'
+          endpoints: "{{ nullsink_wg_peer_public_key }}\t{{ nullsink_wg_peer_endpoint }}"
+          allowed-ips: "{{ nullsink_wg_peer_public_key }}\t{{ nullsink_wg_peer_address }}"
+          persistent-keepalive: "{{ nullsink_wg_peer_public_key }}\t{{ 'off' if nullsink_wg_keepalive == 0 else nullsink_wg_keepalive }}"
+
+    - name: Persist the selected configuration with its existing key
+      ansible.builtin.template:
+        src: templates/wg-edge.conf.j2
+        dest: /etc/wireguard/wg-edge.conf
+        owner: root
+        group: root
+        mode: '0600'
+        backup: true
+      register: nullsink_wg_config
+      no_log: true
+      diff: false
+
+    - name: Keep the existing tunnel enabled without restarting it
+      ansible.builtin.systemd_service:
+        name: wg-quick@wg-edge.service
+        enabled: true
+        state: started
+
+    - name: Queue reconciliation only when live settings differ
+      ansible.builtin.debug:
+        msg: Live peer settings differ from the selected inventory; reconcile them without restarting wg-edge.
+      when: nullsink_wg_live != nullsink_wg_desired and not ansible_check_mode
+      changed_when: true
+      notify: Reconcile WireGuard
+
+    - name: Apply any queued peer update before verification
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verify the applied runtime and reachability
+      when: not ansible_check_mode
+      block:
+        - name: Read the final public settings
+          ansible.builtin.include_tasks: tasks/wireguard-state.yml
+
+        - name: Require the requested live state
+          ansible.builtin.assert:
+            that: nullsink_wg_live == nullsink_wg_desired
+
+        - name: Check the peer through the unchanged interface
+          ansible.builtin.command:
+            argv: [ping, -n, -I, wg-edge, -c, '3', -W, '2', "{{ nullsink_wg_peer_address.split('/')[0] }}"]
+          changed_when: false
+
+    - name: Report the adoption boundary without exposing the configuration
+      ansible.builtin.debug:
+        msg:
+          mode: "{{ 'preview only; no files or runtime changed' if ansible_check_mode else 'existing tunnel adopted and peer ping passed' }}"
+          live_matches_inventory: "{{ nullsink_wg_live == nullsink_wg_desired }}"
+          saved_backup: "{{ nullsink_wg_config.backup_file | default('none') }}"
+          scope: wg-edge only; no firewall, Caddy, wg0, keys or addresses changed by this play
+
+  handlers:
+    - name: Read the validated wg-quick profile for the existing interface
+      ansible.builtin.command:
+        argv: [wg-quick, strip, wg-edge]
+      register: nullsink_wg_stripped
+      changed_when: false
+      no_log: true
+      listen: Reconcile WireGuard
+
+    - name: Synchronize peers without bringing the interface down
+      ansible.builtin.command:
+        argv: [wg, syncconf, wg-edge, /dev/stdin]
+        stdin: "{{ nullsink_wg_stripped.stdout }}"
+      no_log: true
+      listen: Reconcile WireGuard

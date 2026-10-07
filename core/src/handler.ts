@@ -15,6 +15,7 @@ import * as metrics from "./metrics";
 import { selectProviders, resolveProvider, type Provider } from "./providers";
 import { makeProxyEndpoints } from "./endpoints/proxy";
 import { deny, denyApi, apiErrorBody, NO_API_KEY, INSUFFICIENT_BALANCE, INFERENCE_BILLING_OUTCOME_HEADER, scrubRespHeaders, buildUpstreamHeaders } from "./http";
+import { readBoundedText } from "./http/body";
 import { isValidHoldResult, type HoldEstimator, type HoldResult } from "./hold";
 import type { MeteringLedgerPort } from "./ledger/port";
 import type { TokenBucket } from "./ratelimit";
@@ -337,8 +338,8 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // them shapes these identically. The request-specific provider is resolved from the model below.
     const representative = candidates[0]!;
     // Bound the body before buffering (DoS): the content-length header check rejects bodies that DECLARE
-    // an oversized length before the balance check. Chunked uploads (no content-length) bypass this and
-    // are bounded instead by Bun's maxRequestBodySize backstop (proxy.ts). Cap matches the upstream ceiling.
+    // an oversized length before the balance check. The bounded read below enforces actual bytes for
+    // chunked uploads and understated lengths; Bun's larger runtime cap is only a hard backstop.
     if (Number(req.headers.get("content-length") ?? 0) > MAX_MESSAGES_BODY_BYTES) {
       metrics.recordGate("request");
       return denyApi(representative, 413, "payload_too_large");
@@ -359,7 +360,11 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
 
     // Buffer and parse — the source of truth for billing. Reject anything we can't price at our flat
     // rates, constraining the request to the standard pricing regime before a cent is spent.
-    const raw = await req.text();
+    const raw = await readBoundedText(req, MAX_MESSAGES_BODY_BYTES);
+    if (raw === null) {
+      metrics.recordGate("request");
+      return denyApi(representative, 413, "payload_too_large");
+    }
     let body: any;
     try {
       body = JSON.parse(raw);

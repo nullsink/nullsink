@@ -2,19 +2,30 @@
 // route/port edits; this one starts the real adapter and proxy against body-consuming loopback upstreams,
 // because handle_errors semantics (notably request_body 413 vs reverse_proxy 5xx) cannot be proved by regex.
 // Invoked by scripts/lint.sh after Caddy validate/fmt, in the Caddy-equipped CI lint job.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { request as httpsRequest } from "node:https";
+import { connect as http2Connect } from "node:http2";
+import { openDb, hashToken } from "../src/ledger/db";
+import { serveLedgerSocket } from "../src/ledger/server";
 
 const CORE_ROOT = resolve(import.meta.dir, "..");
 const EDGE_PORT = Number(process.env.NULLSINK_EDGE_TEST_PORT ?? 18_080);
-if (!Number.isInteger(EDGE_PORT) || EDGE_PORT < 1 || EDGE_PORT > 65_535) {
+if (!Number.isInteger(EDGE_PORT) || EDGE_PORT < 1 || EDGE_PORT > 65_533) {
   throw new Error(`invalid NULLSINK_EDGE_TEST_PORT: ${process.env.NULLSINK_EDGE_TEST_PORT}`);
 }
 if (!Bun.which("caddy")) throw new Error("test-caddy-edge: caddy is required on PATH");
 
 const BASE = `http://127.0.0.1:${EDGE_PORT}`;
 const work = mkdtempSync(join(tmpdir(), "nullsink-caddy-edge-"));
+const logPath = join(work, "caddy.log");
+const sensitiveMarkers = [
+  "synthetic-api-key-log-marker",
+  "synthetic-bearer-log-marker",
+  "synthetic-cookie-log-marker",
+  "synthetic-query-log-marker",
+] as const;
 const webRoot = join(work, "web");
 mkdirSync(webRoot);
 mkdirSync(join(webRoot, "fund"));
@@ -113,6 +124,13 @@ function startStub(world: "proxy" | "payments") {
           // Consume the complete forwarded body. A respond-only stub can answer before reverse_proxy reads the
           // final byte, which would make a just-over-limit request an invalid test of request_body max_size.
           await req.arrayBuffer();
+          if (req.headers.has("x-stub-quiet-stream")) {
+            return new Response(new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("data: synthetic-stream\n\n"));
+              },
+            }), { headers: { "content-type": "text/event-stream" } });
+          }
           const forced = req.headers.get("x-stub-status");
           const status = forced === null ? 200 : Number(forced);
           if (!Number.isInteger(status) || status < 200 || status > 599) return new Response("bad stub status", { status: 500 });
@@ -142,45 +160,55 @@ function startStub(world: "proxy" | "payments") {
   throw lastError ?? new Error("stub startup failed without an error");
 }
 
-function startEdge(proxyPort: number, paymentsPort: number) {
+function startEdge(proxyPort: number, paymentsPort: number, base = BASE, name = "caddy") {
   // Exercise the production upstream overrides on unused loopback ports. Only disable the admin endpoint
   // in the temporary config; Caddy itself expands the committed domain, webroot, and upstream placeholders.
   const source = readFileSync(join(CORE_ROOT, "deploy/Caddyfile"), "utf8");
   const globalAnchor = "{\n\t# Slow-loris guard";
   if (!source.includes(globalAnchor)) fail("test config", "production global block was not found");
-  const config = source.replace(globalAnchor, "{\n\tadmin off\n\t# Slow-loris guard");
-  const configPath = join(work, "Caddyfile");
+  // HTTPS cases use Caddy's temporary local CA without installing its root into the operator's trust store.
+  const config = source.replace(globalAnchor,
+    "{\n\tadmin off\n\tskip_install_trust\n\tauto_https disable_redirects\n\t# Slow-loris guard")
+    .replace("{$NULLSINK_DOMAIN} {", "{$NULLSINK_DOMAIN} {\n\tbind 127.0.0.1");
+  const configPath = join(work, name + ".Caddyfile");
   writeFileSync(configPath, config);
 
-  return Bun.spawn(["caddy", "run", "--adapter", "caddyfile", "--config", configPath], {
-    cwd: CORE_ROOT,
-    env: {
-      ...process.env,
-      HOME: work,
-      XDG_CONFIG_HOME: join(work, "config"),
-      XDG_DATA_HOME: join(work, "data"),
-      NULLSINK_DOMAIN: BASE,
-      NULLSINK_WEBROOT: webRoot,
-      NULLSINK_PROXY_UPSTREAM: `127.0.0.1:${proxyPort}`,
-      NULLSINK_PAYMENTS_UPSTREAM: `127.0.0.1:${paymentsPort}`,
-    },
-    stdout: "inherit",
-    stderr: "inherit",
-  });
+  const logFd = openSync(join(work, name + ".log"), "w");
+  try {
+    return Bun.spawn(["caddy", "run", "--adapter", "caddyfile", "--config", configPath], {
+      cwd: CORE_ROOT,
+      env: {
+        ...process.env,
+        HOME: work,
+        XDG_CONFIG_HOME: join(work, name + "-config"),
+        XDG_DATA_HOME: join(work, name + "-data"),
+        NULLSINK_DOMAIN: base,
+        NULLSINK_WEBROOT: webRoot,
+        NULLSINK_PROXY_UPSTREAM: `127.0.0.1:${proxyPort}`,
+        NULLSINK_PAYMENTS_UPSTREAM: `127.0.0.1:${paymentsPort}`,
+      },
+      stdout: logFd,
+      stderr: logFd,
+    });
+  } finally {
+    closeSync(logFd);
+  }
 }
 
-async function waitForEdge(edge: ReturnType<typeof startEdge>): Promise<void> {
+async function waitForEdge(edge: ReturnType<typeof startEdge>, base = BASE): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (edge.exitCode !== null) fail("edge startup", `Caddy exited with status ${edge.exitCode}`);
     try {
-      const response = await fetch(`${BASE}/`, { signal: AbortSignal.timeout(500) });
+      const response = await fetch(`${base}/`, {
+        signal: AbortSignal.timeout(500), tls: { rejectUnauthorized: false },
+      });
       if (response.status === 200) return;
     } catch {
       // The listener is not ready yet.
     }
     await Bun.sleep(50);
   }
-  fail("edge startup", `timed out waiting for ${BASE}`);
+  fail("edge startup", `timed out waiting for ${base}`);
 }
 
 async function exerciseHealthyEdge(): Promise<void> {
@@ -252,6 +280,11 @@ async function exerciseHealthyEdge(): Promise<void> {
 
   // reverse_proxy treats an upstream HTTP response as a successful exchange regardless of status. Pin that
   // boundary so status-aware handle_errors matchers cannot accidentally mask application responses.
+  for (const path of ["/v1/messages", "/v1/chat/completions", "/v1/responses"]) {
+    got = await request(path, { method: "POST", headers: { "x-stub-status": "413" }, body: smallBody });
+    expectResponse(got, 413, '{"error":"upstream_413"}', `${path} genuine upstream 413 passthrough`);
+    expectHeaderAbsent(got, "x-should-retry", `${path} genuine upstream 413 passthrough`);
+  }
   got = await request("/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-stub-status": "418" },
@@ -259,14 +292,6 @@ async function exerciseHealthyEdge(): Promise<void> {
   });
   expectResponse(got, 418, '{"error":"upstream_418"}', "Anthropic upstream 4xx passthrough");
   expectHeaderAbsent(got, "x-should-retry", "Anthropic upstream 4xx passthrough");
-
-  got = await request("/v1/messages", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-stub-status": "413" },
-    body: smallBody,
-  });
-  expectResponse(got, 413, '{"error":"upstream_413"}', "Anthropic upstream 413 passthrough");
-  expectHeaderAbsent(got, "x-should-retry", "Anthropic upstream 413 passthrough");
 
   got = await request("/v1/chat/completions", {
     method: "POST",
@@ -405,6 +430,178 @@ async function exerciseRefusedUpstreams(): Promise<void> {
   expectJson(got, "/rails edge outage");
 }
 
+async function exercisePrivateRuntimeLogs(): Promise<void> {
+  const response = await fetch(`${BASE}/v1/messages?private=${sensitiveMarkers[3]}`, {
+    method: "POST",
+    body: "{}",
+    headers: {
+      "x-stub-quiet-stream": "true",
+      "x-api-key": sensitiveMarkers[0],
+      authorization: `Bearer ${sensitiveMarkers[1]}`,
+      cookie: `session=${sensitiveMarkers[2]}`,
+    },
+    signal: AbortSignal.timeout(5_000),
+  });
+  const reader = response.body!.getReader();
+  if ((await reader.read()).done) fail("runtime log privacy", "expected an open stream before disconnecting");
+  await reader.cancel();
+
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const log = readFileSync(logPath, "utf8");
+    const events = log.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+    if (events.some((event) => "request" in event) || sensitiveMarkers.some((marker) => log.includes(marker))) {
+      fail("runtime log privacy", "request metadata or synthetic credentials appeared in Caddy logs");
+    }
+    // The error must still be observable: disabling logging entirely is not a privacy fix.
+    if (events.some((event) => event.logger === "http.handlers.reverse_proxy"
+      && (event.level === "warn" || event.level === "error") && event.msg === "aborting with incomplete response")) return;
+    await Bun.sleep(20);
+  }
+  fail("runtime log privacy", "expected the interrupted stream to remain logged");
+}
+
+// Use protocol-specific Node-compatible HTTP APIs under Bun instead of its fetch upload path.
+// HTTP/2 has DATA frames rather than chunked encoding; omitting Content-Length exercises its streaming case.
+function upload(base: string, path: string, body: Buffer, fixed: boolean, protocol: "h1" | "h2", token: string): Promise<Observed> {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-api-key": token };
+  if (fixed) headers["content-length"] = String(body.length);
+  else if (protocol === "h1") headers["transfer-encoding"] = "chunked";
+  return new Promise((resolve, reject) => {
+    function done(status: number, incoming: Record<string, unknown>, chunks: Buffer[]) {
+      const responseHeaders = new Headers();
+      for (const [name, value] of Object.entries(incoming)) {
+        if (!name.startsWith(":") && value !== undefined) responseHeaders.set(name, String(value));
+      }
+      resolve({ response: new Response(null, { status, headers: responseHeaders }), body: Buffer.concat(chunks).toString() });
+    }
+    if (protocol === "h1") {
+      const req = httpsRequest(base + path, { method: "POST", headers, rejectUnauthorized: false, agent: false }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        res.on("error", reject);
+        res.on("end", () => {
+          if (!res.complete || res.httpVersion !== "1.1") return reject(new Error("incomplete HTTP/1.1 response"));
+          done(res.statusCode!, res.headers, chunks);
+        });
+      });
+      req.setTimeout(30_000, () => req.destroy(new Error("HTTP/1.1 upload timed out")));
+      req.on("error", reject);
+      req.end(body);
+      return;
+    }
+    const session = http2Connect(base, { rejectUnauthorized: false });
+    session.on("error", reject);
+    const req = session.request({ ":method": "POST", ":path": path, ...headers });
+    const chunks: Buffer[] = [];
+    let incoming: Record<string, unknown> = {};
+    req.on("response", (value) => { incoming = value; });
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("error", (error) => { session.destroy(); reject(error); });
+    req.on("end", () => {
+      session.close();
+      done(Number(incoming[":status"]), incoming, chunks);
+    });
+    req.setTimeout(30_000, () => req.destroy(new Error("HTTP/2 upload timed out")));
+    req.end(body);
+  });
+}
+
+async function exerciseRuntimeBodies(): Promise<void> {
+  // The old 64MiB body-consuming stub missed Bun's production 32MiB pre-handler rejection. Boot the real
+  // composition root, with an in-memory ledger and local-only provider endpoints, behind both Caddy hops.
+  const socketDir = mkdtempSync("/tmp/nsk-caddy-"); // Unix socket paths must stay short on macOS.
+  const token = "synthetic-body-limit-token";
+  const hash = hashToken(token);
+  const privateBase = `http://127.0.0.1:${EDGE_PORT + 1}`;
+  const publicBase = `https://127.0.0.1:${EDGE_PORT + 2}`;
+  let balances: ReturnType<typeof openDb> | undefined;
+  let ledger: ReturnType<typeof serveLedgerSocket> | undefined;
+  let reservation: ReturnType<typeof Bun.serve> | undefined;
+  let proxy: ReturnType<typeof Bun.spawn> | undefined;
+  let privateProxy: ReturnType<typeof startEdge> | undefined;
+  let publicProxy: ReturnType<typeof startEdge> | undefined;
+  try {
+    balances = openDb(":memory:");
+    balances.credit(hash, 2_000_000);
+    ledger = serveLedgerSocket({ path: join(socketDir, "ledger.sock"), balances });
+    reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const port = reservation.port!;
+    await reservation.stop(true);
+    reservation = undefined;
+    const runtimeLog = openSync(join(work, "body-proxy.log"), "w");
+    try {
+      proxy = Bun.spawn([process.execPath, join(CORE_ROOT, "src/proxy.ts")], {
+        env: {
+          PATH: process.env.PATH ?? "", HOST: "127.0.0.1", PORT: String(port),
+          LEDGER_SOCK: join(socketDir, "ledger.sock"), HOLD_ESTIMATOR: "byte",
+          ANTHROPIC_API_KEY: "synthetic-provider-key", OPENAI_API_KEY: "synthetic-provider-key",
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:1", OPENAI_BASE_URL: "http://127.0.0.1:1",
+        },
+        stdout: runtimeLog, stderr: runtimeLog,
+      });
+    } finally {
+      closeSync(runtimeLog);
+    }
+    let ready = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (proxy.exitCode !== null) fail("runtime startup", "proxy exited before health check");
+      try {
+        ready = (await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(500) })).ok;
+        if (ready) break;
+      } catch { /* startup */ }
+      await Bun.sleep(50);
+    }
+    if (!ready) fail("runtime startup", "proxy health check timed out");
+    // Both hops import the production route policy. Peer/firewall restrictions have separate Ansible tests.
+    privateProxy = startEdge(port, port, privateBase, "body-private");
+    await waitForEdge(privateProxy, privateBase);
+    publicProxy = startEdge(EDGE_PORT + 1, EDGE_PORT + 1, publicBase, "body-edge");
+    await waitForEdge(publicProxy, publicBase);
+    const limit = 32 * 1024 * 1024;
+    for (const size of [limit, limit + 1, 2 * limit + 1]) {
+      const body = Buffer.alloc(size, 0x20);
+      body.write("{}"); // Valid JSON padded to the exact byte boundary; no priced model or upstream call.
+      for (const protocol of ["h1", "h2"] as const) {
+        for (const fixed of [true, false]) {
+          for (const path of ["/v1/messages", "/v1/chat/completions", "/v1/responses"]) {
+            const label = `${protocol} ${fixed ? "fixed" : "streamed"} ${size} ${path} real runtime/two hops`;
+            const got = await upload(publicBase, path, body, fixed, protocol, token)
+              .catch((error) => fail(label, `transport failed: ${String(error)}`));
+            const oversized = size > limit;
+            expectStatus(got, oversized ? 413 : 400, label);
+            expectJson(got, label);
+            expectHeader(got, "x-should-retry", "false", label);
+            expectHeaderAbsent(got, "nullsink-billing-outcome", label);
+            const error = JSON.parse(got.body).error;
+            if (error.message !== (oversized ? "payload_too_large" : "unsupported_model")) fail(label, "wrong JSON error");
+            if (error.type !== (path === "/v1/messages" && oversized ? "request_too_large" : "invalid_request_error")) fail(label, "wrong provider envelope");
+          }
+        }
+      }
+    }
+    if (balances.getBalance(hash) !== 2_000_000 || balances.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM holds").get()?.n !== 0) {
+      fail("runtime body limit", "body rejection changed financial state");
+    }
+    console.log("caddy actual-runtime body limits: HTTP/1.1 + HTTP/2, fixed + streamed, exact + over limits: OK");
+  } catch (error) {
+    for (const name of ["body-proxy", "body-private", "body-edge"]) {
+      try { console.error(readFileSync(join(work, name + ".log"), "utf8")); } catch { /* not started */ }
+    }
+    throw error;
+  } finally {
+    for (const child of [publicProxy, privateProxy, proxy]) {
+      if (child) {
+        if (child.exitCode === null) child.kill();
+        await child.exited;
+      }
+    }
+    if (reservation) await reservation.stop(true);
+    ledger?.stop();
+    balances?.db.close();
+    rmSync(socketDir, { recursive: true, force: true });
+  }
+}
+
 let proxyStub: ReturnType<typeof startStub> | undefined;
 let paymentsStub: ReturnType<typeof startStub> | undefined;
 let edge: ReturnType<typeof startEdge> | undefined;
@@ -417,13 +614,23 @@ try {
   edge = startEdge(proxyPort, paymentsPort);
   await waitForEdge(edge);
   await exerciseHealthyEdge();
+  await exercisePrivateRuntimeLogs();
 
   await proxyStub.stop(true);
   proxyStub = undefined;
   await paymentsStub.stop(true);
   paymentsStub = undefined;
   await exerciseRefusedUpstreams();
+  await exerciseRuntimeBodies();
   console.log("caddy edge contract: OK");
+} catch (error) {
+  // Preserve startup and runtime diagnostics when a contract assertion fails. All inputs are synthetic.
+  try {
+    console.error(readFileSync(logPath, "utf8"));
+  } catch {
+    // Caddy may not have started.
+  }
+  throw error;
 } finally {
   if (proxyStub) await proxyStub.stop(true);
   if (paymentsStub) await paymentsStub.stop(true);
