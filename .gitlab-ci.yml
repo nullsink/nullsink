@@ -97,6 +97,33 @@ test:
     - bun --filter './core' build
     - bun run build:nsk
 
+edge-web:
+  stage: test
+  image: python:3.14-slim
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends bash curl tar gzip diffutils coreutils findutils
+    - pip install -r infra/ansible/requirements.txt
+  script:
+    - python3 -m unittest discover -s infra/ansible/tests -p test_web_release.py -v
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - infra/ansible/**/*
+        - core/deploy/lib.sh
+        - core/deploy/verify-release.sh
+        - core/deploy/install-cosign.sh
+        - core/test/fixtures/release-verification.sh
+        - .gitlab-ci.yml
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
 e2e:
   extends: .code-job
   stage: test

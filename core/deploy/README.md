@@ -76,6 +76,7 @@ and its manifest/bundle until the operation and recovery checks finish. The same
 website-only download by passing `nullsink-ui-$tag.tar.gz`; both signed version-binding records must
 still be present in the manifest, but only requested assets need downloading. A trusted controller may
 verify before transfer; check transferred bytes against that authenticated manifest before activation.
+For a dedicated edge, use the [native website playbook](../../infra/ansible/website-release.md).
 Do not run the application setup/deployer merely to install a website on an edge.
 
 Missing Cosign, a missing or invalid signature, an unexpected signer, malformed manifest, wrong release
