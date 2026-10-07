@@ -122,6 +122,8 @@ function startStub(world: "proxy" | "payments") {
             ? JSON.stringify({ ok: world })
             : JSON.stringify({ error: `upstream_${status}` });
           const headers = new Headers({ "content-type": "application/json" });
+          const forwardedFor = req.headers.get("x-forwarded-for");
+          if (forwardedFor !== null) headers.set("x-stub-forwarded-for", forwardedFor);
           if (path === "/balance") headers.set("cache-control", "public, max-age=3600");
           if (path === "/rails") headers.set("cache-control", "no-store");
           if (status === 429) headers.set("retry-after", "7");
@@ -141,20 +143,12 @@ function startStub(world: "proxy" | "payments") {
 }
 
 function startEdge(proxyPort: number, paymentsPort: number) {
-  // Production intentionally fixes both loopback ports. Substitute only those addresses in a temporary copy
-  // so this test cannot collide with a developer's running services; the committed file itself was already
-  // parsed/formatted immediately before this harness and its default port mapping has a static contract test.
+  // Exercise the production upstream overrides on unused loopback ports. Only disable the admin endpoint
+  // in the temporary config; Caddy itself expands the committed domain, webroot, and upstream placeholders.
   const source = readFileSync(join(CORE_ROOT, "deploy/Caddyfile"), "utf8");
-  const proxyAddress = "127.0.0.1:8080";
-  const paymentsAddress = "127.0.0.1:8081";
   const globalAnchor = "{\n\t# Slow-loris guard";
-  if (!source.includes(proxyAddress) || !source.includes(paymentsAddress) || !source.includes(globalAnchor)) {
-    fail("test config", "production loopback addresses or global block were not found");
-  }
-  const config = source
-    .replace(globalAnchor, "{\n\tadmin off\n\t# Slow-loris guard")
-    .replaceAll(proxyAddress, `127.0.0.1:${proxyPort}`)
-    .replaceAll(paymentsAddress, `127.0.0.1:${paymentsPort}`);
+  if (!source.includes(globalAnchor)) fail("test config", "production global block was not found");
+  const config = source.replace(globalAnchor, "{\n\tadmin off\n\t# Slow-loris guard");
   const configPath = join(work, "Caddyfile");
   writeFileSync(configPath, config);
 
@@ -167,6 +161,8 @@ function startEdge(proxyPort: number, paymentsPort: number) {
       XDG_DATA_HOME: join(work, "data"),
       NULLSINK_DOMAIN: BASE,
       NULLSINK_WEBROOT: webRoot,
+      NULLSINK_PROXY_UPSTREAM: `127.0.0.1:${proxyPort}`,
+      NULLSINK_PAYMENTS_UPSTREAM: `127.0.0.1:${paymentsPort}`,
     },
     stdout: "inherit",
     stderr: "inherit",
@@ -216,6 +212,28 @@ async function exerciseHealthyEdge(): Promise<void> {
     got = await request(path);
     expectResponse(got, 404, "not found\n", `${path} static 404 page`);
     expectHeader(got, "cache-control", revalidated, `${path} static 404 page`);
+  }
+
+  // Every route must reach its configured trust domain without forwarding a client identity, including
+  // a client-supplied XFF value and the address Caddy would otherwise add itself.
+  for (const [path, method, world] of [
+    ["/v1/messages", "POST", "proxy"],
+    ["/v1/chat/completions", "POST", "proxy"],
+    ["/v1/responses", "POST", "proxy"],
+    ["/v1/models", "GET", "proxy"],
+    ["/balance", "GET", "proxy"],
+    ["/buy", "POST", "payments"],
+    ["/order-status", "POST", "payments"],
+    ["/rails", "GET", "payments"],
+  ] as const) {
+    const label = `${path} configured upstream and client identity`;
+    got = await request(path, {
+      method,
+      headers: { "x-forwarded-for": "192.0.2.1" },
+      ...(method === "POST" ? { body: smallBody } : {}),
+    });
+    expectResponse(got, 200, JSON.stringify({ ok: world }), label);
+    expectHeaderAbsent(got, "x-stub-forwarded-for", label);
   }
 
   // Static cache rules live in the fallback handle and must never leak onto an ordinary API response.

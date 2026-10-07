@@ -92,6 +92,8 @@ For aggregate reporting from a copied report on the operator machine, use
 Follow [host configuration ownership](./HOST-CONFIG.md) before adoption. First finish a complete
 compatible release using a verified launcher; an old launcher does not gain new behavior when its files
 are replaced. Adopted hosts reject target and rollback tools lacking the exact capability contract.
-The guard prepares that boundary; Ansible adoption and separate-edge health remain separate work.
+The [Ansible playbook](../../infra/ansible/README.md) configures a separate edge with built-in modules.
+Origin handover, private networking and actual release-path qualification remain separate steps.
+Do not run the application deployer on an edge host.
 App activation and component/recovery operations retain their explicit procedures; host configuration
 convergence must not silently trigger them.

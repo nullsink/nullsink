@@ -19,8 +19,8 @@ shellcheck "${scripts[@]}"
 
 # --- Caddyfile: parses + canonical formatting ---
 echo ">>> caddy validate"
-# The Caddyfile is a {$NULLSINK_DOMAIN} template (the real value reaches Caddy from /etc/nullsink-monitor.env via a
-# systemd drop-in on the box); supply a dummy here so validation has a non-empty site address to parse.
+# The Caddyfile is a {$NULLSINK_DOMAIN} template populated by the host's systemd environment drop-in;
+# supply a dummy here so validation has a non-empty site address to parse.
 NULLSINK_DOMAIN=lint.example caddy validate --adapter caddyfile --config deploy/Caddyfile
 echo ">>> caddy fmt (formatting check)"
 # Compare the file immediately before/after formatting, rather than comparing it with Git's index: a developer

@@ -1,21 +1,22 @@
 # Caddyfile — nullsink public edge (clearnet, automatic TLS). Host-agnostic template.
 #
-# The served domain comes from {$NULLSINK_DOMAIN}: set NULLSINK_DOMAIN in /etc/nullsink-monitor.env and setup.sh
-# feeds it to Caddy via a systemd drop-in (so this file hardcodes no host). Point that domain's A/AAAA
-# record at this box. The UI web root defaults to /var/www/nullsink/current-web — the versioned-UI symlink
-# deploy.sh maintains (override with NULLSINK_WEBROOT). No ACME `email` is set: Caddy issues + renews certs
-# without one. Add an
+# The served domain comes from {$NULLSINK_DOMAIN}. Legacy setup.sh feeds NULLSINK_DOMAIN from
+# /etc/nullsink-monitor.env to Caddy via a systemd drop-in. Native Ansible renders this same route source
+# with inventory domain, webroot, and upstreams. Point the domain's A/AAAA record at the edge host.
+# The UI web root defaults to /var/www/nullsink/current-web — the versioned-UI symlink deploy.sh maintains
+# (override with NULLSINK_WEBROOT). No ACME `email` is set: Caddy issues + renews certs without one. Add an
 # `email you@example.com` line to the global block below if you want Let's Encrypt cert-expiry notices.
 #
 # Design:
-#   - TWO upstreams, both loopback-bound (HOST=127.0.0.1); only Caddy faces the internet.
+#   - TWO upstreams, defaulting to loopback (HOST=127.0.0.1); only Caddy faces the internet.
+#     NULLSINK_PROXY_UPSTREAM and NULLSINK_PAYMENTS_UPSTREAM allow a separate edge to use private addresses.
 #       :8080  nullsink-proxy    — the proxy trust domain: /v1/* + /balance
 #       :8081  nullsink-payments — the payments trust domain: /buy + /order-status + /rails
 #     The two HTTP routers separate privilege: a request that carries a prompt never reaches the process that
 #     holds the payment→token link, and vice versa. Route each path to exactly one upstream — there is no
 #     shared router behind these ports, so a misrouted path is a hard 404, not a silent cross-trust-domain call.
 #   - Public surface = the static UI + POST /v1/messages + POST /v1/chat/completions + POST /v1/responses + GET /v1/models
-#     + GET /v1/models + GET /balance + POST /buy + POST /order-status + GET /rails.
+#     + GET /balance + POST /buy + POST /order-status + GET /rails.
 #   - /buy IS routed: a browser-side UI can only call a reachable endpoint, and we run no server-side BFF,
 #     so /buy is publicly reachable. That's fine: /buy hands out a payment address, not free value, and is
 #     bounded by the app's resource caps. No CAPTCHA/PoW gate (decided). We simply don't advertise it.
@@ -69,7 +70,7 @@
 		request_body {
 			max_size 32MiB
 		}
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080} {
 			flush_interval -1 # stream SSE immediately, no response buffering (long generations)
 			header_up -X-Forwarded-For # don't hand the client IP to the app (no-identity thesis)
 		}
@@ -81,7 +82,7 @@
 		request_body {
 			max_size 32MiB
 		}
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080} {
 			flush_interval -1 # stream SSE immediately, no response buffering (long generations)
 			header_up -X-Forwarded-For # don't hand the client IP to the app (no-identity thesis)
 		}
@@ -91,7 +92,7 @@
 		request_body {
 			max_size 32MiB
 		}
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080} {
 			flush_interval -1
 			header_up -X-Forwarded-For
 		}
@@ -100,7 +101,7 @@
 	# --- Model catalog (GET, unauthenticated free read — the one /v1 path that isn't a metered forward; the
 	#     app applies the shared read throttle, same as /rails). No body, so no request_body cap. ---
 	handle /v1/models {
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080} {
 			header_up -X-Forwarded-For
 		}
 	}
@@ -110,43 +111,43 @@
 		# The response is keyed by a bearer-like secret in x-api-key. Never let a browser, CDN, or intermediary
 		# retain it: `>` defers the set until Caddy writes the response, so an upstream header cannot override it.
 		header >Cache-Control "no-store"
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080} {
 			header_up -X-Forwarded-For
 		}
 	}
 
-	# --- Credit purchase (called by the UI). Tiny JSON body. PAYMENTS TRUST DOMAIN -> :8081. ---
+	# --- Credit purchase (called by the UI). Tiny JSON body. PAYMENTS TRUST DOMAIN (default :8081). ---
 	handle /buy {
 		request_body {
 			max_size 4KiB
 		}
-		reverse_proxy 127.0.0.1:8081 {
+		reverse_proxy {$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081} {
 			header_up -X-Forwarded-For
 		}
 	}
 
 	# --- Order status (the UI polls a pending payment's progress, keyed by the token HASH — never the
-	#     raw token). Tiny JSON body, same as /buy; reveals no balance. PAYMENTS TRUST DOMAIN -> :8081. ---
+	#     raw token). Tiny JSON body, same as /buy; reveals no balance. PAYMENTS TRUST DOMAIN (default :8081). ---
 	handle /order-status {
 		request_body {
 			max_size 4KiB
 		}
-		reverse_proxy 127.0.0.1:8081 {
+		reverse_proxy {$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081} {
 			header_up -X-Forwarded-For
 		}
 	}
 
 	# --- Active pay rails (the UI picker reads this to render the coin choices; reveals only which coins
 	#     we accept — already public on the marketing pages). Tiny GET, no body, no balance.
-	#     PAYMENTS TRUST DOMAIN -> :8081. ---
+	#     PAYMENTS TRUST DOMAIN (default :8081). ---
 	handle /rails {
-		reverse_proxy 127.0.0.1:8081 {
+		reverse_proxy {$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081} {
 			header_up -X-Forwarded-For
 		}
 	}
 
 	# --- Everything else → the static purchase UI. (/healthz is intentionally NOT routed; both HTTP services
-	#     expose it as a localhost-only liveness check, so public requests for it just 404 here.) ---
+	#     expose it for internal liveness checks, so public requests for it just 404 here.) ---
 	handle {
 		root * {$NULLSINK_WEBROOT:/var/www/nullsink/current-web}
 		# Legacy Vite releases use /assets/*; the canonical Astro site uses /_assets/*. Both namespaces contain
