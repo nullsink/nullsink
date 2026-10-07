@@ -32,9 +32,66 @@ Review component pins and release compatibility before invoking upgrades. No ver
 accepted by the component upgraders. A successful executable rollback does not establish that a wallet
 or database format supports a downgrade. Keep retained rollback evidence until the change is qualified.
 
-Release installers check assets against downloaded `SHA256SUMS`. CI also publishes a Sigstore bundle,
-but the current installer does not verify that signature identity. Authenticate the release inputs
-through the operator's verification procedure; checksum matching alone is not signature verification.
+## Release verification
+
+Release installation requires a trusted Cosign executable and the companion
+[verify-release.sh](./verify-release.sh). It authenticates `SHA256SUMS` with the published Sigstore
+bundle, then checks every requested file before extraction or activation. The accepted signer is
+`https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main`, issued by `https://gitlab.com`.
+The release pipeline signs on `main` before creating its version tag. Signed deployment and website
+archive names bind the manifest to the selected version; each requested entry must exist exactly once.
+Mirrors change download locations, never the accepted signer. A fork must deliberately review and
+change this source policy for its own CI identity; setting a mirror URL cannot do that.
+
+Use a reviewed checkout or an already authenticated deploy tree to bootstrap verification. Running a
+verifier obtained from the same unauthenticated download would not establish trust. The shared
+[Cosign installer](./install-cosign.sh) checks the pinned upstream hash before installation on Linux
+x86_64; it is also used by release CI. Run it explicitly before setup or deployment:
+
+```sh
+sudo bash core/deploy/install-cosign.sh
+```
+
+To authenticate a deployment archive from a trusted checkout (replace the example tag with the approved
+release), download into a private directory and verify before extracting:
+
+```sh
+tag=vX.Y.Z
+umask 077
+download_dir="$(mktemp -d)"
+for asset in SHA256SUMS SHA256SUMS.sigstore.json "deploy-$tag.tar.gz"; do
+  curl --fail --location --silent --show-error --connect-timeout 10 --max-time 600 \
+    --proto '=https' --proto-redir '=https' \
+    "https://gitlab.com/c99e/nullsink/-/releases/$tag/downloads/$asset" \
+    -o "$download_dir/$asset" || exit 1
+done
+bash core/deploy/verify-release.sh "$tag" "$download_dir" "deploy-$tag.tar.gz" || exit 1
+tar --no-same-owner -xzf "$download_dir/deploy-$tag.tar.gz" -C "$download_dir"
+```
+
+Then use the authenticated tree's `deploy.sh` for an existing compatible host or `setup.sh` for a fresh
+application host, following their preconditions above/below. For the first signature-enforcing upgrade,
+start from this authenticated tree rather than an older installed launcher. Keep the download directory
+and its manifest/bundle until the operation and recovery checks finish. The same verifier can check a
+website-only download by passing `nullsink-ui-$tag.tar.gz`; both signed version-binding records must
+still be present in the manifest, but only requested assets need downloading. A trusted controller may
+verify before transfer; check transferred bytes against that authenticated manifest before activation.
+Do not run the application setup/deployer merely to install a website on an edge.
+
+Missing Cosign, a missing or invalid signature, an unexpected signer, malformed manifest, wrong release
+or hash mismatch stops installation. There is no unsigned fallback. Synthetic test fixtures stub the
+Cosign command only inside their isolated test environment; that is not a staging deployment mode.
+Older forge signatures require a separate reviewed migration. Candidate deployment bundles must carry
+the verifier so installing an older bundle cannot silently remove the verification gate. Ordinary
+transaction rollback restores retained predecessor files and does not redownload them. If the first
+upgrade rolls back to older tooling, start the next attempt from the trusted external tree again.
+
+The operator chooses the approved tag, including deliberate rollback; a valid signature does not prove
+that a release is the newest. Record the tag and authenticated manifest digest with deployment evidence.
+The signatures cover application/UI artifacts and the bundled Caddy route source. Ansible playbooks,
+private inventory and rendered host configuration have a separate reviewed-checkout boundary. This
+verifies release authenticity, not a running server or browser session. See
+[GitLab's identity verification](https://docs.gitlab.com/ci/yaml/signing_examples/#verification).
 
 ## Backups and recovery
 

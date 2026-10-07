@@ -131,6 +131,15 @@ describe("GitLab release pipeline", () => {
     expect(workflow).toContain("SIGSTORE_ID_TOKEN:");
     expect(workflow).toContain("aud: sigstore");
     expect(workflow).toContain("cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json");
+    const verify = workflow.indexOf('bash core/deploy/verify-release.sh "$TAG" "$PWD"');
+    expect(verify).toBeGreaterThan(workflow.indexOf("cosign sign-blob SHA256SUMS"));
+    expect(verify).toBeLessThan(workflow.indexOf('bun .gitlab/scripts/publish-release.ts "$TAG"'));
+    const verifiedAssets = workflow.slice(verify).split("\n")[0];
+    for (const asset of [
+      "nullsink-proxy-linux-x64", "nullsink-ledger-linux-x64", "nullsink-payments-linux-x64", "nsk-linux-x64",
+      "deploy-${TAG}.tar.gz", "nullsink-node-box-${TAG}.tar.gz", "nullsink-ui-${TAG}.tar.gz",
+      "bootstrap-gitlab-release.sh",
+    ]) expect(verifiedAssets).toContain(asset);
   });
 
   test("builds and packages the canonical site instead of the retired client UI", () => {
@@ -233,25 +242,28 @@ describe("GitLab release pipeline", () => {
     expect(publisher).toContain('link_type: "package"');
   });
 
-  test("publishes a checksum-listed bridge for the first canonical-site deployment", () => {
+  test("publishes and authenticates the bridge with trusted sibling verification before extraction", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     const publisher = readFileSync(releasePublisher, "utf8");
     const bootstrap = readFileSync(gitLabBootstrap, "utf8");
     expect(workflow).toContain('bootstrap-gitlab-release.sh > SHA256SUMS');
     expect(publisher).toContain('"bootstrap-gitlab-release.sh"');
+    expect(publisher).not.toContain('"verify-release.sh"');
+    expect(bootstrap).toContain('fetch SHA256SUMS.sigstore.json');
     expect(bootstrap).toContain('archive="deploy-${tag}.tar.gz"');
     expect(bootstrap).toContain('fetch "$archive"');
     expect(bootstrap).toContain("[ -f /etc/nullsink-service-isolation.prepared ]");
     expect(bootstrap.indexOf("[ -f /etc/nullsink-service-isolation.prepared ]")).toBeLessThan(
       bootstrap.indexOf('fetch "$archive"'),
     );
-    expect(bootstrap).toContain('sha256sum --check --ignore-missing SHA256SUMS');
-    expect(bootstrap.indexOf("sha256sum --check")).toBeLessThan(
-      bootstrap.indexOf('bash "$tmp/extracted/deploy/deploy.sh" "$tag"'),
-    );
+    const verify = bootstrap.indexOf('bash "$script_dir/verify-release.sh" "$tag" "$tmp" "$archive"');
+    expect(verify).toBeGreaterThan(bootstrap.indexOf('fetch SHA256SUMS.sigstore.json'));
+    expect(verify).toBeLessThan(bootstrap.indexOf('tar --no-same-owner'));
+    expect(bootstrap).not.toContain('--ignore-missing');
+    expect(bootstrap).toContain('for required in deploy.sh lib.sh verify-release.sh; do');
     expect(bootstrap).not.toContain('bash /opt/nullsink/deploy/deploy.sh "$tag"');
     const contract = bootstrap.indexOf('cmp -s "$tmp/extracted/deploy/host-config-contract"');
-    expect(contract).toBeGreaterThan(bootstrap.indexOf("sha256sum --check"));
+    expect(contract).toBeGreaterThan(verify);
     expect(contract).toBeLessThan(bootstrap.indexOf('bash "$tmp/extracted/deploy/deploy.sh" "$tag"'));
     expect(bootstrap).toContain('release lacks the ansible-v1 ownership contract');
   });

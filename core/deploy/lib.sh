@@ -116,7 +116,8 @@ fetch_release_asset_url() {  # $1=source label $2=asset $3=url $4=destination
 
 # Fetch one PUBLIC Release asset $2 for tag $1 into dir $3. GitLab's direct asset links are backed by its
 # Generic Package registry and need no auth. Only releases through v1.14.1 may fall back to GitHub; every
-# GitLab-era release is GitLab-only and a GitLab miss fails closed. Callers still `test -f` + `verify_sums`.
+# GitLab-era release is GitLab-only and a GitLab miss fails closed. Every installer must then call
+# verify_release_assets; source compatibility never permits unsigned assets.
 fetch_asset() {
   local tag="$1" asset="$2" dest="$3/$2" contract
   contract="$(artifact_source_contract_for_tag "$tag")" || {
@@ -136,19 +137,24 @@ fetch_asset() {
     'retired GitHub' "$asset" "$LEGACY_RELEASE_BASE_URL/$tag/$asset" "$dest"
 }
 
-# Verify downloaded assets against a SHA256SUMS in $1, running from that dir. The checksum is the ONLY thing
-# standing between a corrupted or tampered download and an installed+activated binary, so it must fail LOUD and
-# HARD — an explicit `|| return 1`, never a bare command that leans on `set -e`. Several callers run as
-# `if install_binary ...; then` (setup.sh) or `if install_client_ui ...; then` (deploy.sh); inside a function
-# invoked in a condition, bash SUSPENDS `set -e` for the whole body, so a bare `sha256sum -c` failure would NOT
-# abort — it would fall through to install + `ln -sfn`, activating an unverified artifact while the function
-# still returns success. Routing every verify through this helper makes the gate independent of the caller's
-# context. --ignore-missing: SHA256SUMS lists every release asset, but a given call pulled only some.
-verify_sums() {  # $1=dir containing SHA256SUMS + the fetched asset(s)
-  ( cd "$1" && sha256sum -c --ignore-missing SHA256SUMS ) || {
-    echo "    !! CHECKSUM MISMATCH in $1 — refusing to install (corrupt download or tampered asset)" >&2
+# Always use the verifier from the already trusted installed/reviewed deploy tree. A downloaded helper
+# cannot establish its own authenticity. This prerequisite is also checked before setup mutates the host.
+require_release_verifier() {
+  if [ ! -f "$DEPLOY_LIBRARY_DIR/verify-release.sh" ] || [ -L "$DEPLOY_LIBRARY_DIR/verify-release.sh" ]; then
+    echo "    !! trusted deploy/verify-release.sh is required; review and install the verification tooling first" >&2
+    return 1
+  fi
+  command -v cosign >/dev/null 2>&1 || {
+    echo "    !! trusted cosign is required; provision it before installing release assets" >&2
     return 1
   }
+}
+
+verify_release_assets() {  # $1=tag $2=download directory $3...=every asset this operation will install
+  require_release_verifier || return 1
+  # Explicit failure propagation remains necessary when an installer is called inside if/||, where Bash
+  # suspends errexit throughout the call chain. The standalone verifier itself exits on any failed gate.
+  bash "$DEPLOY_LIBRARY_DIR/verify-release.sh" "$@" || return 1
 }
 
 # --- App-box-only pinned external toolchain + verified-install primitives. Bitcoin Core lives in the
@@ -167,7 +173,7 @@ TINFOIL_PROXY_SHA256_X64="eb219044e46b65a11096a063de0a01acab562a42f7941e7aba5bc8
 fetch_verified() {  # $1=url $2=sha256 $3=dest — download + checksum-check; refuses on mismatch
   # Explicit `|| return 1` on the checksum, not a bare `set -e` gate: install_verified_tinfoil_proxy is called
   # as `if install_verified_tinfoil_proxy ...` in setup.sh, which suspends set -e for the whole call chain (see
-  # verify_sums), so a bare pipe failure here would fall through to install an unverified binary.
+  # verify_release_assets), so a bare pipe failure here would fall through to install an unverified binary.
   curl -fsSL "$1" -o "$3" || return 1
   echo "$2  $3" | sha256sum -c - || { echo "    !! CHECKSUM MISMATCH for $3 — refusing to install" >&2; return 1; }
 }
@@ -434,12 +440,15 @@ install_binary() {  # $1=tag — fetch+verify+activate all self-contained app bi
   # we can always
   # avoid here.
   local tag="$1" tmp svc
-  mkdir -p "$NULLSINK_BINARY_DIR"
-  tmp="$(mktemp -d)"
-  for svc in ledger proxy payments; do fetch_asset "$tag" "nullsink-$svc-linux-x64" "$tmp"; done
-  fetch_asset "$tag" 'SHA256SUMS' "$tmp"
-  for svc in ledger proxy payments; do test -f "$tmp/nullsink-$svc-linux-x64"; done
-  verify_sums "$tmp" || return 1
+  mkdir -p "$NULLSINK_BINARY_DIR" || return 1
+  tmp="$(mktemp -d)" || return 1
+  for svc in ledger proxy payments; do
+    fetch_asset "$tag" "nullsink-$svc-linux-x64" "$tmp" || { rm -rf "$tmp"; return 1; }
+  done
+  fetch_asset "$tag" 'SHA256SUMS' "$tmp" || { rm -rf "$tmp"; return 1; }
+  fetch_asset "$tag" 'SHA256SUMS.sigstore.json' "$tmp" || { rm -rf "$tmp"; return 1; }
+  verify_release_assets "$tag" "$tmp" nullsink-ledger-linux-x64 nullsink-proxy-linux-x64 nullsink-payments-linux-x64 \
+    || { rm -rf "$tmp"; return 1; }
   for svc in ledger proxy payments; do
     install -m755 "$tmp/nullsink-$svc-linux-x64" "$NULLSINK_BINARY_DIR/nullsink-$svc-$tag"
   done
@@ -452,12 +461,12 @@ install_binary() {  # $1=tag — fetch+verify+activate all self-contained app bi
 
 install_nsk() {  # $1=tag — install the optional read-only operator CLI
   local tag="$1" tmp wrapper
-  mkdir -p "$NULLSINK_BINARY_DIR"
-  tmp="$(mktemp -d)"
-  fetch_asset "$tag" 'nsk-linux-x64' "$tmp"
-  fetch_asset "$tag" 'SHA256SUMS' "$tmp"
-  test -f "$tmp/nsk-linux-x64"
-  verify_sums "$tmp" || return 1
+  mkdir -p "$NULLSINK_BINARY_DIR" || return 1
+  tmp="$(mktemp -d)" || return 1
+  fetch_asset "$tag" 'nsk-linux-x64' "$tmp" || { rm -rf "$tmp"; return 1; }
+  fetch_asset "$tag" 'SHA256SUMS' "$tmp" || { rm -rf "$tmp"; return 1; }
+  fetch_asset "$tag" 'SHA256SUMS.sigstore.json' "$tmp" || { rm -rf "$tmp"; return 1; }
+  verify_release_assets "$tag" "$tmp" nsk-linux-x64 || { rm -rf "$tmp"; return 1; }
   install -m755 "$tmp/nsk-linux-x64" "$NULLSINK_BINARY_DIR/nsk-$tag"
   ln -sfn "nsk-$tag" "$NULLSINK_BINARY_DIR/current-nsk"
 wrapper="$tmp/nsk"
@@ -482,8 +491,8 @@ stage_deploy_tree() {  # $1=tag $2=dest — verify once, before any live release
   tmp="$(mktemp -d)" || return 1
   fetch_asset "$tag" "deploy-${tag}.tar.gz" "$tmp" || { rm -rf "$tmp"; return 1; }
   fetch_asset "$tag" 'SHA256SUMS' "$tmp" || { rm -rf "$tmp"; return 1; }
-  test -f "$tmp/deploy-${tag}.tar.gz" || { rm -rf "$tmp"; return 1; }
-  verify_sums "$tmp" || { rm -rf "$tmp"; return 1; }
+  fetch_asset "$tag" 'SHA256SUMS.sigstore.json' "$tmp" || { rm -rf "$tmp"; return 1; }
+  verify_release_assets "$tag" "$tmp" "deploy-${tag}.tar.gz" || { rm -rf "$tmp"; return 1; }
   mkdir -p "$dest" || { rm -rf "$tmp"; return 1; }
   staging="$dest/.deploy-${tag}.new"
   rm -rf -- "$staging" || { rm -rf "$tmp"; return 1; }
@@ -491,12 +500,12 @@ stage_deploy_tree() {  # $1=tag $2=dest — verify once, before any live release
   tar --no-same-owner -xzf "$tmp/deploy-${tag}.tar.gz" -C "$staging" || {
     rm -rf "$tmp" "$staging"; return 1;
   }
-  for required in deploy.sh lib.sh status-check.sh backup.sh; do
-    test -f "$staging/deploy/$required" || {
+  for required in deploy.sh lib.sh verify-release.sh status-check.sh backup.sh; do
+    if [ ! -f "$staging/deploy/$required" ] || [ -L "$staging/deploy/$required" ]; then
       echo "    !! deploy tree $tag is missing deploy/$required — refusing to activate" >&2
       rm -rf "$tmp" "$staging"
       return 1
-    }
+    fi
   done
   chown -R root:root "$staging/deploy" || { rm -rf "$tmp" "$staging"; return 1; }
   chmod -R go-w "$staging/deploy" || { rm -rf "$tmp" "$staging"; return 1; }
@@ -683,12 +692,12 @@ stage_client_ui() {  # $1=tag $2=webbase — fetch, verify, extract, and validat
   tmp="$(mktemp -d)" || return 1
   fetch_asset "$tag" "nullsink-ui-${tag}.tar.gz" "$tmp" || { rm -rf "$tmp"; return 1; }
   fetch_asset "$tag" 'SHA256SUMS' "$tmp" || { rm -rf "$tmp"; return 1; }
-  test -f "$tmp/nullsink-ui-${tag}.tar.gz" || { rm -rf "$tmp"; return 1; }
-  verify_sums "$tmp" || return 1
+  fetch_asset "$tag" 'SHA256SUMS.sigstore.json' "$tmp" || { rm -rf "$tmp"; return 1; }
+  verify_release_assets "$tag" "$tmp" "nullsink-ui-${tag}.tar.gz" || { rm -rf "$tmp"; return 1; }
   # Stage the extract in web-$tag.new and swap it into place only once it's verified-good, so a
   # fetch-ok-then-extract-fail on a SAME-tag redeploy can't destroy the currently-serving web-$tag. Each step
   # that must hold before the destructive `rm -rf web-$tag` gets an explicit `|| return 1`: deploy.sh calls us
-  # as `if install_client_ui ...`, which SUSPENDS set -e for this whole body (see verify_sums), so a bare
+  # as `if install_client_ui ...`, which SUSPENDS set -e for this whole body (see verify_release_assets), so a bare
   # `test -f`/`tar` failure would otherwise fall straight through to the rm+mv and swap an EMPTY dir into place
   # while returning success — silently breaking the buy UI. The activate stays an atomic ln -sfn.
   local staging="$webbase/web-$tag.new"

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # One-time bridge for an existing box whose installed v1.14.1 deploy tree still fetches nullsink releases
-# only from GitHub. After service isolation is prepared, download and checksum-verify the GitLab-aware deploy
+# only from GitHub. After service isolation is prepared, authenticate the GitLab-aware deploy
 # bundle, then run its deploy.sh from the temporary verified tree. The bridge does not bypass deploy.sh's
 # prepared-marker preflight or install a deploy tree on a box that fails it.
 set -euo pipefail
 
 tag="${1:-}"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 release_base="${RELEASE_BASE_URL:-https://gitlab.com/c99e/nullsink/-/releases}"
 
 fail() {
@@ -19,7 +20,10 @@ fail() {
 [ -f /etc/nullsink-service-isolation.prepared ] \
   || fail "service isolation is not prepared; run the installed migrate-service-isolation.sh --prepare first"
 
-for command in awk curl sha256sum tar cmp; do
+[ -f "$script_dir/verify-release.sh" ] && [ ! -L "$script_dir/verify-release.sh" ] \
+  || fail "trusted sibling verify-release.sh is required; run this bridge from reviewed verification tooling"
+
+for command in cosign awk curl sha256sum tar cmp; do
   command -v "$command" >/dev/null || fail "$command is required"
 done
 
@@ -37,18 +41,15 @@ fetch() {
 echo ">>> Fetching the GitLab deploy bridge for $tag"
 fetch "$archive"
 fetch SHA256SUMS
+fetch SHA256SUMS.sigstore.json
 
-awk -v expected="$archive" \
-  '$2 == expected && length($1) == 64 && $1 !~ /[^0-9a-fA-F]/ { found = 1 } END { exit !found }' \
-  "$tmp/SHA256SUMS" \
-  || fail "SHA256SUMS has no entry for $archive"
-(cd "$tmp" && sha256sum --check --ignore-missing SHA256SUMS) \
-  || fail "release checksum verification failed"
+bash "$script_dir/verify-release.sh" "$tag" "$tmp" "$archive" \
+  || fail "release authentication failed"
 
 mkdir "$tmp/extracted"
 tar --no-same-owner -xzf "$tmp/$archive" -C "$tmp/extracted"
-for required in deploy.sh lib.sh; do
-  [ -f "$tmp/extracted/deploy/$required" ] \
+for required in deploy.sh lib.sh verify-release.sh; do
+  [ -f "$tmp/extracted/deploy/$required" ] && [ ! -L "$tmp/extracted/deploy/$required" ] \
     || fail "$archive is missing deploy/$required"
 done
 grep -Fq 'https://gitlab.com/c99e/nullsink/-/releases' "$tmp/extracted/deploy/lib.sh" \

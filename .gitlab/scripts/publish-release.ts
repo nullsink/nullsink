@@ -38,14 +38,23 @@ async function checked(response: Response, action: string) {
   return response;
 }
 
+// Check every retained file before uploading anything: a retry must not mix two builds or signatures.
+const missing: string[] = [];
 for (const asset of assets) {
   const url = `${packageRoot}/${encodeURIComponent(asset)}`;
-  const existing = await fetch(url, { method: "HEAD", headers });
-  if (existing.ok) {
-    console.log(`package already contains ${asset}; keeping immutable copy`);
+  const existing = await fetch(url, { headers });
+  if (existing.status === 404) {
+    missing.push(asset);
     continue;
   }
-  if (existing.status !== 404) await checked(existing, `checking ${asset}`);
+  await checked(existing, `checking ${asset}`);
+  if (!readFileSync(asset).equals(Buffer.from(await existing.arrayBuffer()))) {
+    throw new Error(`release ${tag} already contains different bytes for ${asset}; refusing to mix publication attempts`);
+  }
+  console.log(`package already contains identical ${asset}; keeping immutable copy`);
+}
+for (const asset of missing) {
+  const url = `${packageRoot}/${encodeURIComponent(asset)}`;
   await checked(await fetch(url, { method: "PUT", headers, body: Bun.file(asset) }), `uploading ${asset}`);
 }
 

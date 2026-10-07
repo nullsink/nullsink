@@ -44,8 +44,8 @@ PENDING=()
 todo() { PENDING+=("$1"); note "$1"; }                  # inline warning AND add to the end-of-run checklist
 
 # --- Pinned external toolchain (bump deliberately) ---
-# nullsink app release: the GitLab Release tag whose self-contained binary the box runs (fetched + checksum-
-# verified + activated by install_binary). AUTO-BUMPED in the generated release MR by
+# nullsink app release: the GitLab Release tag whose self-contained binary the box runs (signature- and
+# checksum-verified + activated by install_binary). AUTO-BUMPED in the generated release MR by
 # .gitlab/scripts/prepare-release.ts so a fresh bootstrap installs the current release without a manual edit.
 # deploy/deploy.sh <tag> rolls an existing box to any tag. Env-overridable so a re-run can pin a specific
 # release WITHOUT editing this file (and without downgrading a box already past the default):
@@ -78,6 +78,10 @@ bitcoin_rpc_is_configured() {  # the Bitcoin rail requires an explicit HTTP(S) w
     *) return 1 ;;
   esac
 }
+# Establish verification prerequisites before package or host configuration changes. The helper and
+# cosign must come from the operator's reviewed bootstrap procedure, not this release download.
+require_release_verifier || exit 1
+
 step "Installing system packages"
 apt-get update -qq
 # sqlite3 CLI: required by deploy/backup.sh, restore.sh and the status-check integrity probe (the APP uses
