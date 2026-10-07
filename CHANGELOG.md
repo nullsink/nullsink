@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.25.0](https://gitlab.com/c99e/nullsink/-/compare/v1.24.0...v1.25.0) (2026-10-07)
+
+### Features
+
+* **deploy:** preserve infrastructure-owned host configuration ([25f4a7c](https://gitlab.com/c99e/nullsink/-/commit/25f4a7c68fd1bf0587e28591278acf527fca13b3))
+* **infra:** configure dedicated Caddy edges with Ansible ([121ad25](https://gitlab.com/c99e/nullsink/-/commit/121ad25849d2b39ba07af863164f5951d38fc983))
+* **deploy:** verify signed release assets before installation ([4b564b9](https://gitlab.com/c99e/nullsink/-/commit/4b564b9a99fa1c4d4b2e7578ae1c968962142d56))
+* **infra:** deploy verified website releases to edges ([74973b9](https://gitlab.com/c99e/nullsink/-/commit/74973b98702840b2755ebdc02988c8c986404ef0))
+* **infra:** configure edge networking and private API ingress ([3c42c0a](https://gitlab.com/c99e/nullsink/-/commit/3c42c0aa51e0dcb703ca98ae46c1f6e9720eb805))
+
+### Bug Fixes
+
+* **deploy:** drain admitted control jobs ([85fcce7](https://gitlab.com/c99e/nullsink/-/commit/85fcce7291dd623ed41bfa6be706b7ac373ddfea))
+* **deploy:** bound control job draining and preserve admitted work ([91b0a0e](https://gitlab.com/c99e/nullsink/-/commit/91b0a0e056c763827acec538a02c89760aa3c6aa))
+* **deploy:** validate timer rollback state before activation ([cbae47b](https://gitlab.com/c99e/nullsink/-/commit/cbae47baebaae98052dd3bac49f5bcf014b89f97))
+
+### Documentation
+
+* **ops:** clarify host operations and configuration ownership ([eb71e83](https://gitlab.com/c99e/nullsink/-/commit/eb71e83fbf84d3ce83339860e01a042bb0b4039f))
+
 ## [1.24.0](https://gitlab.com/c99e/nullsink/-/compare/v1.23.0...v1.24.0) (2026-09-30)
 
 ### Features
