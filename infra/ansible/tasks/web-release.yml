@@ -1,0 +1,155 @@
+---
+# Also exercised directly on isolated local fixtures; host/role checks live in deploy-web.yml.
+- name: Require a safe explicit release identifier
+  ansible.builtin.assert:
+    that: nullsink_web_tag is match('^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z')
+    fail_msg: Choose an explicit release tag; the signature verifier enforces the complete version policy.
+
+- name: Inspect the website base and active pointer
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop: ["{{ nullsink_web_base }}", "{{ nullsink_web_base }}/current-web"]
+  register: nullsink_web_paths
+
+- name: Refuse unexpected website paths or bootstrap over an existing release
+  ansible.builtin.assert:
+    that:
+      - not nullsink_web_paths.results[0].stat.exists or (nullsink_web_paths.results[0].stat.isdir and not nullsink_web_paths.results[0].stat.islnk)
+      - not nullsink_web_paths.results[1].stat.exists or nullsink_web_paths.results[1].stat.islnk
+      - not nullsink_web_initial_install or not nullsink_web_paths.results[1].stat.exists
+      - not nullsink_web_paths.results[1].stat.exists or (nullsink_web_paths.results[1].stat.lnk_target is match('^web-[a-zA-Z0-9._-]+$'))
+
+- name: Create the website base and private release cache
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ nullsink_web_owner }}"
+    group: "{{ nullsink_web_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ nullsink_web_base }}", mode: '0755'}
+    - {path: "{{ nullsink_web_cache }}", mode: '0700'}
+    - {path: "{{ nullsink_web_cache }}/{{ nullsink_web_tag }}", mode: '0700'}
+
+- name: Download missing immutable release files
+  ansible.builtin.get_url:
+    url: "{{ nullsink_web_release_url }}/{{ nullsink_web_tag }}/downloads/{{ item }}"
+    dest: "{{ nullsink_web_cache }}/{{ nullsink_web_tag }}/{{ item }}"
+    owner: "{{ nullsink_web_owner }}"
+    group: "{{ nullsink_web_group }}"
+    mode: '0600'
+    force: false
+    timeout: 60
+  loop: [SHA256SUMS, SHA256SUMS.sigstore.json, "nullsink-ui-{{ nullsink_web_tag }}.tar.gz"]
+
+- name: Authenticate the manifest and selected archive before extraction
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ nullsink_web_tools }}/verify-release.sh"
+      - "{{ nullsink_web_tag }}"
+      - "{{ nullsink_web_cache }}/{{ nullsink_web_tag }}"
+      - "nullsink-ui-{{ nullsink_web_tag }}.tar.gz"
+  changed_when: false
+
+- name: Create a private candidate beside retained releases
+  ansible.builtin.tempfile:
+    state: directory
+    path: "{{ nullsink_web_base }}"
+    prefix: "web-{{ nullsink_web_tag }}."
+    suffix: .new
+  register: nullsink_web_candidate
+  changed_when: false
+
+- name: Prepare, compare and activate the verified candidate
+  block:
+    - name: Extract the authenticated website away from the active root
+      ansible.builtin.unarchive:
+        src: "{{ nullsink_web_cache }}/{{ nullsink_web_tag }}/nullsink-ui-{{ nullsink_web_tag }}.tar.gz"
+        dest: "{{ nullsink_web_candidate.path }}"
+        remote_src: true
+        extra_opts: [--no-same-owner]
+      changed_when: false
+
+    - name: Validate standalone content then retain immutable browser assets
+      ansible.builtin.command:
+        argv:
+          - bash
+          - -c
+          - 'source "$1"; validate_client_ui_root "$2" "$3" && merge_retained_client_assets "$4" "$2" && validate_client_ui_root "$2" "$3"'
+          - web-release
+          - "{{ nullsink_web_tools }}/lib.sh"
+          - "{{ nullsink_web_candidate.path }}/dist"
+          - "{{ nullsink_web_tag }}"
+          - "{{ nullsink_web_base }}"
+      changed_when: false
+
+    - name: Normalize candidate ownership and permissions
+      ansible.builtin.file:
+        path: "{{ nullsink_web_candidate.path }}/dist"
+        state: directory
+        recurse: true
+        owner: "{{ nullsink_web_owner }}"
+        group: "{{ nullsink_web_group }}"
+        mode: 'u=rwX,go=rX'
+      changed_when: false
+
+    - name: Compare every candidate file with the active root
+      ansible.builtin.command:
+        argv: [diff, -qr, "{{ nullsink_web_candidate.path }}/dist", "{{ nullsink_web_base }}/current-web"]
+      register: nullsink_web_difference
+      changed_when: false
+      failed_when: nullsink_web_difference.rc not in [0, 1]
+      when: nullsink_web_paths.results[1].stat.exists
+
+    - name: Decide whether activation is needed
+      ansible.builtin.set_fact:
+        nullsink_web_activate: "{{ not nullsink_web_paths.results[1].stat.exists or nullsink_web_difference.rc | default(1) != 0 or not (nullsink_web_paths.results[1].stat.lnk_target | default('')).startswith('web-' ~ nullsink_web_tag ~ '.') }}"
+        nullsink_web_target: "{{ nullsink_web_candidate.path | regex_replace('[.]new$', '') }}"
+
+    - name: Retain the complete candidate under a unique release directory
+      ansible.builtin.command:
+        argv: [mv, "{{ nullsink_web_candidate.path }}/dist", "{{ nullsink_web_target }}"]
+      when: nullsink_web_activate
+      changed_when: true
+
+    - name: Atomically select the verified website without modifying the previous root
+      ansible.builtin.file:
+        src: "{{ nullsink_web_target | basename }}"
+        dest: "{{ nullsink_web_base }}/current-web"
+        state: link
+        owner: "{{ nullsink_web_owner }}"
+        group: "{{ nullsink_web_group }}"
+      when: nullsink_web_activate
+
+    - name: Reconcile permissions on an unchanged active release
+      ansible.builtin.file:
+        path: "{{ nullsink_web_base }}/{{ nullsink_web_paths.results[1].stat.lnk_target }}"
+        state: directory
+        recurse: true
+        owner: "{{ nullsink_web_owner }}"
+        group: "{{ nullsink_web_group }}"
+        mode: 'u=rwX,go=rX'
+      when: not nullsink_web_activate
+
+    - name: Pin HTTP expectations to the authenticated candidate
+      ansible.builtin.set_fact:
+        nullsink_web_expected_root: "{{ nullsink_web_target if nullsink_web_activate else nullsink_web_candidate.path ~ '/dist' }}"
+
+    - name: Check the selected website through Caddy
+      ansible.builtin.include_tasks: web-probe.yml
+      when: not nullsink_web_initial_install
+
+    - name: Report the installed release and qualification boundary
+      ansible.builtin.debug:
+        msg:
+          release: "{{ nullsink_web_tag }}"
+          previous_root: "{{ nullsink_web_paths.results[1].stat.lnk_target | default('none') }}"
+          qualification: "{{ 'disk only; configure Caddy and rerun without first-install mode' if nullsink_web_initial_install else 'root, funding page and retained JS/CSS match selected content over HTTP' }}"
+  always:
+    - name: Remove this invocation's temporary extraction directory
+      ansible.builtin.file:
+        path: "{{ nullsink_web_candidate.path }}"
+        state: absent
+      changed_when: false
