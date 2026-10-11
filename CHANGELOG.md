@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.26.0](https://gitlab.com/c99e/nullsink/-/compare/v1.25.2...v1.26.0) (2026-10-11)
+
+### Features
+
+* **infra:** support private origins and local release checks ([c1b3ee9](https://gitlab.com/c99e/nullsink/-/commit/c1b3ee9147358d31a6cedbb357be95699adad3c1))
+
 ## [1.25.2](https://gitlab.com/c99e/nullsink/-/compare/v1.25.1...v1.25.2) (2026-10-11)
 
 ### Bug Fixes
