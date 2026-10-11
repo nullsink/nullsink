@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.25.2](https://gitlab.com/c99e/nullsink/-/compare/v1.25.1...v1.25.2) (2026-10-11)
+
+### Bug Fixes
+
+* **ops:** harden setup and edge configuration ([e10b0a2](https://gitlab.com/c99e/nullsink/-/commit/e10b0a27eed1f58a0558163e8b78141e3dd40906))
+
 ## [1.25.1](https://gitlab.com/c99e/nullsink/-/compare/v1.25.0...v1.25.1) (2026-10-11)
 
 ### Bug Fixes
