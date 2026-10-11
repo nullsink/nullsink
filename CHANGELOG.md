@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.25.1](https://gitlab.com/c99e/nullsink/-/compare/v1.25.0...v1.25.1) (2026-10-11)
+
+### Bug Fixes
+
+* **pricing:** sync Haiku 5.5 context tiers ([6ec59ff](https://gitlab.com/c99e/nullsink/-/commit/6ec59ff9edc254f756298b16235ba03035434411))
+
 ## [1.25.0](https://gitlab.com/c99e/nullsink/-/compare/v1.24.0...v1.25.0) (2026-10-07)
 
 ### Features
