@@ -7,6 +7,7 @@
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     nullsink_caddy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../core/deploy/Caddyfile') }}"
+    nullsink_origin_mode: "{{ hostvars[nullsink_origin_host].nullsink_origin_mode }}"
     nullsink_proxy_upstream: 127.0.0.1:8080
     nullsink_payments_upstream: 127.0.0.1:8081
   tasks:
@@ -34,6 +35,9 @@
       ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
       vars:
         nullsink_wg_role: app
+
+    - name: Validate the selected origin mode before rendering
+      ansible.builtin.import_tasks: tasks/origin-inputs.yml
 
     - name: Create the private controller candidate directory
       ansible.builtin.file:
@@ -64,6 +68,7 @@
       ansible.builtin.debug:
         msg:
           origin: "{{ nullsink_origin_host }}"
+          mode: "{{ nullsink_origin_mode }}"
           listener: "http://{{ nullsink_wg_address.split('/')[0] }}:8082"
           candidates: "{{ nullsink_candidate_dir }}"
           scope: Controller files only. Firewall syntax/behavior and live handover are not qualified by rendering.

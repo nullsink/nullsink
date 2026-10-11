@@ -21,6 +21,8 @@ all:
       hosts:
         app_test:
           ansible_host: app-ssh-alias
+          # Required for ingress preparation/apply; select private after tooling qualification.
+          nullsink_origin_mode: transitional
           nullsink_wg_address: 10.77.0.1/32
           nullsink_wg_peer_address: 10.77.0.2/32
           nullsink_wg_public_key: TU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU0=

@@ -1,0 +1,8 @@
+---
+- name: Require an explicit origin mode and the canonical site boundary
+  ansible.builtin.assert:
+    that:
+      - nullsink_origin_mode is defined
+      - nullsink_origin_mode in ['transitional', 'private']
+      - nullsink_caddy_source.count('\n{$NULLSINK_DOMAIN} {\n') == 1
+    fail_msg: Select transitional or private explicitly and retain the canonical Caddy site header; no host files were changed.

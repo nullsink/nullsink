@@ -16,11 +16,13 @@ table inet filter {
 		iifname "wg-edge" ip saddr {{ nullsink_wg_peer_address }} ip daddr {{ nullsink_wg_address.split('/')[0] }} tcp dport 8082 accept
 		iifname "wg-edge" drop
 
-		# Preserve the current public/operator and wg0 policy during staging migration.
+		# Preserve operator access, existing wg0 policy and app-initiated tunnel replies.
 		ip protocol icmp accept
 		ip6 nexthdr ipv6-icmp accept
 		tcp dport 22 accept
+{% if nullsink_origin_mode == 'transitional' %}
 		tcp dport { 80, 443 } accept
+{% endif %}
 	}
 	chain forward {
 		type filter hook forward priority filter; policy drop;

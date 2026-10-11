@@ -1113,14 +1113,30 @@ health_ok_app() {  # $1=optional expected version — ledger readiness plus both
 
 edge_fetch() {  # $1=origin-relative path $2=output — fetch through Caddy, never directly from the webroot
   local path="$1" output="$2" base domain
-  if [ -n "${EDGE_HEALTH_BASE_URL:-}" ]; then
-    base="${EDGE_HEALTH_BASE_URL%/}"
-    curl -fsS --max-time 5 -o "$output" "$base$path"
+  base="${EDGE_HEALTH_BASE_URL:-}"
+  if [ -z "$base" ]; then
+    # Infrastructure owns only this assignment. Read it as data, never source the secret-bearing file.
+    base="$(env_val_from "$MONITOR_ENV_FILE" EDGE_HEALTH_BASE_URL)"
+    if [ -n "$base" ] || grep -q '^EDGE_HEALTH_BASE_URL=' "$MONITOR_ENV_FILE" 2>/dev/null; then
+      if [ "${base%/}" != http://127.0.0.1:8083 ]; then
+        echo "    !! invalid EDGE_HEALTH_BASE_URL in monitor configuration; expected local private-origin probe" >&2
+        return 1
+      fi
+    fi
+  fi
+  if [ -n "$base" ]; then
+    base="${base%/}"
+    if [ "$base" = http://127.0.0.1:8083 ]; then
+      curl -fsS --max-time 5 --noproxy '*' -o "$output" "$base$path"
+    else
+      # Preserve ordinary proxy handling for an explicit remote override.
+      curl -fsS --max-time 5 -o "$output" "$base$path"
+    fi
     return
   fi
   domain="$(env_val_from "$MONITOR_ENV_FILE" NULLSINK_DOMAIN)"
   [ -n "$domain" ] || {
-    echo "    !! NULLSINK_DOMAIN is unset; cannot health-check the public edge" >&2
+    echo "    !! NULLSINK_DOMAIN is unset; cannot health-check local Caddy" >&2
     return 1
   }
   case "$domain" in
@@ -1145,7 +1161,7 @@ health_ok_rails_once() {
   return "$result"
 }
 
-health_ok_rails() {  # Poll the public payment capability before exposing its dependent UI.
+health_ok_rails() {  # Poll the local Caddy payment route before exposing its dependent UI.
   local waited=0 timeout="${HEALTH_TIMEOUT:-60}"
   while [ "$waited" -lt "$timeout" ]; do
     health_ok_rails_once && return 0
