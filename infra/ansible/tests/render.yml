@@ -6,8 +6,8 @@
   vars:
     nullsink_caddy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../../core/deploy/Caddyfile') }}"
     nullsink_domain: edge.example.invalid
-    nullsink_proxy_upstream: 10.77.0.2:8080
-    nullsink_payments_upstream: 10.77.0.2:8081
+    nullsink_proxy_upstream: 10.77.0.1:8082
+    nullsink_payments_upstream: 10.77.0.1:8082
     nullsink_public_interface: ens3
     nullsink_wg_address: 10.77.0.2/32
     nullsink_wg_peer_address: 10.77.0.1/32

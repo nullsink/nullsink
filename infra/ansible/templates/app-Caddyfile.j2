@@ -1,3 +1,8 @@
+{% if nullsink_origin_mode == 'private' %}
+{# Only the listener changes; use the same website, API and error handlers. #}
+{% set nullsink_caddy_source = nullsink_caddy_source
+   | replace('\n{$NULLSINK_DOMAIN} {\n', '\nhttp://:8083 {\n\tbind 127.0.0.1\n') %}
+{% endif %}
 {% include 'Caddyfile.j2' %}
 
 # HTTP stays inside authenticated WireGuard. No public listener on this port.

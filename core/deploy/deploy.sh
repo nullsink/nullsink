@@ -224,7 +224,7 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
     return 1
   fi
   if ! health_ok_rails; then
-    echo "!! new /rails endpoint failed through the public edge; staged UI remains inactive and the transaction will roll back" >&2
+    echo "!! new /rails endpoint failed through local Caddy; staged UI remains inactive and the transaction will roll back" >&2
     return 1
   fi
 
@@ -239,7 +239,7 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
   record "$REF" "  (ledger $new_ledger, proxy $new_proxy, payments $new_pay, UI $new_web)"
   enable_timers                          # last fallible mutation; a failure still enters the one rollback path
   commit_deploy_transaction              # only now may snapshots/predecessors be deleted
-  echo ">>> OK — services + target site healthy through the public edge on $REF"
+  echo ">>> OK — services + target site healthy through local Caddy on $REF"
 }
 
 deploy_main() {

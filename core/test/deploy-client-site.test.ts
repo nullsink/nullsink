@@ -247,7 +247,15 @@ LIB="$1"; MODE="$2"; TAG="$3"; HEALTH_TIMEOUT=1
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 MONITOR_ENV_FILE="$work/monitor.env"
 printf 'NULLSINK_DOMAIN=nullsink.example\n' > "$MONITOR_ENV_FILE"
-[ "$MODE" = local ] || EDGE_HEALTH_BASE_URL=http://edge.invalid
+case "$MODE" in
+  local) ;;
+  private) printf 'EDGE_HEALTH_BASE_URL=http://127.0.0.1:8083\n' >> "$MONITOR_ENV_FILE" ;;
+  private_override)
+    printf 'EDGE_HEALTH_BASE_URL=http://wrong.invalid\n' >> "$MONITOR_ENV_FILE"
+    EDGE_HEALTH_BASE_URL=http://edge.invalid
+    ;;
+  *) EDGE_HEALTH_BASE_URL=http://edge.invalid ;;
+esac
 # shellcheck source=/dev/null
 source "$LIB"
 curl() {
@@ -301,6 +309,58 @@ test("the site health gate fetches Fund and its referenced module through the co
   expect(out).toContain("http://edge.invalid/fund/");
   expect(out).toContain("http://edge.invalid/_assets/fund.hash.js");
 });
+
+for (const [mode, base] of [["private", "http://127.0.0.1:8083"], ["private_override", "http://edge.invalid"]] as const) {
+  test(`${mode} probe uses the selected Caddy endpoint for the website and assets`, () => {
+    const result = runHealth(mode);
+    const out = output(result);
+    expect(result.exitCode, out).toBe(0);
+    expect(out).toContain("result=healthy");
+    expect(out).toContain(`${base}/fund/`);
+    expect(out).toContain(`${base}/_assets/fund.hash.js`);
+    if (mode === "private") expect(out).toContain("--noproxy|*|");
+    else expect(out).not.toContain("--noproxy|");
+    expect(out).not.toContain("--resolve|");
+  });
+}
+
+const PRIVATE_PROBE_HARNESS = String.raw`
+set -euo pipefail
+LIB="$1"; MODE="$2"
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+MONITOR_ENV_FILE="$work/monitor.env"
+unset EDGE_HEALTH_BASE_URL
+printf 'NULLSINK_DOMAIN=fixture.invalid\nUNRELATED=$(touch "%s/executed")\n' "$work" > "$MONITOR_ENV_FILE"
+case "$MODE" in
+  good) printf 'EDGE_HEALTH_BASE_URL=http://127.0.0.1:8083/\n' >> "$MONITOR_ENV_FILE" ;;
+  blank) printf 'EDGE_HEALTH_BASE_URL=\n' >> "$MONITOR_ENV_FILE" ;;
+  remote) printf 'EDGE_HEALTH_BASE_URL=https://remote.invalid\n' >> "$MONITOR_ENV_FILE" ;;
+  command) printf 'EDGE_HEALTH_BASE_URL=$(touch "%s/executed")\n' "$work" >> "$MONITOR_ENV_FILE" ;;
+  wrong_port) printf 'EDGE_HEALTH_BASE_URL=http://127.0.0.1:8080\n' >> "$MONITOR_ENV_FILE" ;;
+esac
+# shellcheck source=/dev/null
+source "$LIB"
+curl() { printf 'FETCH:'; printf '%s|' "$@"; printf '\n'; }
+if edge_fetch /rails /dev/null; then printf 'healthy\n'; else printf 'refused\n'; fi
+[ ! -e "$work/executed" ] || { echo 'monitor file was executed'; exit 1; }
+`;
+
+for (const mode of ["good", "blank", "remote", "command", "wrong_port"] as const) {
+  test(`persisted private probe ${mode} is treated as data and fails closed when invalid`, () => {
+    const result = Bun.spawnSync({cmd: ["bash", "-c", PRIVATE_PROBE_HARNESS, "private-probe", LIB, mode], stdout: "pipe", stderr: "pipe"});
+    const out = output(result);
+    expect(result.exitCode, out).toBe(0);
+    if (mode === "good") {
+      expect(out).toContain("healthy");
+      expect(out).toContain("--noproxy|*|");
+      expect(out).toContain("http://127.0.0.1:8083/rails");
+    } else {
+      expect(out).toContain("refused");
+      expect(out).toContain("invalid EDGE_HEALTH_BASE_URL");
+      expect(out).not.toContain("FETCH:");
+    }
+  });
+}
 
 test("the default edge probe preserves TLS hostname while resolving Caddy to loopback", () => {
   const result = runHealth("local");

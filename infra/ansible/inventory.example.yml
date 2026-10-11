@@ -9,5 +9,5 @@ nullsink_edge:
       nullsink_domain: service.example.invalid
       # Already qualified ingress over a private link, not the app's loopback listeners.
       # The playbook does not create these listeners, WireGuard, or firewall rules.
-      nullsink_proxy_upstream: 10.77.0.2:8080
-      nullsink_payments_upstream: 10.77.0.2:8081
+      nullsink_proxy_upstream: 10.77.0.1:8082
+      nullsink_payments_upstream: 10.77.0.1:8082

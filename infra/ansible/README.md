@@ -24,8 +24,10 @@ VPSs or generate new WireGuard identities. Verify the existing application's rel
 The first website installation can precede network adoption, but it does not qualify HTTPS. Caddy
 needs `/var/www/nullsink/current-web` (including `/fund/index.html` and `/404.html`) and reachable
 private upstreams before its apply. The application's loopback services are not reachable merely
-because a WireGuard link exists. The transitional app firewall retains its existing public site;
-production origin isolation and public DNS cutover require a separately reviewed rollout.
+because a WireGuard link exists. Application ingress requires an explicit transitional/private mode.
+Transitional retains the existing public site; private uses edge-only WireGuard APIs plus loopback
+release checks. Qualify compatible signed tooling before selecting private mode. Public DNS/certificate
+cutover and live origin isolation require the separately reviewed rollout in the application ingress guide.
 
 For subsequent application/website releases, use the [application operations guide](../../core/deploy/README.md)
 and then the routine edge website operation. Qualify each change in staging before production. Record

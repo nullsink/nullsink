@@ -43,6 +43,8 @@ Validate candidates before activation and check the intended request path afterw
 require reapplying the previous configuration; no automatic multi-file rollback is implied. Writing the
 marker alone does not perform or qualify the migration.
 
-Current release health checks still exercise the existing colocated request path. Separate edge assets,
-private ingress, route/header behavior and multi-host health checks need their own implementation and
-qualification before a topology change.
+Release health checks exercise the application's local Caddy path. The native
+[application ingress modes](../../infra/ansible/app-ingress.md) support transitional public TLS and
+private loopback HTTP checks alongside restricted WireGuard API ingress. Private mode requires
+compatible signed deployment tools, including the actual recovery pair. Qualify the live listener,
+firewall, release/recovery and separate edge website paths before changing topology.

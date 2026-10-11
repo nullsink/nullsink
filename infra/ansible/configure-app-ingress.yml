@@ -43,6 +43,26 @@
           - nullsink_proxy_upstream == '127.0.0.1:8080'
           - nullsink_payments_upstream == '127.0.0.1:8081'
 
+    - name: Validate the origin mode before any host changes
+      ansible.builtin.import_tasks: tasks/origin-inputs.yml
+
+    - name: Inspect the existing monitor configuration without reading secrets
+      ansible.builtin.stat:
+        path: /etc/nullsink-monitor.env
+        follow: false
+        get_checksum: false
+      register: nullsink_ingress_monitor
+
+    - name: Require an existing root-only regular monitor configuration
+      ansible.builtin.assert:
+        that:
+          - nullsink_ingress_monitor.stat.isreg | default(false)
+          - not (nullsink_ingress_monitor.stat.islnk | default(false))
+          - nullsink_ingress_monitor.stat.uid | default(-1) == 0
+          - nullsink_ingress_monitor.stat.gid | default(-1) == 0
+          - nullsink_ingress_monitor.stat.mode | default('') in ['0400', '0600']
+        fail_msg: Retain the existing root-owned regular monitor file with root-only permissions; do not create or expose alert credentials.
+
     - name: Validate the already qualified tunnel inventory
       ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
       vars:
@@ -75,6 +95,43 @@
       ansible.builtin.debug:
         msg: Check mode verifies ownership and tunnel prerequisites only; it does not render, validate, install or activate candidates.
       when: ansible_check_mode
+
+    - name: Require installed release probes to understand private-origin checks
+      ansible.builtin.command:
+        argv:
+          - bash
+          - -c
+          - |
+            set -euo pipefail
+            umask 077
+            probe=$(mktemp -d)
+            trap 'rm -rf -- "$probe"' EXIT
+            printf '%s\n' 'NULLSINK_DOMAIN=compatibility.invalid' 'EDGE_HEALTH_BASE_URL=http://127.0.0.1:8083' > "$probe/monitor.env"
+            MONITOR_ENV_FILE="$probe/monitor.env"
+            unset EDGE_HEALTH_BASE_URL
+            source "$1"
+            curl() {
+              local bypass=0 output=0 target=0
+              while [ "$#" -gt 0 ]; do
+                case "$1" in
+                  -fsS) shift ;;
+                  --max-time) [ "${2:-}" = 5 ] || return 1; shift 2 ;;
+                  --noproxy) [ "${2:-}" = '*' ] || [ "${2:-}" = 127.0.0.1 ] || return 1; bypass=1; shift 2 ;;
+                  -o) [ "${2:-}" = /dev/null ] || return 1; output=1; shift 2 ;;
+                  http://127.0.0.1:8083/rails) target=1; shift ;;
+                  *) return 1 ;;
+                esac
+              done
+              [ "$bypass$output$target" = 111 ] && touch "$probe/fetched"
+            }
+            if ! edge_fetch /rails /dev/null || [ ! -f "$probe/fetched" ]; then
+              echo 'Install compatible signed release tooling before selecting private origin mode.' >&2
+              exit 1
+            fi
+          - origin-probe-compatibility
+          - /opt/nullsink/deploy/lib.sh
+      changed_when: false
+      when: nullsink_origin_mode == 'private' and not ansible_check_mode
 
     - name: Reconcile saved and running ingress configuration
       when: not ansible_check_mode
@@ -193,3 +250,14 @@
           register: nullsink_ingress_caddy_final
           failed_when: nullsink_ingress_caddy_final.status != 200 or nullsink_ingress_caddy_final.json | default(none) != (nullsink_ingress_caddy_desired.stdout | from_json)
           no_log: true
+
+        - name: Select the local release probe without changing monitoring or alert settings
+          ansible.builtin.lineinfile:
+            path: /etc/nullsink-monitor.env
+            regexp: '^EDGE_HEALTH_BASE_URL='
+            line: EDGE_HEALTH_BASE_URL=http://127.0.0.1:8083
+            state: "{{ 'present' if nullsink_origin_mode == 'private' else 'absent' }}"
+            create: false
+            backup: true
+          no_log: true
+          diff: false
