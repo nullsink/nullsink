@@ -69,6 +69,26 @@ test("gpt-5.6 Sol byte hold crosses the 272K tier and covers a mixed long-contex
   expect(priceHoldBound(model, 272_001, maxTokens)).toBeGreaterThan(priceHoldBound(model, 272_000, maxTokens));
 });
 
+test.each([false, true])("Haiku 5.5 byte hold covers both sides of 100K with oneHourCache=%s", (oneHourCache) => {
+  const model = "claude-haiku-5-5";
+  const maxTokens = 10_000;
+  const holds: number[] = [];
+  for (const inputTokens of [100_000, 100_001]) {
+    const hold = byteBoundHold({ model, raw: "x".repeat(inputTokens), body: {}, maxTokens, oneHourCache }).micros;
+    // All input written to the requested cache TTL saturates Haiku's input ceiling. This exercises
+    // both the base and long-context cache rates, including the separately derived 1-hour rate.
+    const worstCase = {
+      cache_creation_input_tokens: inputTokens,
+      cache_creation_1h_input_tokens: oneHourCache ? inputTokens : 0,
+      output_tokens: maxTokens,
+    };
+    expect(hold).toBe(priceHoldBound(model, inputTokens, maxTokens, { oneHourCache }));
+    expect(hold).toBe(priceUsage(model, worstCase));
+    holds.push(hold);
+  }
+  expect(holds[1]!).toBeGreaterThan(holds[0]!);
+});
+
 test("the 1-hour cache tier is GATED: oneHourCache enlarges an Anthropic hold, no-ops on OpenAI", () => {
   // Same inputs, only the flag differs. On Anthropic the input ceiling jumps 1.25×→2× input; on OpenAI the
   // flag changes nothing — cache_write_1h is 0 on the fee-free models and equals cache_write on gpt-5.6
@@ -130,6 +150,30 @@ test("gpt-5.6 Sol counted hold uses the long card when padding crosses 272K", as
 
   expect(got.micros).toBe(priceHoldBound("gpt-5.6-sol", padded(count), 10_000));
   expect(got.micros).toBeGreaterThanOrEqual(priceUsage("gpt-5.6-sol", realizable));
+});
+
+test.each([false, true])("Haiku 5.5 counted hold crosses 100K after padding with oneHourCache=%s", async (oneHourCache) => {
+  const model = "claude-haiku-5-5";
+  const maxTokens = 10_000;
+  // Keep the byte cap above both padded counts so the estimator must use the count-based hold.
+  const body = { model, max_tokens: maxTokens, messages: [{ role: "user", content: "x".repeat(200_000) }] };
+  const input = { model, raw: JSON.stringify(body), body, maxTokens, oneHourCache };
+  const holds: number[] = [];
+  for (const [count, upperBound] of [[90_850, 100_000], [90_851, 100_001]] as const) {
+    expect(padded(count)).toBe(upperBound);
+    const got = await makeCountTokensHold({ ...deps, fetchImpl: okCount(count) })(input);
+    const worstCase = {
+      cache_creation_input_tokens: upperBound,
+      cache_creation_1h_input_tokens: oneHourCache ? upperBound : 0,
+      output_tokens: maxTokens,
+    };
+    expect(got.inputTokens).toBe(count);
+    expect(got.inputTokensSource).toBe("counted");
+    expect(got.micros).toBe(priceHoldBound(model, upperBound, maxTokens, { oneHourCache }));
+    expect(got.micros).toBe(priceUsage(model, worstCase));
+    holds.push(got.micros);
+  }
+  expect(holds[1]!).toBeGreaterThan(holds[0]!);
 });
 
 test("SOUNDNESS: count_tokens hold ≥ actual cost even when the real bill drifts ABOVE the count", () => {

@@ -290,6 +290,54 @@ test.each(["gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol
   expect(priceUsage(model, aboveBoundary)).toBeGreaterThan(oracleCostAtRate(card, aboveBoundary)); // output changed cards too
 });
 
+test("claude-haiku-5-5 reprices the whole request strictly above 100K total input, including caches", () => {
+  // Verified 2026-10-11: https://platform.claude.com/docs/en/models/haiku-5-5/overview#pricing
+  const model = "claude-haiku-5-5";
+  const card = PRICES[model]!;
+  expect(card.tiers).toHaveLength(1);
+  const long = card.tiers![0]!;
+  expect(long.min_total_input_tokens).toBe(100_001);
+  for (const key of ["input", "output", "cache_read", "cache_write", "cache_write_1h"] as const) {
+    expect(long[key]).toBe(card[key] * 5);
+  }
+  for (const rate of [card, long]) {
+    expect(rate.cache_read).toBeCloseTo(rate.input * 0.1, 10);
+    expect(rate.cache_write).toBe(rate.input * 1.25);
+    expect(rate.cache_write_1h).toBe(rate.input * 2);
+  }
+
+  const atBoundary: Usage = {
+    input_tokens: 30_000,
+    cache_read_input_tokens: 40_000,
+    cache_creation_input_tokens: 30_000,
+    cache_creation_1h_input_tokens: 20_000, // a subset of writes, never added to total input again
+    output_tokens: 10_000,
+  };
+  expect(priceUsage(model, { ...atBoundary, input_tokens: 29_999 })).toBe(
+    oracleCostAtRate(card, { ...atBoundary, input_tokens: 29_999 }),
+  );
+  expect(priceUsage(model, atBoundary)).toBe(oracleCostAtRate(card, atBoundary));
+  // Each input category can cross the boundary; output tokens alone cannot select a higher card.
+  for (const key of ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] as const) {
+    const aboveBoundary = { ...atBoundary, [key]: atBoundary[key]! + 1 };
+    expect(priceUsage(model, aboveBoundary)).toBe(oracleCostAtRate(long, aboveBoundary));
+    expect(priceUsage(model, aboveBoundary)).toBeGreaterThan(oracleCostAtRate(card, aboveBoundary));
+    expect(priceHoldBound(model, 100_001, 10_000, { oneHourCache: true })).toBeGreaterThanOrEqual(
+      priceUsage(model, aboveBoundary),
+    );
+  }
+});
+
+test("the synced Anthropic context tiers are exactly the provider-verified model/threshold rules", () => {
+  // Preserve the review gate after enabling Anthropic tier normalization: a new model or boundary
+  // must be checked against provider docs before the scheduled sync can open a bot MR.
+  const verified = Object.entries(PRICES)
+    .filter(([, card]) => card.provider === "anthropic" && (card.tiers?.length ?? 0) > 0)
+    .map(([id, card]) => [id, card.tiers!.map((tier) => tier.min_total_input_tokens)] as const)
+    .sort(([a], [b]) => a.localeCompare(b));
+  expect(verified).toEqual([["claude-haiku-5-5", [100_001]]]);
+});
+
 test("gpt-6.1-sol cache reads cost 5% of input and cache writes cost 1.25x on both context cards", () => {
   // Unlike GPT-6 Sol's 10% cached-input rate, 6.1 Sol discounts reads to 5%. Pin the documented
   // semantics without freezing dollar prices, so routine price syncs can still update the card.
