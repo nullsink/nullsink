@@ -1,36 +1,38 @@
 # Ansible edge configuration
 
-This playbook configures Caddy on a **new disposable Ubuntu 26.04 edge host**. It uses ordinary
-Ansible modules over SSH; systemd continues to run Caddy and the existing application services.
-It does not adopt or change the application host. Real inventory and private-network details stay
-outside source control.
+These playbooks manage dedicated edge hosts and an existing application's private ingress using
+ordinary Ansible modules over SSH. systemd continues to run the services. Edge targets are
+**Ubuntu 26.04 x86-64**; real inventory, keys and environment-specific records stay outside source
+control. Each play has a separate mutation boundary; there is no single host-migration command.
 
-An existing dedicated `wg-edge` tunnel can be adopted separately using
-[the WireGuard adoption playbook](wireguard-adoption.md). It preserves existing keys and
-does not configure firewall policy or private application listeners.
+## Operation order
 
-An already qualified edge firewall can then be adopted with the separate
-[edge firewall playbook](edge-firewall.md). It preserves the existing single-peer policy, opens
-public TCP 80/443 and owns only the `inet nullsink_filter` table. Review the first-apply/recovery
-plan before use; the Caddy play below does not change firewall rules.
+Prepare SSH/sudo, Python, provider-console recovery and the initial reviewed firewall on the new edge.
+Establish and test the dedicated `wg-edge` tunnel before adopting it; these playbooks do not provision
+VPSs or generate new WireGuard identities. Verify the existing application's release tools support
+[infrastructure configuration ownership](../../core/deploy/HOST-CONFIG.md) before its handover.
 
-[Application ingress preparation](app-ingress.md) renders local candidates for the next
-restricted listener and firewall. It does not perform the application-host ownership handover.
+| Operation | Guide and prerequisite |
+| --- | --- |
+| Adopt the working tunnel, one host at a time | [WireGuard adoption](wireguard-adoption.md); preserves existing keys and `wg0`. |
+| Install the initial signed website while Caddy is inactive | [Website releases](website-release.md); explicit first-install mode verifies disk contents. |
+| Adopt the edge firewall and permit public TCP 80/443 | [Edge firewall](edge-firewall.md); inspect existing tables and prepare first-apply recovery. |
+| Prepare and hand over the app's private listener | [Application ingress](app-ingress.md); validate candidates and complete the locked operator handover before routine apply. |
+| Configure edge Caddy | Commands below; requires the verified website, working private API ingress and a hostname ready for ACME/TLS. |
+| Verify or update the signed website through active Caddy | [Website releases](website-release.md); routine mode compares served HTML/JS/CSS with the selected release. |
 
-This is the Caddy source slice of M2, not a qualified separate-edge deployment. Before applying it,
-prepare the host's SSH/sudo access and Python, install a verified UI at
-`/var/www/nullsink/current-web` (including `/fund/index.html` and `/404.html`), and qualify the two
-private IPv4 ingress endpoints. Set a test hostname whose DNS reaches this edge and permit ACME/TLS
-on ports 80/443. VPS provisioning, UI distribution, fresh WireGuard setup, firewall policy, app-side private
-listeners remain M2 integration work. Public cutover is M3. The application's current loopback
-listeners are not reachable merely because a WireGuard link exists.
+The first website installation can precede network adoption, but it does not qualify HTTPS. Caddy
+needs `/var/www/nullsink/current-web` (including `/fund/index.html` and `/404.html`) and reachable
+private upstreams before its apply. The application's loopback services are not reachable merely
+because a WireGuard link exists. The transitional app firewall retains its existing public site;
+production origin isolation and public DNS cutover require a separately reviewed rollout.
 
-For the existing tunnel and application host, use the separate
-[WireGuard adoption guide](wireguard-adoption.md) and
-[application ingress guide](app-ingress.md). The latter includes controller preparation and native
-routine apply after a controlled ownership handover. The commands below remain the edge-only play.
+For subsequent application/website releases, use the [application operations guide](../../core/deploy/README.md)
+and then the routine edge website operation. Qualify each change in staging before production. Record
+the exact checkout, release tags, private inventory identity, commands, checks and recovery result for
+each target; successful staging execution is not evidence that the production host has been changed.
 
-## Routine use
+## Edge Caddy use
 
 Use Python 3.12–3.14 and a private controller environment:
 
@@ -87,7 +89,7 @@ listener, then require `/rails`, `/v1/models` and `/fund/` to return 200 and `/h
 They use no customer token and make no purchase or inference request. These basic checks do not prove
 UI artifact integrity, full route/error behavior, streaming/cancellation, firewall isolation, private
 ingress correctness or a safe public cutover. Existing application-release health and rollback remain
-colocated; they need separate M2 integration before changing that topology.
+colocated; qualify the edge-to-application path and ordered release/recovery steps separately.
 
 ## Source checks
 

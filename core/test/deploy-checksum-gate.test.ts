@@ -1,6 +1,6 @@
 // Exercise the trusted release verifier and real lib.sh callers with a bounded test-only Cosign stub.
 // These are policy/flow tests, not cryptographic qualification. Actual signature compatibility is checked separately with real Cosign.
-// Explicit returns matter: setup/deploy call installers under `if`, suspending Bash's implicit set -e gate.
+// Explicit returns matter: setup calls installers under `if`, suspending Bash's implicit set -e gate.
 import { test, expect } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
@@ -19,7 +19,7 @@ mkdir -p "$fixture" "$NULLSINK_BINARY_DIR"
 source "$FIXTURE"
 fixture_cosign "$work/test-bin"
 source "$LIB"
-fetch_asset() { cp "$fixture/$2" "$3/$2"; }
+fetch_asset() { printf '%s\n' "$3" > "$work/download-dir"; cp "$fixture/$2" "$3/$2"; }
 for service in ledger proxy payments; do
   printf 'new-%s\n' "$service" > "$fixture/nullsink-$service-linux-x64"
   printf 'old-%s\n' "$service" > "$NULLSINK_BINARY_DIR/$service-old"
@@ -27,6 +27,24 @@ for service in ledger proxy payments; do
 done
 fixture_release_manifest "$fixture" "$tag" nullsink-ledger-linux-x64 nullsink-proxy-linux-x64 nullsink-payments-linux-x64
 case "$MODE" in
+  install_failure)
+    install() {
+      if [ "$3" = "$NULLSINK_BINARY_DIR/nullsink-proxy-$tag" ]; then
+        printf 'injected proxy installation failure\n' >&2
+        return 1
+      fi
+      command install "$@"
+    }
+    ;;
+  link_failure)
+    ln() {
+      if [ "$3" = "$NULLSINK_BINARY_DIR/current-proxy" ]; then
+        printf 'injected proxy activation failure\n' >&2
+        return 1
+      fi
+      command ln "$@"
+    }
+    ;;
   unsigned) rm "$fixture/SHA256SUMS.sigstore.json" ;;
   bad_bundle) printf 'not a bundle\n' > "$fixture/SHA256SUMS.sigstore.json" ;;
   wrong_identity)
@@ -81,6 +99,7 @@ if [ "$ENTRY" = install ]; then
     printf '%s_target=%s\n' "$service" "$(readlink "$NULLSINK_BINARY_DIR/current-$service")"
     printf '%s_candidate=%s\n' "$service" "$([ -e "$NULLSINK_BINARY_DIR/nullsink-$service-$tag" ] && echo yes || echo no)"
   done
+  printf 'download_present=%s\n' "$([ -d "$(cat "$work/download-dir")" ] && echo yes || echo no)"
 else
   set -- nullsink-proxy-linux-x64
   [ "$MODE" != requested_escape ] || set -- ../outside
@@ -138,6 +157,32 @@ test("the real binary installer activates all three authenticated assets under i
     expect(output).toContain(`${service}_target=nullsink-${service}-v1.24.0`);
     expect(output).toContain(`${service}_candidate=yes`);
   }
+});
+
+test("binary installation failure under if stops before changing live symlinks", () => {
+  const output = run("install", "install_failure");
+  expect(output).toContain("injected proxy installation failure");
+  expect(output).toContain("result=refused");
+  expect(output).toContain("download_present=no");
+  expect(output).not.toContain("app binaries v1.24.0 activated");
+  for (const service of ["ledger", "proxy", "payments"]) {
+    expect(output).toContain(`${service}_target=${service}-old`);
+  }
+  expect(output).toContain("proxy_candidate=no");
+  expect(output).toContain("payments_candidate=no");
+});
+
+test("binary activation failure under if is reported without activating later services", () => {
+  const output = run("install", "link_failure");
+  expect(output).toContain("injected proxy activation failure");
+  expect(output).toContain("result=refused");
+  expect(output).toContain("download_present=no");
+  expect(output).not.toContain("app binaries v1.24.0 activated");
+  // Activation is one link at a time. Deployment's outer transaction handles rollback; this installer
+  // must stop and report failure instead of activating payments and claiming the full release succeeded.
+  expect(output).toContain("ledger_target=nullsink-ledger-v1.24.0");
+  expect(output).toContain("proxy_target=proxy-old");
+  expect(output).toContain("payments_target=payments-old");
 });
 
 for (const mode of ["unsigned", "malformed_manifest", "wrong_release", "tampered", "omitted_proxy", "missing_proxy"]) {

@@ -9,6 +9,8 @@
   tasks:
     - name: Validate the requested network profile
       ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
+      vars:
+        nullsink_wg_role: "{{ 'app' if 'nullsink_app' in group_names else 'edge' }}"
 
     - name: Inspect existing protected WireGuard paths
       ansible.builtin.stat:

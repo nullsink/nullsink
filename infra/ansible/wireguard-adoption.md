@@ -6,9 +6,12 @@ interface. This is an adoption step, not a fresh-host provisioning playbook. It 
 changes `wg0`, firewall rules or Caddy, nor restricts the services accessible through the tunnel.
 
 The supported profile is deliberately small: one peer, private IPv4 `/32` addresses,
-UDP 51820, a numeric IPv4 endpoint, and an optional persistent keepalive. The interface
-must already be active with the requested address and peer route. Keys and existing live
-identities must match the pinned public keys. Extra peers, a preshared key, hooks,
+UDP 51820 and a numeric IPv4 endpoint. Application hosts require persistent keepalive **25**
+seconds: their firewall relies on application-originated traffic to keep peer replies reachable
+after idle. Edge hosts may use zero (disabled). Adoption, ingress preparation and ingress apply
+reject other application values before changing files. The interface must already be active
+with the requested address and peer route. Keys and existing live identities must match the
+pinned public keys. Extra peers, a preshared key, hooks,
 `SaveConfig`, DNS or policy-routing settings require separate review; the play refuses
 to silently remove them. Keep inventory outside source control; see
 [wireguard.example.yml](wireguard.example.yml).

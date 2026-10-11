@@ -45,6 +45,8 @@
 
     - name: Validate the already qualified tunnel inventory
       ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
+      vars:
+        nullsink_wg_role: app
 
     - name: Inspect the existing private interface address
       ansible.builtin.command:

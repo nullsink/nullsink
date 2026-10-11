@@ -44,6 +44,8 @@ ICMP and TCP/8082 from the expected peer to the application's tunnel address. Ot
 traffic on that interface is dropped before the general SSH/public-web rules. This closes
 new edge-to-app connections to SSH and public Caddy ports while retaining management access
 through the public address, existing `wg0` policy, and app-initiated WireGuard keepalives.
+Application keepalive must be **25 seconds**; preparation and apply reject other values because
+this firewall does not admit new inbound WireGuard handshakes after the reply state expires.
 It does not terminate already-established sessions or implement production origin isolation.
 
 The Caddy drop-in starts `wg-edge` before Caddy attempts to bind its private address.

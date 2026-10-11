@@ -2,6 +2,8 @@
 - name: Require explicit WireGuard inventory
   ansible.builtin.assert:
     that:
+      - nullsink_wg_role is defined
+      - nullsink_wg_role in ['app', 'edge']
       - nullsink_wg_address is defined
       - nullsink_wg_peer_address is defined
       - nullsink_wg_public_key is defined
@@ -31,3 +33,10 @@
       - nullsink_wg_peer_endpoint.split(':')[0].split('.') | map('int') | max <= 255
       - nullsink_wg_peer_endpoint.split(':')[0].split('.') | map('int') | map('string') | join('.') == nullsink_wg_peer_endpoint.split(':')[0]
     fail_msg: This operation supports one existing peer, IPv4 /32 routes and UDP 51820 only.
+
+# The application firewall admits peer UDP replies, not new inbound handshakes.
+- name: Require application keepalives to preserve idle tunnel access
+  ansible.builtin.assert:
+    that: nullsink_wg_keepalive == 25
+    fail_msg: The application firewall requires PersistentKeepalive 25; zero or longer intervals can lose edge access after idle.
+  when: nullsink_wg_role == 'app'

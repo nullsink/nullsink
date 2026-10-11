@@ -32,6 +32,8 @@
 
     - name: Validate the tunnel inputs before rendering configuration
       ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
+      vars:
+        nullsink_wg_role: app
 
     - name: Create the private controller candidate directory
       ansible.builtin.file:

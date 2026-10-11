@@ -9,6 +9,8 @@
   tasks:
     - name: Validate the existing WireGuard inventory
       ansible.builtin.import_tasks: tasks/wireguard-inputs.yml
+      vars:
+        nullsink_wg_role: edge
 
     - name: Require an explicit public interface without nftables syntax
       ansible.builtin.assert:
