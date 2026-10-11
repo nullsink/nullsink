@@ -31,6 +31,24 @@
     "cache_write": 1.25,
     "cache_write_1h": 2
   },
+  "claude-haiku-5-5": {
+    "provider": "anthropic",
+    "input": 0.1,
+    "output": 0.5,
+    "cache_read": 0.01,
+    "cache_write": 0.125,
+    "cache_write_1h": 0.2,
+    "tiers": [
+      {
+        "min_total_input_tokens": 100001,
+        "input": 0.5,
+        "output": 2.5,
+        "cache_read": 0.05,
+        "cache_write": 0.625,
+        "cache_write_1h": 1
+      }
+    ]
+  },
   "claude-opus-4-5": {
     "provider": "anthropic",
     "input": 5,
@@ -123,7 +141,7 @@
     "provider": "anthropic",
     "input": 2,
     "output": 10,
-    "cache_read": 0.2,
+    "cache_read": 0.1,
     "cache_write": 2.5,
     "cache_write_1h": 4
   },
@@ -148,14 +166,6 @@
     "input": 1.8,
     "output": 5.75,
     "cache_read": 0.45,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "glm-5-3-flash": {
-    "provider": "tinfoil",
-    "input": 0.4,
-    "output": 1.25,
-    "cache_read": 0.1,
     "cache_write": 0,
     "cache_write_1h": 0
   },

@@ -16,6 +16,7 @@
         "claude-sonnet-5",
         "claude-sonnet-4-6",
         "claude-sonnet-4-5",
+        "claude-haiku-5-5",
         "claude-haiku-4-5"
       ]
     },
@@ -63,7 +64,6 @@
       "label": "Tinfoil",
       "models": [
         "glm-5-3",
-        "glm-5-3-flash",
         "kimi-k3",
         "gpt-oss-120b",
         "llama3-3-70b",

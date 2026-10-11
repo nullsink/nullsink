@@ -82,10 +82,11 @@ function billableTextModel(m: any): boolean {
 // A reported cache read is a partition of input usage, not a free category. If models.dev omits its
 // specialized rate, bill it at the selected card's input rate. Providers without caching report no
 // cache-read tokens, while an explicit source price — including zero — always wins.
-// contextTierBoundary is intentionally absent until that provider's semantics have been checked against its
-// own rate card. If Anthropic or Tinfoil later adds models.dev tiers, sync fails instead of guessing whether
-// `size` itself is base or elevated. OpenAI's published rule is strictly OVER 272K prompt tokens, hence the
-// exclusive source boundary becomes an inclusive min_total_input_tokens of 272001 in prices.json.
+// contextTierBoundary is absent until the provider's semantics have been checked against its own rate
+// card. OpenAI charges more strictly OVER 272K prompt tokens; Anthropic Haiku 5.5 strictly OVER 100K,
+// including cache reads and writes. Normalize these exclusive boundaries to inclusive minima (272001
+// and 100001). The pricing tests pin verified model/threshold pairs so new tier rules still require review.
+// Anthropic verified 2026-10-11: https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing
 type ProviderConfig = {
   name: string;
   retired: Set<string>;
@@ -94,7 +95,7 @@ type ProviderConfig = {
 };
 
 const PROVIDERS: ProviderConfig[] = [
-  { name: "anthropic", retired: ANTHROPIC_RETIRED, cacheWrite1hInputMultiplier: 2 },
+  { name: "anthropic", retired: ANTHROPIC_RETIRED, cacheWrite1hInputMultiplier: 2, contextTierBoundary: "exclusive" },
   { name: "openai", retired: OPENAI_RETIRED, contextTierBoundary: "exclusive" },
   { name: "tinfoil", retired: new Set() },
 ];
