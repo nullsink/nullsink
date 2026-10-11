@@ -41,6 +41,8 @@
 		}
 	}
 	servers {
+		# Public ingress permits TCP 443; advertise only the protocols it can serve.
+		protocols h1 h2
 		timeouts {
 			read_header 15s
 			read_body 5m

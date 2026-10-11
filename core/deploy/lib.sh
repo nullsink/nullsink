@@ -436,9 +436,8 @@ install_binary() {  # $1=tag — fetch+verify+activate all self-contained app bi
   # state paths, no source/Bun needed.
   #
   # The three are ONE release, deployed in lockstep: they speak versioned socket contracts and a mismatched set
-  # fails closed. Fetch and verify ALL before flipping ANY symlink — a half-applied activation is the one state
-  # we can always
-  # avoid here.
+  # fails closed. Fetch, verify, and install ALL before flipping ANY symlink. If a later link update fails,
+  # report failure immediately so the caller can recover; deploy.sh owns the release rollback transaction.
   local tag="$1" tmp svc
   mkdir -p "$NULLSINK_BINARY_DIR" || return 1
   tmp="$(mktemp -d)" || return 1
@@ -450,10 +449,12 @@ install_binary() {  # $1=tag — fetch+verify+activate all self-contained app bi
   verify_release_assets "$tag" "$tmp" nullsink-ledger-linux-x64 nullsink-proxy-linux-x64 nullsink-payments-linux-x64 \
     || { rm -rf "$tmp"; return 1; }
   for svc in ledger proxy payments; do
-    install -m755 "$tmp/nullsink-$svc-linux-x64" "$NULLSINK_BINARY_DIR/nullsink-$svc-$tag"
+    install -m755 "$tmp/nullsink-$svc-linux-x64" "$NULLSINK_BINARY_DIR/nullsink-$svc-$tag" \
+      || { rm -rf "$tmp"; return 1; }
   done
   for svc in ledger proxy payments; do
-    ln -sfn "nullsink-$svc-$tag" "$NULLSINK_BINARY_DIR/current-$svc"   # atomic activate (relative target)
+    ln -sfn "nullsink-$svc-$tag" "$NULLSINK_BINARY_DIR/current-$svc" \
+      || { rm -rf "$tmp"; return 1; }
   done
   rm -rf "$tmp"
   echo "    app binaries $tag activated (current-{ledger,proxy,payments} -> nullsink-{ledger,proxy,payments}-$tag)"
@@ -696,7 +697,7 @@ stage_client_ui() {  # $1=tag $2=webbase — fetch, verify, extract, and validat
   verify_release_assets "$tag" "$tmp" "nullsink-ui-${tag}.tar.gz" || { rm -rf "$tmp"; return 1; }
   # Stage the extract in web-$tag.new and swap it into place only once it's verified-good, so a
   # fetch-ok-then-extract-fail on a SAME-tag redeploy can't destroy the currently-serving web-$tag. Each step
-  # that must hold before the destructive `rm -rf web-$tag` gets an explicit `|| return 1`: deploy.sh calls us
+  # that must hold before the destructive `rm -rf web-$tag` gets an explicit `|| return 1`: setup.sh calls us
   # as `if install_client_ui ...`, which SUSPENDS set -e for this whole body (see verify_release_assets), so a bare
   # `test -f`/`tar` failure would otherwise fall straight through to the rm+mv and swap an EMPTY dir into place
   # while returning success — silently breaking the buy UI. The activate stays an atomic ln -sfn.
@@ -752,23 +753,6 @@ activate_client_ui() {  # $1=tag $2=webbase $3=retain same-tag predecessor until
 }
 
 commit_client_ui_activation() { rm -rf "$2/.web-$1.previous"; }
-
-rollback_client_ui_activation() {  # $1=attempted tag $2=webbase $3=previous current-web target (possibly empty)
-  local tag="$1" webbase="$2" prior="$3"
-  local target="$webbase/web-$tag" previous="$webbase/.web-$tag.previous"
-  if [ -e "$previous" ] || [ -L "$previous" ]; then
-    rm -rf "$target"
-    mv "$previous" "$target" || return 1
-  fi
-  if [ -n "$prior" ]; then
-    snapshot_safe_target "$prior" || return 1
-    [ -d "$webbase/$prior" ] || return 1
-    normalize_client_ui_permissions "$webbase/$prior" || return 1
-    ln -sfn "$prior" "$webbase/current-web" || return 1
-  else
-    rm -f "$webbase/current-web" || return 1
-  fi
-}
 
 install_client_ui() {  # $1=tag $2=webbase — complete bootstrap convenience path
   stage_client_ui "$1" "$2" || return 1

@@ -241,47 +241,6 @@ test("an unpublished legacy tag cannot bypass the canonical site contract", () =
   expect(out).toContain("stage_present=no");
 });
 
-const ROLLBACK_HARNESS = String.raw`
-set -euo pipefail
-LIB="$1"
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-web="$work/web"; mkdir -p "$web/web-vtest" "$web/web-vtest.new"
-printf 'old\n' > "$web/web-vtest/version"
-printf 'new\n' > "$web/web-vtest.new/version"
-ln -s web-vtest "$web/current-web"
-# shellcheck source=/dev/null
-source "$LIB"
-chown() { :; }
-mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
-validate_client_ui_root() { :; }
-chmod 0777 "$web/web-vtest" "$web/web-vtest.new"
-chmod 0666 "$web/web-vtest/version" "$web/web-vtest.new/version"
-activate_client_ui vtest "$web" 1
-printf 'active=%s' "$(cat "$web/web-vtest/version")"
-printf 'active_mode=%s' "$(mode_of "$web/web-vtest/version")"
-rollback_client_ui_activation vtest "$web" web-vtest
-printf 'rolled_back=%s' "$(cat "$web/web-vtest/version")"
-printf 'rolled_back_root_mode=%s' "$(mode_of "$web/web-vtest")"
-printf 'rolled_back_mode=%s' "$(mode_of "$web/web-vtest/version")"
-printf 'current=%s\n' "$(readlink "$web/current-web")"
-`;
-
-test("a retained same-tag site can be restored after a failed health gate", () => {
-  const result = Bun.spawnSync({
-    cmd: ["bash", "-c", ROLLBACK_HARNESS, "client-site-rollback", LIB],
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const out = result.stdout.toString() + result.stderr.toString();
-  expect(result.exitCode, out).toBe(0);
-  expect(out).toContain("active=new");
-  expect(out).toContain("active_mode=644");
-  expect(out).toContain("rolled_back=old");
-  expect(out).toContain("rolled_back_root_mode=755");
-  expect(out).toContain("rolled_back_mode=644");
-  expect(out).toContain("current=web-vtest");
-});
-
 const HEALTH_HARNESS = String.raw`
 set -euo pipefail
 LIB="$1"; MODE="$2"; TAG="$3"; HEALTH_TIMEOUT=1

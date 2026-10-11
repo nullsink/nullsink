@@ -569,6 +569,8 @@ async function exerciseRuntimeBodies(): Promise<void> {
               .catch((error) => fail(label, `transport failed: ${String(error)}`));
             const oversized = size > limit;
             expectStatus(got, oversized ? 413 : 400, label);
+            // Verify the actual TLS response for each supported protocol.
+            expectHeaderAbsent(got, "alt-svc", label);
             expectJson(got, label);
             expectHeader(got, "x-should-retry", "false", label);
             expectHeaderAbsent(got, "nullsink-billing-outcome", label);
@@ -582,7 +584,7 @@ async function exerciseRuntimeBodies(): Promise<void> {
     if (balances.getBalance(hash) !== 2_000_000 || balances.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM holds").get()?.n !== 0) {
       fail("runtime body limit", "body rejection changed financial state");
     }
-    console.log("caddy actual-runtime body limits: HTTP/1.1 + HTTP/2, fixed + streamed, exact + over limits: OK");
+    console.log("caddy actual-runtime TLS: HTTP/1.1 + HTTP/2, no HTTP/3 advertisement; fixed + streamed, exact + over body limits: OK");
   } catch (error) {
     for (const name of ["body-proxy", "body-private", "body-edge"]) {
       try { console.error(readFileSync(join(work, name + ".log"), "utf8")); } catch { /* not started */ }

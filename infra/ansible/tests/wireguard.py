@@ -1,6 +1,7 @@
 """Exercise the real Ansible guards/template locally, with synthetic keys only."""
 
 import base64
+from copy import deepcopy
 import os
 from pathlib import Path
 import shutil
@@ -26,6 +27,7 @@ Endpoint = 203.0.113.10:51820
 PersistentKeepalive = 25
 """
 BASE = {
+    "nullsink_wg_role": "edge",
     "nullsink_wg_address": "10.77.0.2/32",
     "nullsink_wg_peer_address": "10.77.0.1/32",
     "nullsink_wg_public_key": OWN,
@@ -44,11 +46,11 @@ def guards():
     ]
 
 
-def rejects(name, **changes):
+def rejects(name, *, guard_tasks=None, **changes):
     return {
         "name": name,
         "vars": BASE | changes,
-        "block": guards() + [{
+        "block": (guards() if guard_tasks is None else deepcopy(guard_tasks)) + [{
             "name": "Unexpectedly accepted invalid fixture",
             "ansible.builtin.fail": {"msg": name},
         }],
@@ -107,14 +109,48 @@ with tempfile.TemporaryDirectory(prefix="nullsink-wg-test-") as work:
         "content": base64.b64encode((SECRET + "\nPostUp = false").encode()).decode(),
     }))
     play = [{"name": "WireGuard adoption source checks", "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}]
+    # Execute each entrypoint's actual import, including its role selection. Synthetic
+    # inventory membership catches a missing/wrong role without calling any host tasks.
+    entry_cases = 0
+    for filename, host, role in (
+        ("adopt-wireguard.yml", "app_fixture", "app"),
+        ("adopt-wireguard.yml", "edge_fixture", "edge"),
+        ("prepare-app-ingress.yml", "localhost", "app"),
+        ("configure-app-ingress.yml", "app_fixture", "app"),
+        ("configure-edge-firewall.yml", "edge_fixture", "edge"),
+    ):
+        source = yaml.safe_load((ROOT / filename).read_text())[0]
+        entry = deepcopy(next(task for task in source["tasks"] if
+            task.get("ansible.builtin.import_tasks") == "tasks/wireguard-inputs.yml"))
+        entry["ansible.builtin.import_tasks"] = str(ROOT / "tasks/wireguard-inputs.yml")
+        # Do not supply the role in the fixture: the real entrypoint must select it.
+        inputs = {key: value for key, value in BASE.items() if key != "nullsink_wg_role"}
+        checks = [{"name": f"Accept {role} keepalive", "vars": inputs | {
+            "nullsink_wg_keepalive": 25 if role == "app" else 0,
+        }, "block": [deepcopy(entry)]}]
+        if role == "app":
+            for value in (0, 65535):
+                rejection = rejects(f"Reject application keepalive {value}", guard_tasks=[entry],
+                                    nullsink_wg_keepalive=value)
+                rejection["vars"].pop("nullsink_wg_role")
+                checks.append(rejection)
+        entry_cases += len(checks)
+        play.append({"name": f"Check {filename} as {role}", "hosts": host,
+                     "connection": "local", "gather_facts": False, "tasks": checks})
     play_path = work / "test.yml"
     play_path.write_text(yaml.safe_dump(play, sort_keys=False))
     play_path.chmod(0o600)
+    inventory_path = work / "inventory.yml"
+    inventory_path.write_text(yaml.safe_dump({"all": {
+        "hosts": {"localhost": {}},
+        "children": {"nullsink_app": {"hosts": {"app_fixture": {}}},
+                     "nullsink_edge": {"hosts": {"edge_fixture": {}}}},
+    }}))
     env = os.environ | {"ANSIBLE_HOME": str(work / "ansible-home"), "ANSIBLE_NOCOLOR": "1"}
     binary = shutil.which("ansible-playbook")
     if not binary:
         raise SystemExit("Activate the pinned Ansible environment first.")
-    result = subprocess.run([binary, "-i", "localhost,", str(play_path)], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run([binary, "-i", str(inventory_path), str(play_path)], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if SECRET in result.stdout:
         raise SystemExit("FAIL: synthetic private key leaked in Ansible output (output withheld).")
     if result.returncode:
@@ -131,4 +167,5 @@ with tempfile.TemporaryDirectory(prefix="nullsink-wg-test-") as work:
         assert "Endpoint = 203.0.113.10:51820\n" in config
         assert ("PersistentKeepalive" in config) == (keepalive != 0)
     print(f"PASS: {len(tasks)} profile/input cases; real template, unchanged second renders, mode 0600, no key disclosure.")
+    print(f"PASS: {entry_cases} keepalive cases through all four entrypoints' actual input imports; application 25 required, edge zero accepted.")
     print("No live hosts contacted; kernel WireGuard changes and reboot recovery are not tested here.")
