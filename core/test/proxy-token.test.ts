@@ -1,20 +1,28 @@
 import { expect, test } from "bun:test";
 import { readProxyToken } from "../src/http/proxy-token";
 
-const req = (headers: Record<string, string>) =>
-  new Request("https://proxy.local", { headers });
+const req = (headers: Record<string, string>) => new Request("https://proxy.local", { headers });
 
-test("proxy token reader parses both conventions and preserves endpoint-specific precedence", () => {
-  expect(readProxyToken(req({ "x-api-key": "api" }), "api-key")).toBe("api");
-  expect(readProxyToken(req({ authorization: "bEaReR   bearer-token  " }), "api-key")).toBe("bearer-token");
-
-  const both = req({ "x-api-key": "api", authorization: "Bearer bearer" });
-  expect(readProxyToken(both, "api-key")).toBe("api");
-  expect(readProxyToken(both, "bearer")).toBe("bearer");
+test("either convention and matching credentials resolve to the same opaque token", () => {
+  const cases: Record<string, string>[] = [
+    { "x-api-key": "legacy-token" },
+    { authorization: "bEaReR   legacy-token  " },
+    { "x-api-key": "legacy-token", authorization: "Bearer legacy-token" },
+    { "x-api-key": "legacy-token", authorization: "Basic ignored" },
+    { "x-api-key": "", authorization: "Bearer legacy-token" },
+    { "x-api-key": "legacy-token", authorization: "Bearer  " },
+  ];
+  for (const headers of cases) {
+    expect(readProxyToken(req(headers))).toEqual({ kind: "token", token: "legacy-token" });
+  }
 });
 
-test("proxy token reader falls back from malformed auth and rejects absent credentials", () => {
-  expect(readProxyToken(req({ "x-api-key": "api", authorization: "Basic ignored" }), "bearer")).toBe("api");
-  expect(readProxyToken(req({ authorization: "Basic ignored" }), "api-key")).toBeNull();
-  expect(readProxyToken(req({}), "bearer")).toBeNull();
+test("different credentials conflict, including differences in token case", () => {
+  expect(readProxyToken(req({ "x-api-key": "key", authorization: "Bearer KEY" })))
+    .toEqual({ kind: "conflict" });
+});
+
+test("absent, empty and non-Bearer credentials remain missing", () => {
+  const cases: Record<string, string>[] = [{}, { authorization: "Basic ignored" }, { authorization: "Bearer  " }, { "x-api-key": "" }];
+  for (const headers of cases) expect(readProxyToken(req(headers))).toEqual({ kind: "missing" });
 });

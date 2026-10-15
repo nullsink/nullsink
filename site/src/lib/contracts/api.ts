@@ -56,8 +56,8 @@ const providerLabels: Record<ProviderId, string> = {
   tinfoil: "Tinfoil",
 };
 
-function preferredHeader(preference: "api-key" | "bearer"): string {
-  return preference === "api-key" ? "x-api-key: 0sink_YOUR_KEY" : "Authorization: Bearer 0sink_YOUR_KEY";
+function sdkAuthHeader(convention: "api-key" | "bearer"): string {
+  return convention === "api-key" ? "x-api-key: 0sink_YOUR_KEY" : "Authorization: Bearer 0sink_YOUR_KEY";
 }
 
 function prettyError(provider: "anthropic" | "openai", status: number, code: string): string {
@@ -66,7 +66,7 @@ function prettyError(provider: "anthropic" | "openai", status: number, code: str
 
 function curlFor(id: InferenceEndpointId, origin: string): string {
   const endpoint = INFERENCE_ENDPOINTS[id];
-  const headers = [`-H '${preferredHeader(endpoint.authPreference)}'`, `-H 'content-type: application/json'`];
+  const headers = [`-H '${sdkAuthHeader(endpoint.sdkAuthConvention)}'`, `-H 'content-type: application/json'`];
   if (id === "anthropicMessages") headers.push(`-H 'anthropic-version: 2023-06-01'`);
 
   const body = id === "anthropicMessages"
@@ -96,10 +96,7 @@ export function createApiReference(origin: string) {
       ...endpointCopy[id],
       sdkBaseUrl: `${normalizedOrigin}${endpointCopy[id].sdkBasePath === "/" ? "" : endpointCopy[id].sdkBasePath}`,
       providersLabel: endpoint.providers.map((provider) => providerLabels[provider as ProviderId]).join(" + "),
-      preferredHeader: preferredHeader(endpoint.authPreference),
-      alternateHeader: endpoint.authPreference === "api-key"
-        ? "Authorization: Bearer 0sink_YOUR_KEY"
-        : "x-api-key: 0sink_YOUR_KEY",
+      sdkAuthHeader: sdkAuthHeader(endpoint.sdkAuthConvention),
       curl: curlFor(id, normalizedOrigin),
     };
   });
@@ -159,6 +156,7 @@ export function createApiReference(origin: string) {
         { code: "unsupported_endpoint", status: "404", envelope: "own", meaning: "A wrong method reached a routed API path, or the proxy received an unrecognized path directly.", retry: "Change route", creditEffect: "No spend" },
         { code: "missing_api_key", status: "401", envelope: "native", meaning: "No usable authentication header was sent.", retry: "No", creditEffect: "No spend" },
         { code: "invalid_token", status: "401", envelope: "native", meaning: "The API key is unknown.", retry: "No", creditEffect: "No spend" },
+        { code: "conflicting_credentials", status: "400", envelope: "native", meaning: "x-api-key and Authorization: Bearer contain different keys.", retry: "Send one credential, or the same key in both headers.", creditEffect: "No spend" },
         { code: "insufficient_balance", status: "402", envelope: "native", meaning: "Available credit cannot cover the upfront hold for input plus maximum output. The final charge may be lower.", retry: "Reduce maximum output tokens or add credit, then retry. If other requests are active, wait for their holds to settle.", creditEffect: "No spend" },
         { code: "invalid_json", status: "400", envelope: "native", meaning: "The request body is not valid JSON.", retry: "Change request", creditEffect: "No spend" },
         { code: "unsupported_model", status: "400", envelope: "native", meaning: "The model is not available on this endpoint/provider.", retry: "Change request", creditEffect: "No spend" },

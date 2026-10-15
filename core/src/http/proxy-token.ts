@@ -1,11 +1,13 @@
-// Read the customer's proxy token without coupling callers to one SDK's auth convention.
-// Anthropic-native and nullsink-owned endpoints prefer x-api-key; OpenAI-compatible
-// endpoints prefer Authorization: Bearer. A malformed preferred header falls back to the
-// other convention, preserving compatibility for clients that happen to send both.
-export function readProxyToken(req: Request, prefer: "api-key" | "bearer"): string | null {
+// Customer authentication is shared by balance and all inference routes. Accept either convention,
+// but never silently choose an account when the two usable credentials disagree.
+type ProxyToken = { kind: "token"; token: string } | { kind: "missing" | "conflict" };
+
+export function readProxyToken(req: Request): ProxyToken {
   const apiKey = req.headers.get("x-api-key");
   const authorization = req.headers.get("authorization");
   const bearer = authorization ? /^Bearer\s+(.+)$/i.exec(authorization.trim())?.[1]?.trim() ?? null : null;
 
-  return prefer === "api-key" ? apiKey || bearer : bearer || apiKey;
+  if (apiKey && bearer && apiKey !== bearer) return { kind: "conflict" };
+  const token = apiKey || bearer;
+  return token ? { kind: "token", token } : { kind: "missing" };
 }

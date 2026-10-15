@@ -5,7 +5,6 @@
 // shape-specific parts. Was built inline in createHandler before the providers/ seam.
 import { providerOf, isOffCardModel, extractOpenAIChatUsage, openaiChatScanner, extractOpenAIResponsesUsage, openaiResponsesScanner } from "../cost";
 import type { HoldEstimator } from "../hold";
-import { readProxyToken } from "../http/proxy-token";
 import type { PremiumFeature, PremiumRejection, Provider } from "./types";
 import { readOutputCap } from "./output-cap";
 
@@ -177,8 +176,6 @@ function makeBase(
     id: "openai",
     baseUrl: cfg.baseUrl,
     estimateHold: cfg.estimateHold,
-    // OpenAI's native Bearer convention wins if a client sends both supported conventions.
-    readToken: (req) => readProxyToken(req, "bearer"),
     // Priced AND tagged openai AND not off-card. The off-card check is load-bearing, not redundant with
     // the price-table curation: findModel matches by prefix, so an excluded id (o3-deep-research,
     // gpt-4o-audio-preview) would re-admit as its priced base (`o3`/`gpt-4o`) and under-bill. So claude-*

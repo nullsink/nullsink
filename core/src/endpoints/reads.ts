@@ -1,7 +1,7 @@
 // PROXY TRUST DOMAIN read endpoints — /balance and /v1/models — extracted from handler.ts. Cheap reads behind the
 // global, identity-free read throttle (no money gate), each `(req) => Promise<Response>`. The payments trust domain
 // reads (/order-status, /rails) live in payment-reads.ts so the attested proxy never imports their source.
-import { deny } from "../http";
+import { deny, CONFLICTING_CREDENTIALS } from "../http";
 import { readProxyToken } from "../http/proxy-token";
 import { hashToken } from "../ledger/hash";
 import type { ProxyEndpointDeps } from "./types";
@@ -58,15 +58,16 @@ export function makeBalance(d: ProxyEndpointDeps) {
       return throttled;
     }
     try {
-      // Keep the browser's existing x-api-key convention authoritative when both are sent,
-      // while accepting the Bearer header used by OpenAI-compatible API clients.
-      const token = readProxyToken(req, "api-key");
-      if (!token) {
+      const auth = readProxyToken(req);
+      if (auth.kind !== "token") {
+        metrics.recordAuth(auth.kind);
+        if (auth.kind === "conflict") return deny(400, CONFLICTING_CREDENTIALS.code);
         metrics.recordBalance("unknown");
         return deny(401, "invalid_token");
       }
-      const micros = await getBalance(hashToken(token));
+      const micros = await getBalance(hashToken(auth.token));
       if (micros === null) {
+        metrics.recordAuth("unknown");
         metrics.recordBalance("unknown");
         return deny(401, "invalid_token");
       }

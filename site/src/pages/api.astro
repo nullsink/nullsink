@@ -109,16 +109,16 @@ const balanceCurl = `curl ${origin}${api.reads.balance.path} \\\n  -H 'x-api-key
       </section>
 
       <section id="routes" class="docs-section" aria-labelledby="routes-title">
-        <header class="section-head"><span>02</span><div><h2 id="routes-title">Endpoints and compatibility</h2><p>Choose an endpoint supported by your model’s provider. Send your API key in <code>Authorization: Bearer</code> or <code>x-api-key</code>; the preferred header for each endpoint is shown below. “Bearer” means that possession of the key is enough to authorize a request.</p></div></header>
+        <header class="section-head"><span>02</span><div><h2 id="routes-title">Endpoints and compatibility</h2><p>Choose an endpoint supported by your model’s provider. Send your API key in <code>Authorization: Bearer</code> or <code>x-api-key</code>; the usual SDK header for each endpoint is shown below. If both headers are sent, they must contain the same key; different keys return HTTP 400 (<code>conflicting_credentials</code>). The same rule applies to <code>/balance</code>. “Bearer” means that possession of the key is enough to authorize a request.</p></div></header>
         <div class="table-scroll" role="region" aria-label="Inference route compatibility; scroll horizontally" data-scroll-region>
           <table>
             <caption>Supported request formats</caption>
-            <thead><tr><th>Format</th><th>Providers</th><th>Preferred auth</th><th>Maximum output tokens</th><th>SDK base</th></tr></thead>
+            <thead><tr><th>Format</th><th>Providers</th><th>SDK auth</th><th>Maximum output tokens</th><th>SDK base</th></tr></thead>
             <tbody>{wires.map((wire) => (
               <tr class:list={[wire.key === "chat" && "recommended-wire"]}>
                 <th scope="row"><strong>{wire.short}</strong><code>{wire.endpoint.method} {wire.endpoint.path}</code></th>
                 <td>{wire.endpoint.providersLabel}</td>
-                <td><code>{wire.endpoint.preferredHeader.split(":")[0]}</code></td>
+                <td><code>{wire.endpoint.sdkAuthHeader.split(":")[0]}</code></td>
                 <td>{wire.endpoint.outputCapFields.map((field, index) => <Fragment>{index > 0 && " / "}<code>{field}</code></Fragment>)}</td>
                 <td><code>{wire.endpoint.sdkBaseUrl}</code></td>
               </tr>

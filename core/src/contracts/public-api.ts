@@ -9,7 +9,7 @@ export const INFERENCE_ENDPOINTS = {
     path: "/v1/messages",
     protocol: "anthropic-messages",
     providers: ["anthropic"],
-    authPreference: "api-key",
+    sdkAuthConvention: "api-key",
     outputCapFields: ["max_tokens"],
   },
   openAIChat: {
@@ -17,7 +17,7 @@ export const INFERENCE_ENDPOINTS = {
     path: "/v1/chat/completions",
     protocol: "openai-chat-completions",
     providers: ["openai", "tinfoil"],
-    authPreference: "bearer",
+    sdkAuthConvention: "bearer",
     outputCapFields: ["max_completion_tokens", "max_tokens"],
   },
   openAIResponses: {
@@ -25,7 +25,7 @@ export const INFERENCE_ENDPOINTS = {
     path: "/v1/responses",
     protocol: "openai-responses",
     providers: ["openai"],
-    authPreference: "bearer",
+    sdkAuthConvention: "bearer",
     outputCapFields: ["max_output_tokens"],
   },
 } as const;
@@ -36,4 +36,3 @@ export const INFERENCE_READ_ENDPOINTS = {
 } as const;
 
 export type InferenceEndpointId = keyof typeof INFERENCE_ENDPOINTS;
-export type ProxyAuthPreference = "api-key" | "bearer";

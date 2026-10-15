@@ -51,8 +51,14 @@
 //       buy       /buy global rate-limit 429
 //       read      /balance + /order-status + /rails read-throttle 429
 //       orders    MAX_OPEN_ORDERS "busy_try_later" 503
-//   balance.*  — GET /balance outcomes, separated from the shared free-read throttle so an operator can
-//     distinguish balance-path health without learning why a caller checked it.
+//   auth.*     — customer credential rejections across inference + /balance (never provider keys).
+//       missing    no usable credential (401)
+//       unknown    token absent from the ledger, including never-funded keys (401)
+//       conflict   two different usable credentials (400); neither is looked up
+//     Detail counts overlap gate.auth and balance.unknown; do not add them to request totals.
+//     Routine INFO, with no tokens, hashes or other identities.
+//   balance.*  — GET /balance outcomes, separated from the shared free-read throttle. Conflicting
+//     credentials appear only in auth.conflict; the existing outcome counters retain their meanings.
 //       ok         a funded token's balance was returned
 //       unknown    missing/unrecognised token (401)
 //       throttled  the balance endpoint's share of reject.read
@@ -66,7 +72,7 @@
 //   gate.*     — metered requests REJECTED before we forwarded upstream (so NOT in `requests`/`served`). All
 //     client-caused + expected, so counter-only (no per-event log) and routine INFO — but a spike is visible
 //     (e.g. `gate:auth=5000` = an unauthenticated/bad-token flood the door shed cheaply). Emitted as `gate:*`.
-//       auth      401 — no token, or a token we don't recognise (incl. the openHold race-loss)
+//       auth      400/401 — conflicting, missing or unknown credentials (incl. the openHold race-loss)
 //       request   400/413 — the residual malformed-request kinds: invalid_json / max_tokens_required / payload_too_large
 //       model     400 — unsupported_model: client asked for a model we don't serve (demand/config signal; cf. upstream:notfound)
 //       premium   400 — a premium feature we don't price (inference_geo / server tools / web_search / service_tier / n>1) —
@@ -106,6 +112,7 @@ export type UpstreamKind = "throttle" | "server" | "auth" | "billing" | "timeout
 export type RejectKind = "buy" | "read" | "orders";
 export type BillKind = "refundedInFull" | "holdExceeded";
 export type GateKind = "auth" | "request" | "model" | "premium" | "funds";
+export type AuthKind = "missing" | "unknown" | "conflict";
 export type BalanceKind = "ok" | "unknown" | "throttled" | "error";
 export type CreditKind = "enqueued" | "acked" | "alreadyApplied" | "blocked";
 export type FailureKind = "streamReported" | "streamEstimated" | "streamRefunded" | "streamTimeout" | "bufferedInputFloor";
@@ -128,6 +135,7 @@ const reject = { buy: 0, read: 0, orders: 0 };
 const bill = { refundedInFull: 0, holdExceeded: 0 };
 const gate = { auth: 0, request: 0, model: 0, premium: 0, funds: 0 }; // metered requests shed at a pre-forward gate (NOT in requests/served)
 let premium: Partial<Record<PremiumFeature, number>> = {};
+const auth = { missing: 0, unknown: 0, conflict: 0 };
 const balance = { ok: 0, unknown: 0, throttled: 0, error: 0 };
 const credit = { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 };
 const failure: FailureMetrics = {
@@ -190,6 +198,10 @@ export function recordGate(kind: Exclude<GateKind, "premium">): void {
 export function recordPremiumReject(feature: PremiumFeature): void {
   gate.premium += 1;
   premium[feature] = (premium[feature] ?? 0) + 1;
+}
+
+export function recordAuth(kind: AuthKind): void {
+  auth[kind] += 1;
 }
 
 export function recordBalance(kind: BalanceKind): void {
@@ -263,6 +275,7 @@ export type MetricsSnapshot = {
   bill: { refundedInFull: number; holdExceeded: number };
   gate: { auth: number; request: number; model: number; premium: number; funds: number };
   premium: Partial<Record<PremiumFeature, number>>;
+  auth: Record<AuthKind, number>;
   balance: { ok: number; unknown: number; throttled: number; error: number };
   credit: { enqueued: number; acked: number; alreadyApplied: number; blocked: number };
   failure: FailureMetrics;
@@ -285,7 +298,7 @@ export type MetricsSnapshot = {
 export function snapshot(): MetricsSnapshot {
   return {
     upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate }, premium: { ...premium },
-    balance: { ...balance }, credit: { ...credit },
+    auth: { ...auth }, balance: { ...balance }, credit: { ...credit },
     failure: {
       streamReported: { ...failure.streamReported },
       streamEstimated: { ...failure.streamEstimated },
@@ -390,6 +403,9 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
     if (count) routine.push(`premium:${feature}=${count}`);
   }
   if (m.gate.funds) routine.push(`gate:funds=${m.gate.funds}`);
+  if (m.auth.missing) routine.push(`auth:missing=${m.auth.missing}`);
+  if (m.auth.unknown) routine.push(`auth:unknown=${m.auth.unknown}`);
+  if (m.auth.conflict) routine.push(`auth:conflict=${m.auth.conflict}`);
   if (m.balance.ok) routine.push(`balance:ok=${m.balance.ok}`);
   if (m.balance.unknown) routine.push(`balance:unknown=${m.balance.unknown}`);
   if (m.balance.throttled) routine.push(`balance:throttled=${m.balance.throttled}`);
@@ -417,6 +433,7 @@ export function reset(nowMs: number): void {
   bill.refundedInFull = bill.holdExceeded = 0;
   gate.auth = gate.request = gate.model = gate.premium = gate.funds = 0;
   premium = {};
+  auth.missing = auth.unknown = auth.conflict = 0;
   balance.ok = balance.unknown = balance.throttled = balance.error = 0;
   credit.enqueued = credit.acked = credit.alreadyApplied = credit.blocked = 0;
   failure.streamReported.count = failure.streamReported.micros = 0;

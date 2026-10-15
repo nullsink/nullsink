@@ -5,7 +5,6 @@
 // Built only when TINFOIL_API_KEY is configured (selectProviders); otherwise its endpoint 404s.
 import { providerOf, isOffCardModel, extractOpenAIChatUsage, openaiChatScanner } from "../cost";
 import type { HoldEstimator } from "../hold";
-import { readProxyToken } from "../http/proxy-token";
 import type { PremiumRejection, Provider } from "./types";
 import { readOutputCap } from "./output-cap";
 
@@ -60,8 +59,6 @@ export function makeTinfoilProvider(cfg: TinfoilConfig): Provider {
     baseUrl: cfg.baseUrl,
     upstreamPath: "/v1/chat/completions",
     estimateHold: cfg.estimateHold,
-    // Tinfoil follows the OpenAI-compatible Bearer convention, with x-api-key as fallback.
-    readToken: (req) => readProxyToken(req, "bearer"),
     premiumReject: tinfoilPremiumReject,
     outputCap: tinfoilOutputCap,
     // Priced AND tagged tinfoil AND not off-card. The off-card check backstops a future priced id that
