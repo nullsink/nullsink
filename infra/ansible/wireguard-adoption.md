@@ -51,6 +51,15 @@ and transfer; the key is not confined to the remote host throughout execution. D
 custom callbacks or debugging that capture task variables. Private keys do not belong in
 inventory, source control or transcripts. No key is generated or rotated by this play.
 
+For a separately reviewed migration or recovery procedure on an AppArmor-confined host, keep
+configuration candidates read by `wg-quick` or `wg` under `/etc/wireguard`, for example
+`/etc/wireguard/.recovery/<operation>/wg-edge.conf`. Use root-owned mode-0700 directories and
+mode-0600 files. The Ubuntu profiles can deny reading candidates under `/root` even when the
+command runs as root; moving protected copies into the permitted directory avoids changing
+AppArmor policy. Preserve a valid interface-name basename such as `wg-edge.conf` for
+`wg-quick strip`, and remove temporary copies once the recovery window closes. The adoption
+play already uses the standard `/etc/wireguard/wg-edge.conf` path.
+
 Ansible saves a mode-preserving backup when it replaces the configuration and reports its
 path. There is no automatic rollback of files or runtime. If an apply fails, keep the public
 SSH connection and inspect the error; do not reboot or restart the tunnel as a first response.

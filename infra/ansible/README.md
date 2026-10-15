@@ -44,6 +44,19 @@ source ~/.local/share/nullsink/ansible-venv/bin/activate
 pip install -r infra/ansible/requirements.txt
 ```
 
+Run from the reviewed checkout root. `ansible --version` reports the selected configuration
+file; review it before connecting to a host. The commands below need no project-specific
+`ansible.cfg`. Keep host-key checking enabled and avoid callbacks/debugging that capture secret
+task variables.
+
+If isolating a controller run, point `ANSIBLE_CONFIG` at a real INI-format `.cfg` file, not
+`/dev/null`. Leave `ANSIBLE_CALLBACKS_ENABLED` unset when no additional callbacks are wanted;
+an empty-string override is not equivalent to unsetting it. Keep SSH control sockets in a short,
+user-owned mode-0700 directory. The usual `~/.ansible/cp` location is suitable; a deeply nested
+`ANSIBLE_HOME` may make its default socket path too long. In that case, set
+`ANSIBLE_SSH_CONTROL_PATH_DIR` to a short private directory, not the shared temporary directory
+itself. These are controller settings and do not require changes on managed hosts.
+
 Copy [inventory.example.yml](./inventory.example.yml) outside the checkout and set the edge SSH
 address, domain and already qualified proxy/payments ingress addresses. Both upstream values may
 point to one private ingress listener if it correctly routes the two trust domains. Use a reviewed,
