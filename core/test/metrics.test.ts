@@ -19,6 +19,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
+    auth: { missing: 0, unknown: 0, conflict: 0 },
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
     failure: {
@@ -68,6 +69,9 @@ test("record / observe / snapshot / reset track every counter and high-water mar
   metrics.recordGate("model");
   metrics.recordPremiumReject("web_search");
   metrics.recordGate("funds");
+  metrics.recordAuth("missing");
+  metrics.recordAuth("unknown");
+  metrics.recordAuth("conflict");
   metrics.recordBalance("ok");
   metrics.recordBalance("unknown");
   metrics.recordBalance("throttled");
@@ -100,6 +104,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     billingEvidence: { reported: { count: 1, micros: 120 }, estimated: { count: 2, micros: 80 } },
     gate: { auth: 1, request: 1, model: 1, premium: 1, funds: 1 },
     premium: { web_search: 1 },
+    auth: { missing: 1, unknown: 1, conflict: 1 },
     balance: { ok: 1, unknown: 1, throttled: 1, error: 1 },
     credit: { enqueued: 3, acked: 2, alreadyApplied: 1, blocked: 1 },
     failure: {
@@ -134,6 +139,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
+    auth: { missing: 0, unknown: 0, conflict: 0 },
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
     failure: {
@@ -441,8 +447,9 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
   // Assert EXACTLY one gate kind fired this window, the two siblings stayed 0, and nothing was forwarded
   // (req/served 0). The sibling-zero check is load-bearing: it's what catches a mutant that ALSO double-counts
   // into another bucket — a kind-only assertion wouldn't. One assertion per site = the whole gate matrix pinned.
-  const gateOnly = (kind: "auth" | "request" | "model" | "premium" | "funds") => {
+  const gateOnly = (kind: "auth" | "request" | "model" | "premium" | "funds", reason?: metrics.AuthKind) => {
     const s = metrics.snapshot();
+    expect(s.auth).toEqual({ missing: reason === "missing" ? 1 : 0, unknown: reason === "unknown" ? 1 : 0, conflict: reason === "conflict" ? 1 : 0 });
     expect({ auth: s.gate.auth, request: s.gate.request, model: s.gate.model, premium: s.gate.premium, funds: s.gate.funds, req: s.requests, served: s.served }).toEqual({
       auth: kind === "auth" ? 1 : 0, request: kind === "request" ? 1 : 0, model: kind === "model" ? 1 : 0, premium: kind === "premium" ? 1 : 0, funds: kind === "funds" ? 1 : 0, req: 0, served: 0,
     });
@@ -461,7 +468,7 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
   metrics.reset(0);
   { const { handler } = makeHandler(never);
     expect((await handler(post({}, JSON.stringify({ model: "claude-opus-4-8", max_tokens: 16, messages: [] })))).status).toBe(401); }
-  gateOnly("auth");
+  gateOnly("auth", "missing");
 
   // request: a body we can't parse (400 invalid_json) — funded so it clears the validity shed and reaches the parse
   metrics.reset(0);
@@ -495,7 +502,7 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
   metrics.reset(0);
   { const { handler } = makeHandler(never); // pr_unknown never credited → getBalance null
     expect((await handler(msg("pr_unknown"))).status).toBe(401); }
-  gateOnly("auth");
+  gateOnly("auth", "unknown");
 
   // funds: a KNOWN token sitting at exactly 0 (402 insufficient_balance, the <=0 pre-check — distinct from the race below)
   metrics.reset(0);
@@ -520,7 +527,7 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
     const balances = { getBalance: () => (calls++ === 0 ? 5 : null), openHold: () => true, settleHold: () => true } as any;
     const { handler } = makeHandler(never, { balances });
     expect((await handler(msg("pr_midbuf"))).status).toBe(401); } // re-read found it gone → 401 invalid_token, kind=auth
-  gateOnly("auth");
+  gateOnly("auth", "unknown");
 
   // auth: token VANISHES between the pre-check and openHold (race-loss / gone leg) → invalid_token, not insufficient_balance.
   // A stateful balances stub: positive until openHold runs, null after — the only way to reach the gone=true branch.
@@ -529,7 +536,7 @@ test("every pre-forward gate site is counted by the right kind (auth/request/fun
     const balances = { getBalance: () => (held ? null : 5_000_000), openHold: () => { held = true; return false; }, settleHold: () => true } as any;
     const { handler } = makeHandler(never, { balances });
     expect((await handler(msg("pr_gone"))).status).toBe(401); } // gone → 401 invalid_token (matches the recorded auth kind)
-  gateOnly("auth");
+  gateOnly("auth", "unknown");
 
   errSpy.mockRestore();
 });
@@ -543,6 +550,7 @@ const EMPTY = {
   billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
   gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
   premium: {},
+  auth: { missing: 0, unknown: 0, conflict: 0 },
   balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
   credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
   failure: {
@@ -771,4 +779,21 @@ test("formatMetricsLine: upstream timeout + unreachable appear on the WARN line"
 
 test("formatMetricsLine: window minutes floor at 1 (a sub-minute window never reads as 0m)", () => {
   expect(metrics.formatMetricsLine({ ...EMPTY, upstream: { throttle: 1, server: 0, auth: 0, billing: 0, timeout: 0, unreachable: 0, relayed4xx: 0, notfound: 0, other: 0 } }, 1000)?.line).toContain("(last 1m)");
+});
+
+test("auth detail counters are routine, identity-free, copied and reset with the window", () => {
+  metrics.reset(0);
+  metrics.recordAuth("missing");
+  metrics.recordAuth("unknown");
+  metrics.recordAuth("unknown");
+  metrics.recordAuth("conflict");
+  const saved = metrics.snapshot();
+  expect(metrics.formatMetricsLine(saved, 60_000)).toEqual({
+    level: "info", line: "auth:missing=1 auth:unknown=2 auth:conflict=1 (last 1m)",
+  });
+  saved.auth.unknown = 99;
+  expect(metrics.snapshot().auth.unknown).toBe(2);
+  metrics.reset(60_000);
+  expect(metrics.snapshot().auth).toEqual({ missing: 0, unknown: 0, conflict: 0 });
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 120_000)).toBeNull();
 });

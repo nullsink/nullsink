@@ -24,6 +24,7 @@ export const OWN_API_ERROR_CODES = [
   "rail_unavailable",
   "payment_status_unavailable",
   "invalid_token",
+  "conflicting_credentials",
   "proxy_error",
   "payments_error",
 ] as const;
@@ -101,6 +102,12 @@ export const NO_API_KEY = {
   code: "missing_api_key",
   message: "no API key provided — send the proxy token as the x-api-key header (or Authorization: Bearer)",
 };
+
+// Include the code in the message because Anthropic's native envelope has no error.code.
+export const CONFLICTING_CREDENTIALS = {
+  code: "conflicting_credentials",
+  message: "conflicting_credentials: Send one credential, or the same key in both x-api-key and Authorization: Bearer headers.",
+} as const;
 
 // Keep the reason in the message for Anthropic clients, whose native envelope has no error.code.
 export const INSUFFICIENT_BALANCE = {

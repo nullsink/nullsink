@@ -724,7 +724,7 @@ test("upstream request strips client auth/non-allowlisted-beta/org, injects our 
   const safeVal = fc.stringMatching(/^[A-Za-z0-9._-]+$/);
   const betaArb = safeVal.filter((b) => !b.startsWith("context-management-") && b !== "thinking-binding-controls-2026-08-01"); // the safe subset has its own tests below
   await fc.assert(
-    fc.asyncProperty(tokenArb, betaArb, safeVal, safeVal, async (token, beta, auth, custom) => {
+    fc.asyncProperty(tokenArb, betaArb, safeVal, async (token, beta, custom) => {
       let captured: Headers | undefined;
       const upstream: Upstream = async (_url, init) => {
         captured = new Headers(init.headers);
@@ -740,7 +740,7 @@ test("upstream request strips client auth/non-allowlisted-beta/org, injects our 
         headers: {
           "content-type": "application/json",
           "x-api-key": token,
-          authorization: `Bearer ${auth}`,
+          authorization: `Bearer ${token}`,
           "anthropic-beta": beta,
           "anthropic-organization-id": "client-org",
           "x-custom-passthrough": custom,
@@ -1004,7 +1004,7 @@ test("/balance reports the token's own balance; unknown/missing token → 401", 
   expect((await handler(balanceReq(null))).status).toBe(401);
 });
 
-test("/balance accepts Bearer auth, prefers x-api-key, and falls back from a malformed Bearer header", async () => {
+test("/balance accepts either auth header, rejects conflicts, and ignores a non-Bearer header", async () => {
   const { handler, balances } = makeHandler(ok("claude-opus-4-8", {}));
   balances.credit(hashToken("pr_api_key"), 1_000_000);
   balances.credit(hashToken("pr_bearer"), 2_000_000);
@@ -1015,7 +1015,14 @@ test("/balance accepts Bearer auth, prefers x-api-key, and falls back from a mal
     ((await (await get(headers)).json()) as { balance_usd: number }).balance_usd;
 
   expect(await usd({ authorization: "Bearer pr_bearer" })).toBe(2);
-  expect(await usd({ "x-api-key": "pr_api_key", authorization: "Bearer pr_bearer" })).toBe(1);
+  balances.credit(hashToken("pr_zero"), 0);
+  const zero = await get({ "x-api-key": "pr_zero", authorization: "Bearer pr_zero" });
+  expect(zero.status).toBe(200);
+  expect(await zero.json()).toEqual({ balance_usd: 0 });
+  const conflict = await get({ "x-api-key": "pr_api_key", authorization: "Bearer pr_bearer" });
+  expect(conflict.status).toBe(400);
+  expect(await conflict.json()).toEqual({ error: "conflicting_credentials" });
+  expect(await usd({ "x-api-key": "pr_api_key", authorization: "Bearer pr_api_key" })).toBe(1);
   expect(await usd({ "x-api-key": "pr_api_key", authorization: "Basic ignored" })).toBe(1);
   expect((await get({ authorization: "Basic ignored" })).status).toBe(401);
 });

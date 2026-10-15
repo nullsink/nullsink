@@ -139,7 +139,7 @@ To undo the default setup, remove the nullsink connection entries from your user
 |---|---|
 | Payment detected, credit still unavailable | Let confirmation and delivery finish; check the existing payment. Do not pay again to resolve a pending state. |
 | Login prompt, wrong base URL or wrong model | Check the settings file for the profile you launched and restart. Settings-file `env` values can override shell exports; remove conflicting gateway settings. |
-| Invalid key | Check the saved key and remove conflicting credentials. If both authentication headers reach nullsink, its `x-api-key` takes precedence over its `Authorization: Bearer` header. |
+| Invalid key or `conflicting_credentials` | Check the saved key and remove conflicting credentials. Send one of `x-api-key` or `Authorization: Bearer`, or the same key in both. Different keys are rejected with HTTP 400. |
 | Model unavailable | Check the [current catalog](/models/) and use a full model ID. Availability can change. |
 | Insufficient balance | Let other active requests finish, reduce maximum output tokens, or add credit. The upfront hold can exceed the final charge; see [why credit can be insufficient](/api/#insufficient-balance). |
 | Unsupported option or server tool | Return to the basic local-tool workflow. nullsink rejects Anthropic's fee-bearing server-side web-search/code-execution tools and some premium options. See [API behavior](/api/#behavior). |

@@ -264,9 +264,7 @@ test("Tinfoil accepts the legacy max_tokens cap and x-api-key auth; a zero cap i
   expect(calls.length).toBe(1); // still only the one accepted call
 });
 
-test("Tinfoil-only deployment exercises Tinfoil's own readToken (Bearer + x-api-key; no auth → 401)", async () => {
-  // With OpenAI also configured, representative=openai and OpenAI's reader runs — so Tinfoil's bearerToken is
-  // only reached when Tinfoil is the sole provider on the path (a privacy-focused Tinfoil-only box).
+test("Tinfoil-only deployment accepts Bearer and x-api-key; no auth → 401", async () => {
   const { fetchImpl, calls } = capturing(TF, { prompt_tokens: 10, completion_tokens: 5 });
   const token = "pr_tf_only";
   const { handler, balances } = makeHandler(fetchImpl, { openai: undefined });

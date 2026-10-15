@@ -3,7 +3,6 @@
 // the upstream creds + estimator (was built inline in createHandler before the providers/ seam).
 import { providerOf, extractUsage, streamUsageScanner } from "../cost";
 import type { HoldEstimator } from "../hold";
-import { readProxyToken } from "../http/proxy-token";
 import type { PremiumFeature, Provider } from "./types";
 import { readOutputCap } from "./output-cap";
 
@@ -72,8 +71,6 @@ export function makeAnthropicProvider(cfg: {
     // Annotate the hold input with whether this request opts into 1-hour cache writes, so the (provider-
     // agnostic) estimator + priceHoldBound reserve the dearer 2× input tier only when 1h is actually used.
     estimateHold: (input) => cfg.estimateHold({ ...input, oneHourCache: hasOneHourCacheControl(input.body) }),
-    // Anthropic's native x-api-key wins if a client sends both supported conventions.
-    readToken: (req) => readProxyToken(req, "api-key"),
     premiumReject: (body) => {
       // Premium-priced features the flat rate card doesn't cover. inference_geo (regional premium) and
       // server-side tools (web search / code exec) carry usage-based fees beyond per-token rates.

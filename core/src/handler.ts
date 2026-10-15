@@ -14,7 +14,8 @@ import * as log from "./log";
 import * as metrics from "./metrics";
 import { selectProviders, resolveProvider, type Provider } from "./providers";
 import { makeProxyEndpoints } from "./endpoints/proxy";
-import { deny, denyApi, apiErrorBody, NO_API_KEY, INSUFFICIENT_BALANCE, INFERENCE_BILLING_OUTCOME_HEADER, scrubRespHeaders, buildUpstreamHeaders } from "./http";
+import { deny, denyApi, apiErrorBody, NO_API_KEY, CONFLICTING_CREDENTIALS, INSUFFICIENT_BALANCE, INFERENCE_BILLING_OUTCOME_HEADER, scrubRespHeaders, buildUpstreamHeaders } from "./http";
+import { readProxyToken } from "./http/proxy-token";
 import { readBoundedText } from "./http/body";
 import { isValidHoldResult, type HoldEstimator, type HoldResult } from "./hold";
 import type { MeteringLedgerPort } from "./ledger/port";
@@ -334,8 +335,8 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
   // difference is read off `provider`. ---
   async function handleMetered(candidates: Provider[], req: Request, url: URL): Promise<Response> {
     // Pre-resolution errors (size / auth / parse) use a representative provider's error envelope: every
-    // provider sharing a path speaks the same wire shape and reads the proxy token the same way, so any of
-    // them shapes these identically. The request-specific provider is resolved from the model below.
+    // provider sharing a path speaks the same wire shape. The request-specific provider is resolved
+    // from the model below.
     const representative = candidates[0]!;
     // Bound the body before buffering (DoS): the content-length header check rejects bodies that DECLARE
     // an oversized length before the balance check. The bounded read below enforces actual bytes for
@@ -345,18 +346,18 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       return denyApi(representative, 413, "payload_too_large");
     }
 
-    // Two header-only sheds run BEFORE we buffer/parse the (up to 32 MiB) body, so neither an unauthenticated
-    // nor an unknown-token flood ever reaches the buffer:
-    //   1. NO token at all → 401 (the token is a header, so this needs no body).
-    //   2. a PRESENT but unknown token → 401: every made-up/junk string is "not in the DB", so hashing it and
-    //      checking getBalance here sheds the whole free, unfunded flood class before a single byte is buffered.
-    // A present, FUNDED token buffers and bills exactly as before; a real-but-broke token (balance <= 0) is
-    // still gated AFTER the body checks below — it is a paid token, not the free abuse vector. We authenticate
-    // against this token, never forward it, and inject the real key below.
-    const token = representative.readToken(req);
-    if (!token) { metrics.recordGate("auth"); return denyApi(representative, 401, NO_API_KEY.code, NO_API_KEY.message); }
-    const hash = hashToken(token);
-    if (await getBalance(hash) === null) { metrics.recordGate("auth"); return denyApi(representative, 401, "invalid_token"); }
+    // Resolve customer credentials before buffering the body. Conflicts need no ledger lookup;
+    // unknown tokens are rejected before parsing, estimation, reservation or upstream calls.
+    const auth = readProxyToken(req);
+    if (auth.kind !== "token") {
+      metrics.recordGate("auth");
+      metrics.recordAuth(auth.kind);
+      return auth.kind === "conflict"
+        ? denyApi(representative, 400, CONFLICTING_CREDENTIALS.code, CONFLICTING_CREDENTIALS.message)
+        : denyApi(representative, 401, NO_API_KEY.code, NO_API_KEY.message);
+    }
+    const hash = hashToken(auth.token);
+    if (await getBalance(hash) === null) { metrics.recordGate("auth"); metrics.recordAuth("unknown"); return denyApi(representative, 401, "invalid_token"); }
 
     // Buffer and parse — the source of truth for billing. Reject anything we can't price at our flat
     // rates, constraining the request to the standard pricing regime before a cent is spent.
@@ -416,7 +417,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // token was already shed before the buffer above; this re-read also catches a token deleted mid-flight,
     // which must read as 401 not 402.) The atomic openHold debit below remains the authoritative gate.
     const preBalance = await getBalance(hash);
-    if (preBalance === null) { metrics.recordGate("auth"); return denyApi(provider, 401, "invalid_token"); }
+    if (preBalance === null) { metrics.recordGate("auth"); metrics.recordAuth("unknown"); return denyApi(provider, 401, "invalid_token"); }
     if (preBalance <= 0) { metrics.recordGate("funds"); return denyApi(provider, 402, INSUFFICIENT_BALANCE.code, INSUFFICIENT_BALANCE.message); }
 
     // Output alone is a minimum reservation, not an estimate of the final bill. Skip the provider's
@@ -466,6 +467,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     if (!await openHold(hash, holdAmount, holdId)) {
       const gone = await getBalance(hash) === null; // token deleted mid-flight → auth; else the balance lost the race → funds
       metrics.recordGate(gone ? "auth" : "funds");
+      if (gone) metrics.recordAuth("unknown");
       return gone ? denyApi(provider, 401, "invalid_token") : denyApi(provider, 402, INSUFFICIENT_BALANCE.code, INSUFFICIENT_BALANCE.message);
     }
 

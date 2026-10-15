@@ -21,7 +21,6 @@ export type Provider = {
   upstreamPath: string; // path appended to baseUrl; mirrors the inbound path (exact-routed)
   estimateHold: HoldEstimator; // sizes the pre-flight hold (count_tokens-style per provider; byte fallback)
   // --- gate (runs before any spend) ---
-  readToken: (req: Request) => string | null; // Anthropic: x-api-key, falling back to Authorization: Bearer. OpenAI: Bearer, falling back to x-api-key.
   // Reject anything the flat rate card can't bill (premium tiers / fee-bearing tools), before forwarding.
   premiumReject: (body: any) => PremiumRejection | null;
   outputCap: (body: any) => OutputCap; // invalid explicit values must never select the configured default
