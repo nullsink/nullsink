@@ -76,6 +76,7 @@ const holds = (store: ReturnType<typeof openDb>): number =>
 test("buffered response waits for a definite asynchronous settlement", async () => {
   metrics.reset(0);
   const emptyEvidence = metrics.snapshot().billingEvidence;
+  const emptyAnthropic = metrics.snapshot().anthropic;
   const delayed = delayedSettlementPort();
   const token = "pr_async_buffered";
   const hash = hashToken(token);
@@ -92,6 +93,7 @@ test("buffered response waits for a definite asynchronous settlement", async () 
 
   expect(returned).toBe(false);
   expect(metrics.snapshot().billingEvidence).toEqual(emptyEvidence);
+  expect(metrics.snapshot().anthropic).toEqual(emptyAnthropic);
   expect(delayed.calls()).toBe(1);
   expect(holds(delayed.store)).toBe(1);
 
@@ -103,11 +105,15 @@ test("buffered response waits for a definite asynchronous settlement", async () 
   expect(metrics.snapshot().billingEvidence).toEqual({
     ...emptyEvidence, reported: { count: 1, micros: priceUsage(MODEL, usage) },
   });
+  expect(metrics.snapshot().anthropic).toEqual({
+    ...emptyAnthropic, settled: { count: 1, micros: priceUsage(MODEL, usage) },
+  });
 });
 
 test("buffered settlement failure never retries the hold with a different charge", async () => {
   metrics.reset(0);
   const emptyEvidence = metrics.snapshot().billingEvidence;
+  const emptyAnthropic = metrics.snapshot().anthropic;
   const store = openDb(":memory:");
   const local = localMeteringLedger(store);
   const token = "pr_async_buffered_failure";
@@ -128,6 +134,7 @@ test("buffered settlement failure never retries the hold with a different charge
 
   expect(charges).toEqual([priceUsage(MODEL, usage)]);
   expect(metrics.snapshot().billingEvidence).toEqual(emptyEvidence);
+  expect(metrics.snapshot().anthropic).toEqual(emptyAnthropic);
   expect(holds(store)).toBe(1);
 });
 
@@ -242,10 +249,17 @@ test("stream terminal races join one settlement promise and stay registered unti
   });
 });
 
-test("a rejected stream settlement stays registered and retries the identical operation", async () => {
+for (const refusal of [
+  undefined,
+  { billing: "billed", details: { type: "refusal", category: "bio" } },
+  { billing: "free", details: { type: "refusal", category: "cyber" } },
+  { billing: "unclassified", details: undefined },
+] as const) {
+test(`a rejected stream settlement retries once without duplicating ${refusal?.billing ?? "ordinary"} metrics`, async () => {
   metrics.reset(0);
   const emptyPartial = metrics.snapshot().streamPartial;
   const emptyEvidence = metrics.snapshot().billingEvidence;
+  const emptyAnthropic = metrics.snapshot().anthropic;
   const store = openDb(":memory:");
   const local = localMeteringLedger(store);
   const token = "pr_async_stream_retry";
@@ -261,9 +275,14 @@ test("a rejected stream settlement stays registered and retries the identical op
     },
   };
   const inflight = new Set<(reason?: "drain") => Promise<void>>();
-  const event = `event: message_start\ndata: ${JSON.stringify({
+  let event = `event: message_start\ndata: ${JSON.stringify({
     type: "message_start",
-    message: { model: MODEL, usage: { input_tokens: 90, output_tokens: 0 } },
+    message: { type: "message", role: "assistant", content: [], model: MODEL, usage: { input_tokens: 90, output_tokens: 0 } },
+  })}\n\n`;
+  if (refusal) event += `event: message_delta\ndata: ${JSON.stringify({
+    type: "message_delta",
+    delta: { stop_reason: "refusal", stop_details: refusal.details },
+    usage: { output_tokens: 0 },
   })}\n\n`;
   const upstream = (async () => new Response(new ReadableStream<Uint8Array>({
     start(controller) { controller.enqueue(new TextEncoder().encode(event)); },
@@ -280,6 +299,7 @@ test("a rejected stream settlement stays registered and retries the identical op
   expect(metrics.snapshot().servedPartial).toBe(0);
   expect(metrics.snapshot().streamPartial).toEqual(emptyPartial);
   expect(metrics.snapshot().billingEvidence).toEqual(emptyEvidence);
+  expect(metrics.snapshot().anthropic).toEqual(emptyAnthropic);
 
   await settle("drain");
   expect(calls).toHaveLength(2);
@@ -287,6 +307,13 @@ test("a rejected stream settlement stays registered and retries the identical op
   expect(inflight.size).toBe(0);
   expect(holds(store)).toBe(0);
   const settled = metrics.snapshot();
+  const expectedDebit = refusal && refusal.billing !== "billed" ? 0 : 90 * 5;
+  expect(INITIAL - store.getBalance(hash)!).toBe(expectedDebit);
+  expect(settled.anthropic).toEqual({
+    settled: { count: 1, micros: expectedDebit },
+    upfrontRefusals: { billed: 0, free: 0, unclassified: 0, ...(refusal ? { [refusal.billing]: 1 } : {}) },
+    policyWarnings: refusal?.billing === "unclassified" ? 1 : 0,
+  });
   expect(settled.servedPartial).toBe(1);
   expect(settled.billingEvidence).toEqual({
     ...emptyEvidence, reported: { count: 1, micros: INITIAL - store.getBalance(hash)! },
@@ -301,3 +328,4 @@ test("a rejected stream settlement stays registered and retries the identical op
   await reader.cancel().catch(() => {});
   expect(metrics.snapshot()).toEqual(settled);
 });
+}

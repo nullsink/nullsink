@@ -47,6 +47,10 @@
 //     are excluded. Microdollars are effective charges after the hold clamp, not provider cost or loss.
 //     This overlaps the partial/failure details above and never adds a primary request outcome. Like all
 //     counters here it is windowed and in-memory, not a durable financial reconciliation record.
+//   anthropic.* — confirmed Anthropic settlements (including refunds) and effective user debit totals.
+//     Upfront refusal counts are mutually exclusive billed/free/unclassified outcomes; policyWarnings
+//     counts missing/malformed or unfamiliar category metadata once per settled refusal. These details
+//     never add a primary request outcome and retain no category strings or request identity.
 //   reject.*   — LOCAL shedding WE did, before/without an upstream call (our own limits, not the vendor):
 //       buy       /buy global rate-limit 429
 //       read      /balance + /order-status + /rails read-throttle 429
@@ -105,7 +109,7 @@
 //
 // All aggregate, no identity. More counters extend this the same way.
 
-import type { UsageEvidence } from "./cost/usage/types";
+import type { UpfrontRefusal, UsageEvidence } from "./cost/usage/types";
 import type { PremiumFeature } from "./providers/types";
 
 export type UpstreamKind = "throttle" | "server" | "auth" | "billing" | "timeout" | "unreachable" | "relayed4xx" | "notfound" | "other";
@@ -118,6 +122,11 @@ export type CreditKind = "enqueued" | "acked" | "alreadyApplied" | "blocked";
 export type FailureKind = "streamReported" | "streamEstimated" | "streamRefunded" | "streamTimeout" | "bufferedInputFloor";
 export type StreamPartialCause = "client_cancel" | "deadline" | "shutdown_drain" | "upstream_error" | "upstream_timeout";
 type ChargedUsage = { count: number; micros: number };
+type AnthropicMetrics = {
+  settled: ChargedUsage;
+  upfrontRefusals: Record<UpfrontRefusal["billing"], number>;
+  policyWarnings: number;
+};
 type FailureMetrics = {
   streamReported: ChargedUsage;
   streamEstimated: ChargedUsage;
@@ -156,6 +165,11 @@ const billingEvidence: Record<UsageEvidence, ChargedUsage> = {
   reported: { count: 0, micros: 0 },
   estimated: { count: 0, micros: 0 },
 };
+const anthropic: AnthropicMetrics = {
+  settled: { count: 0, micros: 0 },
+  upfrontRefusals: { billed: 0, free: 0, unclassified: 0 },
+  policyWarnings: 0,
+};
 let requests = 0; // metered requests forwarded upstream (post-gates)
 let served = 0; // of those, clean completions billed with reported or estimated usage
 let servedPartial = 0; // streamed, non-clean termination → billed evidenced usage/estimate or input floor
@@ -188,6 +202,16 @@ export function recordBill(kind: BillKind): void {
 export function recordBillingEvidence(evidence: UsageEvidence, micros: number): void {
   billingEvidence[evidence].count += 1;
   billingEvidence[evidence].micros += Math.max(0, micros);
+}
+
+// Called once after an Anthropic ledger settlement succeeds, including zero-cost refunds. The caller
+// supplies the effective hold-clamped debit; category classification happens in the usage adapter.
+export function recordAnthropicSettlement(micros: number, refusal?: UpfrontRefusal): void {
+  anthropic.settled.count += 1;
+  anthropic.settled.micros += Math.max(0, micros);
+  if (!refusal) return;
+  anthropic.upfrontRefusals[refusal.billing] += 1;
+  if (refusal.billing === "unclassified" || refusal.policyWarning) anthropic.policyWarnings += 1;
 }
 
 // One metered request REJECTED at a pre-forward gate (handler.ts denyApi sites). Client-caused + counter-only.
@@ -281,6 +305,7 @@ export type MetricsSnapshot = {
   failure: FailureMetrics;
   streamPartial: StreamPartialMetrics;
   billingEvidence: Record<UsageEvidence, ChargedUsage>;
+  anthropic: AnthropicMetrics;
   requests: number;
   served: number;
   servedPartial: number;
@@ -317,6 +342,11 @@ export function snapshot(): MetricsSnapshot {
       reported: { ...billingEvidence.reported },
       estimated: { ...billingEvidence.estimated },
     },
+    anthropic: {
+      settled: { ...anthropic.settled },
+      upfrontRefusals: { ...anthropic.upfrontRefusals },
+      policyWarnings: anthropic.policyWarnings,
+    },
     requests, served, servedPartial, streamAborted,
     peakStreams, peakOpenOrders, peakOutbox, maxOutboxAgeMs, recoveredHolds, windowStart,
   };
@@ -333,6 +363,7 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   const problems: string[] = [];
   if (m.bill.refundedInFull) problems.push(`bill:refunded=${m.bill.refundedInFull}`);
   if (m.bill.holdExceeded) problems.push(`bill:holdexceeded=${m.bill.holdExceeded}`);
+  if (m.anthropic.policyWarnings) problems.push(`refusal:policy-warning=${m.anthropic.policyWarnings}`);
   if (m.upstream.throttle) problems.push(`upstream:throttle=${m.upstream.throttle}`);
   if (m.upstream.server) problems.push(`upstream:5xx=${m.upstream.server}`);
   if (m.upstream.auth) problems.push(`upstream:auth=${m.upstream.auth}`);
@@ -371,6 +402,14 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   for (const key of ["reported", "estimated"] as const) {
     const value = m.billingEvidence[key];
     if (value.count) routine.push(`bill:evidence-${key}=${value.count}`, `bill:evidence-${key}-microusd=${value.micros}`);
+  }
+  if (m.anthropic.settled.count) routine.push(
+    `anthropic:settled=${m.anthropic.settled.count}`,
+    `anthropic:debited-microusd=${m.anthropic.settled.micros}`,
+  );
+  for (const key of ["billed", "free", "unclassified"] as const) {
+    const count = m.anthropic.upfrontRefusals[key];
+    if (count) routine.push(`refusal:${key}=${count}`);
   }
   // Detail-only accepted-failure telemetry. It lets us measure whether a more elaborate reconciliation
   // architecture is warranted without creating per-request state or changing the primary req identity.
@@ -446,6 +485,9 @@ export function reset(nowMs: number): void {
   streamPartial.evidence.estimated.count = streamPartial.evidence.estimated.micros = 0;
   billingEvidence.reported.count = billingEvidence.reported.micros = 0;
   billingEvidence.estimated.count = billingEvidence.estimated.micros = 0;
+  anthropic.settled.count = anthropic.settled.micros = 0;
+  anthropic.upfrontRefusals.billed = anthropic.upfrontRefusals.free = anthropic.upfrontRefusals.unclassified = 0;
+  anthropic.policyWarnings = 0;
   requests = 0;
   served = 0;
   servedPartial = 0;

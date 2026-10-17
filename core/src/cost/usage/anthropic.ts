@@ -2,7 +2,7 @@
 // shapes — a buffered JSON body (extractUsage) and an incremental SSE stream (streamUsageScanner). Both
 // retain only numeric usage and character counts, never completion content.
 import type { Usage } from "../pricing";
-import { estimateTokensFromChars, isUsageCount, type Metered, type UsageScanner } from "./types";
+import { estimateTokensFromChars, isUsageCount, type Metered, type UpfrontRefusal, type UsageScanner } from "./types";
 
 // message_delta may omit or null input/cache fields already supplied by message_start. Cache totals
 // are nullable in either shape; initial input and every output count are required numbers. Validate the
@@ -31,17 +31,45 @@ function emptyMessage(message: any): boolean {
   return message?.type === "message" && message.role === "assistant" && Array.isArray(message.content) && message.content.length === 0;
 }
 
+// Anthropic resumed charging these upfront refusal categories on September 24, 2026.
+// Other categories/null are documented free. Missing/malformed metadata keeps the legacy waiver,
+// but is explicitly unclassified: it is not evidence that Anthropic waived its own charge.
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#how-refusals-are-billed
+function classifyUpfrontRefusal(details: any): UpfrontRefusal {
+  if (!details || typeof details !== "object" || Array.isArray(details) || details.type !== "refusal"
+    || !(details.category === null || typeof details.category === "string"))
+    return { billing: "unclassified" };
+  switch (details.category) {
+    case "bio":
+    case "frontier_llm":
+    case "reasoning_extraction":
+      return { billing: "billed" };
+    case "cyber":
+    case "general_harms":
+    case null:
+      return { billing: "free" };
+    default:
+      return { billing: "free", policyWarning: true };
+  }
+}
+
+function meterUpfrontRefusal(model: string, usage: Usage, upfrontRefusal: UpfrontRefusal): NonNullable<Metered> {
+  return {
+    model, usage, evidence: "reported", upfrontRefusal,
+    ...(upfrontRefusal.billing !== "billed" ? { unbilled: "upfront_refusal" as const } : {}),
+  };
+}
+
 // Non-streaming path: the body is one JSON object carrying top-level model + usage.
 export function extractUsage(text: string): Metered {
   try {
     const obj = JSON.parse(text);
     const usage = parseAnthropicUsage(obj?.usage);
     if (typeof obj?.model === "string" && obj.model.trim() && usage) {
-      // Upfront classifier refusals report input/cache counters but Anthropic does not charge them.
       // Partial refusals and ordinary zero-output replies still use normal pricing.
-      // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#what-a-refusal-looks-like
-      const unbilled = emptyMessage(obj) && obj.stop_reason === "refusal" && usage.output_tokens === 0 && noAdditionalWork(obj.usage);
-      return { model: obj.model, usage, evidence: "reported", ...(unbilled ? { unbilled: "upfront_refusal" as const } : {}) };
+      if (emptyMessage(obj) && obj.stop_reason === "refusal" && usage.output_tokens === 0 && noAdditionalWork(obj.usage))
+        return meterUpfrontRefusal(obj.model, usage, classifyUpfrontRefusal(obj.stop_details));
+      return { model: obj.model, usage, evidence: "reported" };
     }
   } catch {}
   return null;
@@ -67,6 +95,8 @@ export function streamUsageScanner(): UsageScanner {
   let additionalWork = false;
   let malformedFrame = false;
   let terminalStopReason: string | null = null;
+  let terminalRefusal: UpfrontRefusal | undefined;
+  let billedRefusalSeen = false;
   // An error event marks the serve partial; it cannot change billing evidence from a completed message.
   let errored = false;
 
@@ -109,11 +139,19 @@ export function streamUsageScanner(): UsageScanner {
           const parsed = parseAnthropicUsage(evt.usage, usage);
           finalDelta = !!parsed && parsed.output_tokens! >= usage.output_tokens!;
           terminalStopReason = null;
+          terminalRefusal = undefined;
           if (finalDelta) {
             usage = parsed;
             // A stop reason makes this usage final even if transport ends before message_stop.
             terminalUsage ||= typeof evt.delta?.stop_reason === "string" && evt.delta.stop_reason.trim().length > 0;
             if (typeof evt.delta?.stop_reason === "string") terminalStopReason = evt.delta.stop_reason;
+            if (terminalStopReason === "refusal") {
+              terminalRefusal = classifyUpfrontRefusal(evt.delta.stop_details);
+              // Later contradictory/missing metadata must not erase explicit billable evidence.
+              if (billedRefusalSeen && terminalRefusal.billing !== "billed")
+                terminalRefusal = { billing: "billed", policyWarning: true };
+              billedRefusalSeen ||= terminalRefusal.billing === "billed";
+            }
           }
         } else if (evt?.type === "content_block_delta" && usage) {
           const d = evt.delta;
@@ -134,10 +172,10 @@ export function streamUsageScanner(): UsageScanner {
     result(): Metered {
       if (!model || !usage) return null;
       // A final refusal delta is enough evidence even if the caller cancels before message_stop. Keep
-      // the reported counters so this known-free response cannot fall into the no-usage input floor.
+      // the reported counters so exempt responses cannot fall into the no-usage input floor.
       // Completion freezes that evidence; subsequent errors affect outcome metrics, not the price.
-      if (emptyStart && !sawContent && !additionalWork && !malformedFrame && (!errored || complete) && finalDelta && terminalStopReason === "refusal" && usage.output_tokens === 0) {
-        return { model, usage: { ...usage }, evidence: "reported", unbilled: "upfront_refusal" };
+      if (emptyStart && !sawContent && !additionalWork && !malformedFrame && (!errored || complete) && finalDelta && terminalStopReason === "refusal" && usage.output_tokens === 0 && terminalRefusal) {
+        return meterUpfrontRefusal(model, { ...usage }, { ...terminalRefusal });
       }
       const estimatedOutput = estimateTokensFromChars(contentChars);
       if (!complete && !terminalUsage && estimatedOutput > usage.output_tokens!) {

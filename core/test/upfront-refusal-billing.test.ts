@@ -1,6 +1,6 @@
 // Billing acceptance tests: real handler, hold journal and balance; deterministic native provider replies.
-// Upfront Anthropic refusals are unbilled even when usage reports input/cache tokens. This exception must
-// not spread to partial Claude refusals, ordinary empty responses, or other providers' billed reasoning.
+// Upfront Anthropic refusals bill input/cache usage only for the documented billable categories. The free
+// exception must not spread to partial Claude refusals, ordinary empty responses, or other providers.
 import { expect, spyOn, test } from "bun:test";
 import { createProxyHandler, type ProxyHandlerDeps } from "../src/handler";
 import { byteBoundHold } from "../src/hold";
@@ -24,9 +24,46 @@ const refusal = (over: object = {}) => ({
   content: [], stop_reason: "refusal", stop_sequence: null, usage, ...over,
 });
 const start = () => ({ type: "message_start", message: refusal({ stop_reason: null }) });
-const terminal = (output = 0) => ({ type: "message_delta", delta: { stop_reason: "refusal", stop_sequence: null }, usage: { output_tokens: output } });
+const terminal = (output = 0, stopDetails?: unknown) => ({
+  type: "message_delta", delta: { stop_reason: "refusal", stop_sequence: null, stop_details: stopDetails },
+  usage: { output_tokens: output },
+});
 const frames = (events: object[]) => events.map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`).join("");
-const refusalFrames = () => frames([start(), terminal(), { type: "message_stop" }]);
+const refusalFrames = (stopDetails?: unknown) => frames([start(), terminal(0, stopDetails), { type: "message_stop" }]);
+type RefusalCase = {
+  name: string; details: unknown; billing: "billed" | "free" | "unclassified"; cost: number; warning?: true;
+};
+const categoryCase = (category: string | null, billed = false, warning?: true): RefusalCase => ({
+  name: `category ${category}`, details: { type: "refusal", category },
+  billing: billed ? "billed" : "free", cost: billed ? INPUT_COST : 0, warning,
+});
+const refusalCases: RefusalCase[] = [
+  ...["bio", "frontier_llm", "reasoning_extraction"].map((category) => categoryCase(category, true)),
+  ...["cyber", "general_harms", null].map((category) => categoryCase(category)),
+  categoryCase("future_category", false, true),
+  ...[
+    { name: "missing details", details: undefined },
+    { name: "null details", details: null },
+    { name: "array details", details: [] },
+    { name: "wrong details type", details: { type: "end_turn", category: "bio" } },
+    { name: "missing details type", details: { category: "bio" } },
+    { name: "missing category", details: { type: "refusal" } },
+    { name: "numeric category", details: { type: "refusal", category: 1 } },
+    { name: "object category", details: { type: "refusal", category: { name: "bio" } } },
+  ].map((example) => ({ ...example, billing: "unclassified" as const, cost: 0 })),
+];
+// Exercise transport races with explicit evidence for both paid and free billing, not legacy missing metadata.
+const transportCases = [categoryCase("bio", true), categoryCase("cyber")];
+function assertAnthropic(example: RefusalCase) {
+  expect(metrics.snapshot().anthropic).toEqual({
+    settled: { count: 1, micros: example.cost },
+    upfrontRefusals: {
+      billed: Number(example.billing === "billed"), free: Number(example.billing === "free"),
+      unclassified: Number(example.billing === "unclassified"),
+    },
+    policyWarnings: Number(example.billing === "unclassified" || example.warning === true),
+  });
+}
 
 type Upstream = (url: string, init: RequestInit) => Promise<Response>;
 function fixture(upstream: Upstream, over: Partial<ProxyHandlerDeps> = {}) {
@@ -76,12 +113,12 @@ const streamReply = (text: string, stayOpen = false, onCancel = () => {}): Upstr
   }), { headers: { "content-type": "text/event-stream" } },
 );
 
-for (const stream of [false, true]) {
-  test(`${stream ? "SSE" : "JSON"} upfront refusal refunds the full hold and preserves the native reply`, async () => {
+for (const stream of [false, true]) for (const example of refusalCases) {
+  test(`${stream ? "SSE" : "JSON"} upfront refusal ${example.name} settles ${example.billing} and preserves the native reply`, async () => {
     const logs = spyOn(console, "error").mockImplementation(() => {});
     try {
       // Pretty JSON and CRLF SSE assert byte preservation, not merely semantic equivalence.
-      const bytes = stream ? refusalFrames() : JSON.stringify(refusal(), null, 2);
+      const bytes = stream ? refusalFrames(example.details) : JSON.stringify(refusal({ stop_details: example.details }), null, 2);
       const f = fixture(stream ? streamReply(bytes) : jsonReply(bytes));
       const req = request(stream);
       const originalRequest = await req.clone().text();
@@ -90,21 +127,22 @@ for (const stream of [false, true]) {
       expect(response.headers.get("content-type")).toBe(stream ? "text/event-stream" : "application/json");
       expect(await response.text()).toBe(bytes);
       expect(f.calls[0]!.body).toBe(originalRequest);
-      f.assertDebit(0);
+      f.assertDebit(example.cost);
       const outcome = metrics.snapshot();
       expect([outcome.served, outcome.servedPartial, outcome.streamAborted, outcome.bill.refundedInFull]).toEqual([1, 0, 0, 0]);
-      expect(outcome.billingEvidence.reported).toEqual({ count: 1, micros: 0 });
+      expect(outcome.billingEvidence.reported).toEqual({ count: 1, micros: example.cost });
+      assertAnthropic(example);
       expect(logs.mock.calls.flat().join("\n")).not.toContain("without parseable usage");
     } finally { logs.mockRestore(); }
   });
 }
 
-for (const cause of ["client_cancel", "deadline", "shutdown_drain"] as const) {
-  test(`terminal upfront refusal remains free when ${cause} closes the transport`, async () => {
+for (const example of transportCases) for (const cause of ["client_cancel", "deadline", "shutdown_drain"] as const) {
+  test(`terminal ${example.billing} upfront refusal settles once when ${cause} closes the transport`, async () => {
     const inflight = new Set<(reason?: "drain") => Promise<void>>();
     let fireDeadline!: () => void;
     let cancelled = false;
-    const bytes = frames([start(), terminal()]); // terminal usage is enough; message_stop never arrives
+    const bytes = frames([start(), terminal(0, example.details)]); // terminal usage is enough; message_stop never arrives
     const f = fixture(streamReply(bytes, true, () => { cancelled = true; }), {
       inflight, scheduleStreamDeadline: (fire) => { fireDeadline = fire; return () => {}; },
     });
@@ -115,11 +153,12 @@ for (const cause of ["client_cancel", "deadline", "shutdown_drain"] as const) {
     else if (cause === "deadline") fireDeadline();
     else await Promise.all([...inflight].map((settle) => settle("drain")));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    f.assertDebit(0);
+    f.assertDebit(example.cost);
     expect(cancelled).toBe(true);
     expect(inflight.size).toBe(0);
     expect(metrics.snapshot().bill.refundedInFull).toBe(0);
     await reader.cancel().catch(() => {});
+    assertAnthropic(example);
   });
 }
 
@@ -128,18 +167,19 @@ const generatedBlocks = [
   { type: "thinking", thinking: "Partial reasoning.", signature: "fixture-signature" },
   { type: "tool_use", id: "tool_contract", name: "test", input: {} },
 ];
-for (const block of generatedBlocks) {
+for (const example of transportCases) for (const block of generatedBlocks) {
   for (const stream of [false, true]) {
-    test(`${stream ? "SSE" : "JSON"} refusal after ${block.type} bills reported input and output`, async () => {
+    test(`${stream ? "SSE" : "JSON"} ${example.name} refusal after ${block.type} bills reported input and output`, async () => {
       const bytes = stream ? frames([
         start(), { type: "content_block_start", index: 0, content_block: block },
-        { type: "content_block_stop", index: 0 }, terminal(4), { type: "message_stop" },
-      ]) : JSON.stringify(refusal({ content: [block], usage: { ...usage, output_tokens: 4 } }));
+        { type: "content_block_stop", index: 0 }, terminal(4, example.details), { type: "message_stop" },
+      ]) : JSON.stringify(refusal({ stop_details: example.details, content: [block], usage: { ...usage, output_tokens: 4 } }));
       const f = fixture(stream ? streamReply(bytes) : jsonReply(bytes));
       const response = await f.handler(request(stream));
       expect(response.status).toBe(200);
       expect(await response.text()).toBe(bytes);
       f.assertDebit(INPUT_COST + 4 * 50);
+      expect(metrics.snapshot().anthropic.upfrontRefusals).toEqual({ billed: 0, free: 0, unclassified: 0 });
     });
   }
 }
@@ -165,11 +205,11 @@ test("an in-band error before message_stop retains reported usage billing", asyn
   } finally { logs.mockRestore(); }
 });
 
-for (const cause of ["in-band error", "transport error"] as const) {
-  test(`${cause} after message_stop preserves the refusal refund and error metrics`, async () => {
+for (const example of transportCases) for (const cause of ["in-band error", "transport error"] as const) {
+  test(`${cause} after message_stop preserves ${example.billing} refusal settlement and error metrics`, async () => {
     const logs = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const bytes = refusalFrames();
+      const bytes = refusalFrames(example.details);
       const errorFrame = frames([{ type: "error", error: { type: "overloaded_error", message: "fixture" } }]);
       let failTransport!: () => void;
       const upstream: Upstream = cause === "in-band error" ? streamReply(bytes + errorFrame) : async () => new Response(
@@ -189,11 +229,12 @@ for (const cause of ["in-band error", "transport error"] as const) {
         failTransport();
         await expect(reader.read()).rejects.toBeUndefined();
       }
-      f.assertDebit(0);
+      f.assertDebit(example.cost);
       const outcome = metrics.snapshot();
       expect([outcome.served, outcome.servedPartial, outcome.streamAborted]).toEqual([0, 1, 0]);
       expect(outcome.streamPartial.cause.upstream_error).toBe(1);
-      expect(outcome.billingEvidence.reported).toEqual({ count: 1, micros: 0 });
+      expect(outcome.billingEvidence.reported).toEqual({ count: 1, micros: example.cost });
+      assertAnthropic(example);
     } finally { logs.mockRestore(); }
   });
 }
@@ -246,6 +287,7 @@ for (const example of otherCases) {
       const rates = example.model === "gpt-5" ? { input: 1.25, output: 10 } : { input: 0.15, output: 0.6 };
       f.assertDebit(Math.floor(example.input * rates.input + example.output * rates.output));
       expect(metrics.snapshot().bill.refundedInFull).toBe(0);
+      expect(metrics.snapshot().anthropic.settled).toEqual({ count: 0, micros: 0 });
     });
   }
 }
