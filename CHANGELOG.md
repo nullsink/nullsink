@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.26.1](https://gitlab.com/c99e/nullsink/-/compare/v1.26.0...v1.26.1) (2026-10-17)
+
+### Bug Fixes
+
+* **auth:** reject conflicting customer credentials consistently ([41ea91b](https://gitlab.com/c99e/nullsink/-/commit/41ea91bdf1a19ef9c17f8b277f2d1494edb092b0))
+* **billing:** charge billable Anthropic upfront refusals ([5bcb14a](https://gitlab.com/c99e/nullsink/-/commit/5bcb14ac4a236d3b98edeacef3dc3816c781e9e9))
+
+### Documentation
+
+* **infra:** clarify Ansible controller and WireGuard recovery setup ([04076b6](https://gitlab.com/c99e/nullsink/-/commit/04076b62277a04a3d497baad44c4b7800afb550c))
+
 ## [1.26.0](https://gitlab.com/c99e/nullsink/-/compare/v1.25.2...v1.26.0) (2026-10-11)
 
 ### Features
