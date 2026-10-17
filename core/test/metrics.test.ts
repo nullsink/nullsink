@@ -17,6 +17,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     reject: { buy: 0, read: 0, orders: 0 },
     bill: { refundedInFull: 0, holdExceeded: 0 },
     billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
+    anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
     auth: { missing: 0, unknown: 0, conflict: 0 },
@@ -64,6 +65,10 @@ test("record / observe / snapshot / reset track every counter and high-water mar
   metrics.recordBillingEvidence("reported", 120);
   metrics.recordBillingEvidence("estimated", 80);
   metrics.recordBillingEvidence("estimated", 0);
+  metrics.recordAnthropicSettlement(120, { billing: "billed" });
+  metrics.recordAnthropicSettlement(0, { billing: "free" });
+  metrics.recordAnthropicSettlement(0, { billing: "unclassified" });
+  metrics.recordAnthropicSettlement(80);
   metrics.recordGate("auth");
   metrics.recordGate("request");
   metrics.recordGate("model");
@@ -102,6 +107,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     reject: { buy: 1, read: 1, orders: 1 },
     bill: { refundedInFull: 1, holdExceeded: 1 },
     billingEvidence: { reported: { count: 1, micros: 120 }, estimated: { count: 2, micros: 80 } },
+    anthropic: { settled: { count: 4, micros: 200 }, upfrontRefusals: { billed: 1, free: 1, unclassified: 1 }, policyWarnings: 1 },
     gate: { auth: 1, request: 1, model: 1, premium: 1, funds: 1 },
     premium: { web_search: 1 },
     auth: { missing: 1, unknown: 1, conflict: 1 },
@@ -137,6 +143,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     reject: { buy: 0, read: 0, orders: 0 },
     bill: { refundedInFull: 0, holdExceeded: 0 },
     billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
+    anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
     auth: { missing: 0, unknown: 0, conflict: 0 },
@@ -548,6 +555,7 @@ const EMPTY = {
   reject: { buy: 0, read: 0, orders: 0 },
   bill: { refundedInFull: 0, holdExceeded: 0 },
   billingEvidence: { reported: { count: 0, micros: 0 }, estimated: { count: 0, micros: 0 } },
+  anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
   gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
   premium: {},
   auth: { missing: 0, unknown: 0, conflict: 0 },
@@ -734,6 +742,53 @@ test("billing evidence is copied in snapshots and emitted at INFO even when the 
   expect(metrics.formatMetricsLine(metrics.snapshot(), 60_000)).toEqual({
     level: "info",
     line: "bill:evidence-reported=1 bill:evidence-reported-microusd=20 bill:evidence-estimated=1 bill:evidence-estimated-microusd=0 (last 1m)",
+  });
+});
+
+test("Anthropic settlements include zero debits and mutually exclusive refusal counts at INFO", () => {
+  metrics.reset(0);
+  metrics.recordAnthropicSettlement(80);
+  metrics.recordAnthropicSettlement(120, { billing: "billed" });
+  metrics.recordAnthropicSettlement(0, { billing: "free" });
+  metrics.recordAnthropicSettlement(0); // evidence-free refund still belongs in the settlement total
+  const saved = metrics.snapshot();
+  expect(saved.anthropic).toEqual({
+    settled: { count: 4, micros: 200 },
+    upfrontRefusals: { billed: 1, free: 1, unclassified: 0 },
+    policyWarnings: 0,
+  });
+  expect(metrics.formatMetricsLine(saved, 60_000)).toEqual({
+    level: "info",
+    line: "anthropic:settled=4 anthropic:debited-microusd=200 refusal:billed=1 refusal:free=1 (last 1m)",
+  });
+  saved.anthropic.settled.micros = 999;
+  saved.anthropic.upfrontRefusals.free = 999;
+  saved.anthropic.policyWarnings = 999;
+  expect(metrics.snapshot().anthropic).toEqual({
+    settled: { count: 4, micros: 200 },
+    upfrontRefusals: { billed: 1, free: 1, unclassified: 0 },
+    policyWarnings: 0,
+  });
+  metrics.reset(60_000);
+  expect(metrics.snapshot().anthropic).toEqual(EMPTY.anthropic);
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 120_000)).toBeNull();
+  expect(saved.anthropic.settled.micros).toBe(999); // reset cannot mutate prior snapshots
+});
+
+test("unclassified and unfamiliar free refusals warn once each without recording category labels", () => {
+  metrics.reset(0);
+  metrics.recordAnthropicSettlement(0, { billing: "unclassified" });
+  metrics.recordAnthropicSettlement(0, { billing: "unclassified", policyWarning: true });
+  metrics.recordAnthropicSettlement(0, { billing: "free", policyWarning: true });
+  metrics.recordAnthropicSettlement(0, { billing: "free" });
+  expect(metrics.snapshot().anthropic).toEqual({
+    settled: { count: 4, micros: 0 },
+    upfrontRefusals: { billed: 0, free: 2, unclassified: 2 },
+    policyWarnings: 3,
+  });
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 60_000)).toEqual({
+    level: "warn",
+    line: "refusal:policy-warning=3 anthropic:settled=4 anthropic:debited-microusd=0 refusal:free=2 refusal:unclassified=2 (last 1m)",
   });
 });
 

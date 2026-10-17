@@ -14,9 +14,76 @@ const wire = (events: object[]) => events.map((event) => `data: ${JSON.stringify
 test("buffered upfront refusal keeps informational usage and explicitly marks it unbilled", () => {
   expect(extractUsage(JSON.stringify(message()))).toEqual({
     model: "claude-fable-5-1", evidence: "reported", unbilled: "upfront_refusal",
+    upfrontRefusal: { billing: "unclassified" },
     usage: { input_tokens: 156, output_tokens: 0, cache_read_input_tokens: 20,
       cache_creation_input_tokens: 30, cache_creation_1h_input_tokens: 10 },
   });
+});
+
+const categoryCases = [
+  { name: "bio", details: { type: "refusal", category: "bio" }, expected: { billing: "billed" } },
+  { name: "frontier_llm", details: { type: "refusal", category: "frontier_llm" }, expected: { billing: "billed" } },
+  { name: "reasoning_extraction", details: { type: "refusal", category: "reasoning_extraction" }, expected: { billing: "billed" } },
+  { name: "cyber", details: { type: "refusal", category: "cyber" }, expected: { billing: "free" } },
+  { name: "general_harms", details: { type: "refusal", category: "general_harms" }, expected: { billing: "free" } },
+  { name: "null category", details: { type: "refusal", category: null }, expected: { billing: "free" } },
+  { name: "new category", details: { type: "refusal", category: "future_category" }, expected: { billing: "free", policyWarning: true } },
+  { name: "missing details", details: undefined, expected: { billing: "unclassified" } },
+  { name: "null details", details: null, expected: { billing: "unclassified" } },
+  { name: "missing category", details: { type: "refusal" }, expected: { billing: "unclassified" } },
+  { name: "wrong category type", details: { type: "refusal", category: 5 }, expected: { billing: "unclassified" } },
+  { name: "wrong details type", details: { type: "other", category: "bio" }, expected: { billing: "unclassified" } },
+  { name: "array details", details: [], expected: { billing: "unclassified" } },
+] as const;
+
+for (const { name, details, expected } of categoryCases) {
+  test(`upfront ${name} uses the same policy in JSON and every SSE chunk split`, () => {
+    const buffered = extractUsage(JSON.stringify(message({ stop_details: details })));
+    expect(buffered?.upfrontRefusal).toEqual(expected);
+    expect(buffered?.unbilled).toBe(expected.billing === "billed" ? undefined : "upfront_refusal");
+    // A message_start's category must not override the actual terminal delta.
+    const input = wire([
+      start({ stop_details: { type: "refusal", category: expected.billing === "billed" ? "cyber" : "bio" } }),
+      final({ delta: { stop_reason: "refusal", stop_details: details } }),
+      { type: "message_stop" },
+    ]);
+    for (let split = 0; split <= input.length; split++) {
+      const scanner = streamUsageScanner();
+      scanner.feed(input.slice(0, split));
+      scanner.feed(input.slice(split));
+      expect(scanner.result()).toEqual(buffered);
+      expect(scanner.result("evidenced_only")).toEqual(buffered);
+    }
+  });
+}
+
+test("later missing or free refusal metadata cannot erase explicit billed terminal evidence", () => {
+  const paid = final({ delta: { stop_reason: "refusal", stop_details: { type: "refusal", category: "bio" } } });
+  for (const details of [undefined, null, { type: "refusal", category: null }, { type: "refusal", category: "cyber" }]) {
+    const scanner = streamUsageScanner();
+    scanner.feed(wire([start(), paid, final({ delta: { stop_reason: "refusal", stop_details: details } })]));
+    expect(scanner.result()?.unbilled).toBeUndefined();
+    expect(scanner.result()?.upfrontRefusal).toEqual({ billing: "billed", policyWarning: true });
+  }
+});
+
+test("invalid replacement usage clears provisional free terminal classification", () => {
+  const scanner = streamUsageScanner();
+  scanner.feed(wire([start(), final({ delta: { stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber" } } })]));
+  expect(scanner.result()?.upfrontRefusal?.billing).toBe("free");
+  scanner.feed(wire([final({ usage: { output_tokens: "0" } })]));
+  expect(scanner.result()?.upfrontRefusal).toBeUndefined();
+  expect(scanner.result()?.unbilled).toBeUndefined();
+});
+
+test("completed terminal billing category is frozen against subsequent deltas", () => {
+  for (const category of ["bio", "cyber"]) {
+    const scanner = streamUsageScanner();
+    scanner.feed(wire([start(), final({ delta: { stop_reason: "refusal", stop_details: { type: "refusal", category } } }), { type: "message_stop" }]));
+    const completed = scanner.result();
+    scanner.feed(wire([final({ delta: { stop_reason: "refusal", stop_details: { type: "refusal", category: category === "bio" ? "cyber" : "bio" } } })]));
+    expect(scanner.result()).toEqual(completed);
+  }
 });
 
 for (const [name, over] of [

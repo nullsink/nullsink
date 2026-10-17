@@ -9,6 +9,7 @@
 // the tests import; neither composition root does.
 import { hashToken } from "./ledger/hash";
 import { priceUsage, priceHoldBound, pricedModels, type Metered, type UsageEvidence } from "./cost";
+import type { UpfrontRefusal } from "./cost/usage/types";
 import { BUILD_VERSION } from "./version";
 import * as log from "./log";
 import * as metrics from "./metrics";
@@ -481,7 +482,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // another ledger operation. A rejected ledger call is tagged separately below: the surrounding upstream
     // catch must surface it, never reinterpret it as a refund with a different payload.
     let completedCharge: number | undefined;
-    const billActual = async (actual: number, evidence?: UsageEvidence): Promise<number> => {
+    const billActual = async (actual: number, evidence?: UsageEvidence, refusal?: UpfrontRefusal): Promise<number> => {
       if (actual > holdAmount) {
         log.error("bill", `actual cost ${actual} exceeded hold ${holdAmount} — refund clamped to 0 (no overdraft)`);
         metrics.recordBill("holdExceeded"); // trend behind the per-event ERROR (hold mis-sized if it spikes)
@@ -504,6 +505,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       }
       completedCharge = effectiveDebit;
       if (evidence) metrics.recordBillingEvidence(evidence, effectiveDebit);
+      if (provider.id === "anthropic") metrics.recordAnthropicSettlement(effectiveDebit, refusal);
       return effectiveDebit;
     };
 
@@ -562,6 +564,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
         // `inflight` until the ledger confirms completion; a rejected attempt clears only the attempt (not
         // the chosen billing decision or registry entry), allowing shutdown to retry without double-counting.
         let settlementDecision: StreamSettlementDecision | undefined;
+        let settlementRefusal: UpfrontRefusal | undefined;
         let settlementCause: StreamTerminalCause | undefined;
         let settlementAttempt: Promise<void> | undefined;
         const settle = (reason: StreamTerminalCause | "drain" = "complete"): Promise<void> => {
@@ -584,6 +587,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
             }
             const upstreamFailed = cause === "upstream_error" || cause === "upstream_timeout" || scan.errored();
             const metered = scan.result(upstreamFailed || cause === "shutdown_drain" ? "evidenced_only" : undefined);
+            settlementRefusal = metered?.upfrontRefusal;
             settlementDecision = decideStreamSettlement({
               cause,
               metered,
@@ -604,15 +608,15 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
             let charged: number;
             switch (decision.outcome) {
               case "served":
-                charged = await billActual(decision.cost, decision.evidence);
+                charged = await billActual(decision.cost, decision.evidence, settlementRefusal);
                 metrics.recordServed();
                 break;
               case "partial":
-                charged = await billActual(decision.cost, decision.evidence);
+                charged = await billActual(decision.cost, decision.evidence, settlementRefusal);
                 metrics.recordServedPartial(decision.cause, decision.evidence, charged);
                 break;
               case "upstream_partial":
-                charged = await billActual(decision.cost, decision.evidence);
+                charged = await billActual(decision.cost, decision.evidence, settlementRefusal);
                 log.warn("upstream", `${failureLabel} (provider=${provider.id} path=${provider.upstreamPath}) — billed ${decision.evidence} partial`);
                 metrics.recordServedPartial(decision.cause, decision.evidence, charged);
                 if (terminalCause === "upstream_timeout") metrics.recordFailure("streamTimeout");
@@ -736,7 +740,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       if (upstream.ok) {
         const metered = provider.extractUsage(text);
         if (metered) {
-          await billActual(priceMeteredUsage(metered, model), metered.evidence);
+          await billActual(priceMeteredUsage(metered, model), metered.evidence, metered.upfrontRefusal);
           metrics.recordServed(); // a 2xx we metered actual usage on — billed clean (the success outcome)
         } else {
           await billActual(0);

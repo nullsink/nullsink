@@ -52,6 +52,9 @@ CREDIT_SOCK="${CREDIT_SOCK:-/run/nullsink-credit/credit.sock}"
 PROXY_HEALTHZ="${PROXY_HEALTHZ_URL:-http://127.0.0.1:8080/healthz}"
 PAYMENTS_HEALTHZ="${PAYMENTS_HEALTHZ_URL:-http://127.0.0.1:8081/healthz}"
 LOG_WINDOW="${LOG_WINDOW:-15 min ago}"         # journal lookback for the error greps (a bit over the 10m tick)
+# Refusal aggregates flush hourly by default; cover that interval plus 5 min slack so ongoing warnings
+# don't falsely recover between flushes. Increase this if METRICS_FLUSH_MS is configured above 60 min.
+REFUSAL_LOG_WINDOW="${REFUSAL_LOG_WINDOW:-65 min ago}"
 BACKUP_DIR="${BACKUP_DIR:-${DB_DIR:+$DB_DIR/backups}}"
 BACKUP_DIR="${BACKUP_DIR:-/var/lib/nullsink-backup}" # where backup.sh writes artifacts
 BACKUP_MAX_AGE_H="${BACKUP_MAX_AGE_H:-6}"      # four-hour timer + up to 15m jitter; leaves headroom for a slow run
@@ -232,6 +235,12 @@ if systemctl is-active --quiet "$PROXY_UNIT" 2>/dev/null; then
   if grep -qiE 'refunded in full|exceeded hold' <<<"$jlog"; then
     warn "BILLING anomaly in the last ${LOG_WINDOW% ago} — a request was served-but-unbilled or priced above its hold; see the '[bill]' journal lines and reconcile"
   else ok "no billing anomalies (${LOG_WINDOW% ago})"; fi
+  # Periodic aggregate metadata warning, not proof of a billing loss or customer wrongdoing. Normal free
+  # refusals are expected; only an unfamiliar/malformed policy signal needs operator review.
+  refusal_jlog="$(journalctl -u "$PROXY_UNIT" --since "$REFUSAL_LOG_WINDOW" --no-pager 2>/dev/null)"
+  if grep -qE '(^|[[:space:]])refusal:policy-warning=[1-9][0-9]*([[:space:]]|$)' <<<"$refusal_jlog"; then
+    warn "Anthropic refusal metadata needs review (${REFUSAL_LOG_WINDOW% ago}) — inspect aggregate metrics and provider billing policy"
+  else ok "no Anthropic refusal metadata warnings (${REFUSAL_LOG_WINDOW% ago})"; fi
 fi
 
 # --- 3c. recent PAYMENTS journal: /buy down, deposit detection down, and credits not crossing to the ledger.
