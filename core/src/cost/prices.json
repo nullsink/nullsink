@@ -305,27 +305,11 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
-  "gpt-5.2-chat-latest": {
-    "provider": "openai",
-    "input": 1.75,
-    "output": 14,
-    "cache_read": 0.175,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
   "gpt-5.2-pro": {
     "provider": "openai",
     "input": 21,
     "output": 168,
     "cache_read": 21,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "gpt-5.3-chat-latest": {
-    "provider": "openai",
-    "input": 1.75,
-    "output": 14,
-    "cache_read": 0.175,
     "cache_write": 0,
     "cache_write_1h": 0
   },
