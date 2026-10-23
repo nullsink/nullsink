@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.27.0](https://gitlab.com/c99e/nullsink/-/compare/v1.26.1...v1.27.0) (2026-10-23)
+
+### Features
+
+* **site:** add Telegram support to footer ([37540ef](https://gitlab.com/c99e/nullsink/-/commit/37540ef7c26d15611d690085889c0481aa4ad223))
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([a27717a](https://gitlab.com/c99e/nullsink/-/commit/a27717a16838db4f3cb37f12c0faba14de782911))
+* **deploy:** update Monero pin to 0.18.5.3 ([cf9ed2b](https://gitlab.com/c99e/nullsink/-/commit/cf9ed2b991dc592b66374aead145129b6efa1a66))
+
 ## [1.26.1](https://gitlab.com/c99e/nullsink/-/compare/v1.26.0...v1.26.1) (2026-10-17)
 
 ### Bug Fixes
