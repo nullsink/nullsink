@@ -20,6 +20,7 @@ export const launchRoutes = [
 
 export const launchLinks = {
   gitlab: "https://gitlab.com/c99e/nullsink",
+  telegram: "https://t.me/c99e",
   discord: "https://discord.gg/zE4jEcgTfS",
   matrix: "https://matrix.to/#/#nullsink:matrix.org",
   x: "https://x.com/usenullsink",
