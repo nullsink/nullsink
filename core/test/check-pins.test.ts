@@ -15,6 +15,7 @@ function pin(name: string, path: string) {
 }
 
 const bitcoin = pin("BITCOIN_VERSION", "../deploy/node-box/lib.sh");
+const lnd = pin("LND_VERSION", "../deploy/node-box/lnd-pins.sh");
 const monero = pin("MONERO_VERSION", "../deploy/lib.sh");
 const tinfoil = pin("TINFOIL_PROXY_VERSION", "../deploy/lib.sh");
 const release = (tag: string) => JSON.stringify({ tag_name: tag });
@@ -25,6 +26,8 @@ for url do :; done
 case "$url" in
   https://api.github.com/repos/bitcoin/bitcoin/releases/latest)
     printf '%s' "$BTC_RESPONSE"; exit "$BTC_EXIT" ;;
+  https://api.github.com/repos/lightningnetwork/lnd/releases/latest)
+    printf '%s' "$LND_RESPONSE"; exit "$LND_EXIT" ;;
   https://api.github.com/repos/monero-project/monero/releases/latest)
     printf '%s' "$XMR_RESPONSE"; exit "$XMR_EXIT" ;;
   https://api.github.com/repos/tinfoilsh/tinfoil-proxy/releases/latest)
@@ -52,6 +55,7 @@ function checkPins(overrides: Record<string, string> = {}, missingCurl = false) 
         GH_TOKEN: "",
         CURL_CALLS: callLog,
         BTC_RESPONSE: release(`v${bitcoin}`), BTC_EXIT: "0",
+        LND_RESPONSE: release(`v${lnd}`), LND_EXIT: "0",
         XMR_RESPONSE: release(`v${monero}`), XMR_EXIT: "0",
         TF_RESPONSE: release(tinfoil), TF_EXIT: "0",
         ...overrides,
@@ -71,15 +75,16 @@ function checkPins(overrides: Record<string, string> = {}, missingCurl = false) 
 }
 
 describe("external dependency pin checks", () => {
-  test("succeeds only when all three release tags match their deployment pins", () => {
+  test("succeeds only when all four release tags match their deployment pins", () => {
     const result = checkPins();
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain(`ok     Bitcoin Core: ${bitcoin}`);
+    expect(result.stderr).toContain(`ok     LND: ${lnd}`);
     expect(result.stderr).toContain(`ok     Monero CLI: ${monero}`);
     expect(result.stderr).toContain(`ok     tinfoil-proxy: ${tinfoil}`);
     expect(result.stderr).toContain("all pins current");
-    expect(result.calls).toHaveLength(3);
+    expect(result.calls).toHaveLength(4);
     for (const call of result.calls) {
       expect(call).toContain("--connect-timeout 10");
       expect(call).toContain("--max-time 30");
@@ -93,7 +98,35 @@ describe("external dependency pin checks", () => {
     expect(result.stdout).toBe(`- **tinfoil-proxy** — pinned \`${tinfoil}\`, latest \`${latest}\`\n`);
     expect(result.stderr).toContain(`BEHIND tinfoil-proxy: pinned ${tinfoil}, latest ${latest}`);
     expect(result.stderr).not.toContain("all pins current");
-    expect(result.calls).toHaveLength(3);
+    expect(result.calls).toHaveLength(4);
+  });
+
+  test("reports a newer LND release while preserving the beta suffix", () => {
+    const result = checkPins({ LND_RESPONSE: release("v0.99.0-beta") });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe(`- **LND** — pinned \`${lnd}\`, latest \`0.99.0-beta\`\n`);
+    expect(result.stderr).toContain(`BEHIND LND: pinned ${lnd}, latest 0.99.0-beta`);
+    expect(result.stderr).toContain(`ok     Monero CLI: ${monero}`);
+    expect(result.stderr).not.toContain("all pins current");
+    expect(result.calls).toHaveLength(4);
+  });
+
+  test.each(["", "Bad Gateway", "{}", '{"tag_name":null}', '{"tag_name":""}'])(
+    "fails closed for an unusable LND release response %p", (response) => {
+      const result = checkPins({ LND_RESPONSE: response });
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout).toBe(`- **LND** — could not read upstream latest; pinned \`${lnd}\` was not checked\n`);
+      expect(result.stderr).toContain(`ok     tinfoil-proxy: ${tinfoil}`);
+      expect(result.calls).toHaveLength(4);
+    },
+  );
+
+  test("a failed LND lookup takes priority over another outdated pin", () => {
+    const result = checkPins({ LND_RESPONSE: "", LND_EXIT: "28", TF_RESPONSE: release(`${tinfoil}-newer`) });
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).toContain("**LND** — could not read upstream latest");
+    expect(result.stdout).toContain("**tinfoil-proxy** — pinned");
+    expect(result.calls).toHaveLength(4);
   });
 
   test("reports a failed lookup and still checks the remaining dependencies", () => {
@@ -104,7 +137,7 @@ describe("external dependency pin checks", () => {
     expect(result.stderr).toContain(`ok     Monero CLI: ${monero}`);
     expect(result.stderr).toContain(`ok     tinfoil-proxy: ${tinfoil}`);
     expect(result.stderr).not.toContain("all pins current");
-    expect(result.calls).toHaveLength(3);
+    expect(result.calls).toHaveLength(4);
   });
 
   test("lookup failure takes precedence over an outdated dependency", () => {
@@ -113,22 +146,23 @@ describe("external dependency pin checks", () => {
     expect(result.stdout).toContain("**Bitcoin Core** — could not read upstream latest");
     expect(result.stdout).toContain(`**tinfoil-proxy** — pinned \`${tinfoil}\`, latest \`${tinfoil}-newer\``);
     expect(result.stderr).not.toContain("all pins current");
-    expect(result.calls).toHaveLength(3);
+    expect(result.calls).toHaveLength(4);
   });
 
   test("never reports all pins current when every lookup fails", () => {
     const result = checkPins({
       BTC_RESPONSE: "", BTC_EXIT: "22",
+      LND_RESPONSE: "", LND_EXIT: "22",
       XMR_RESPONSE: "", XMR_EXIT: "28",
       TF_RESPONSE: "", TF_EXIT: "6",
     });
     expect(result.exitCode).toBe(2);
-    for (const name of ["Bitcoin Core", "Monero CLI", "tinfoil-proxy"]) {
+    for (const name of ["Bitcoin Core", "LND", "Monero CLI", "tinfoil-proxy"]) {
       expect(result.stdout).toContain(`**${name}** — could not read upstream latest`);
       expect(result.stderr).toContain(`ERROR  ${name}: could not read upstream latest`);
     }
     expect(result.stderr).not.toContain("all pins current");
-    expect(result.calls).toHaveLength(3);
+    expect(result.calls).toHaveLength(4);
   });
 
   test("fails immediately with a diagnostic when curl is unavailable", () => {
@@ -147,7 +181,7 @@ describe("external dependency pin checks", () => {
       expect(result.exitCode).toBe(2);
       expect(result.stdout).toContain(`**Monero CLI** — could not read upstream latest; pinned \`${monero}\` was not checked`);
       expect(result.stderr).not.toContain("all pins current");
-      expect(result.calls).toHaveLength(3);
+      expect(result.calls).toHaveLength(4);
     },
   );
 
@@ -157,7 +191,7 @@ describe("external dependency pin checks", () => {
     expect(result.stdout).toContain("**Monero CLI** — could not read upstream latest");
     expect(result.stderr).not.toContain("ok     Monero CLI");
     expect(result.stderr).not.toContain("all pins current");
-    expect(result.calls).toHaveLength(3);
+    expect(result.calls).toHaveLength(4);
   });
 
   test("the scheduled GitLab job installs curl and its certificate trust store", () => {

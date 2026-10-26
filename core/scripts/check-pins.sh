@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare the pinned external versions in deploy/lib.sh against upstream's latest release and report any
+# Compare the external versions pinned in the app/node deployment bundles against upstream and report any
 # that are behind. READ-ONLY, notify-only — never bumps anything. Run locally, or in CI (a non-zero scheduled
 # job is the notification). Uses the public GitHub release API for these upstream projects; unauthenticated
 # works with rate limits, and GH_TOKEN can be supplied locally if needed.
@@ -16,6 +16,7 @@ fi
 # App pins and the standalone node-box pin live with their respective host-role installers.
 pin() { grep -oE "$1=\"[^\"]+\"" "$2" | head -1 | cut -d'"' -f2; }
 btc_pinned="$(pin BITCOIN_VERSION deploy/node-box/lib.sh)"
+lnd_pinned="$(pin LND_VERSION deploy/node-box/lnd-pins.sh)"
 xmr_pinned="$(pin MONERO_VERSION deploy/lib.sh)"
 tf_pinned="$(pin TINFOIL_PROXY_VERSION deploy/lib.sh)"   # Tinfoil verifying proxy keeps its leading v
 
@@ -49,6 +50,7 @@ check() {  # $1=name $2=pinned $3=owner/repo $4=tag-prefix
   fi
 }
 check "Bitcoin Core" "$btc_pinned" bitcoin/bitcoin v
+check "LND" "$lnd_pinned" lightningnetwork/lnd v
 check "Monero CLI" "$xmr_pinned" monero-project/monero v
 check "tinfoil-proxy" "$tf_pinned" tinfoilsh/tinfoil-proxy ""   # empty prefix: keep the v on both sides
 

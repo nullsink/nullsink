@@ -12,6 +12,16 @@ import { openDb } from "../src/ledger/db";
 import { serveCreditSocket } from "../src/credit-server";
 import { drainCreditOutboxOverSocket, makeSocketSender } from "../src/credit-sender";
 
+// Read inert constants rather than executing a deployment library in this local harness.
+function releasePin(path: string, name: string): string {
+  const source = readFileSync(new URL(path, import.meta.url), "utf8");
+  const value = source.match(new RegExp(`^${name}="([^"\\r\\n]+)"$`, "m"))?.[1];
+  if (!value) throw new Error(`Missing release pin: ${name}`);
+  return value;
+}
+const bitcoinVersion = releasePin("../deploy/node-box/lib.sh", "BITCOIN_VERSION");
+const lndVersion = releasePin("../deploy/node-box/lnd-pins.sh", "LND_VERSION");
+
 process.umask(0o077);
 const work = mkdtempSync(join(tmpdir(), "nullsink-lightning-regtest-"));
 const bitcoinDir = join(work, "bitcoin");
@@ -128,8 +138,8 @@ async function ready(node: Node) {
 }
 
 async function main() {
-  check((await run([bitcoind, `-datadir=${bitcoinDir}`, "-version"])).startsWith("Bitcoin Core daemon version v31.1.0"), "requires Bitcoin Core 31.1");
-  check((await run([lnd, "--version"])).startsWith("lnd version 0.21.3-beta "), "requires LND 0.21.3-beta");
+  check((await run([bitcoind, `-datadir=${bitcoinDir}`, "-version"])).startsWith(`Bitcoin Core daemon version v${bitcoinVersion}.0`), `requires Bitcoin Core ${bitcoinVersion}`);
+  check((await run([lnd, "--version"])).startsWith(`lnd version ${lndVersion} `), `requires LND ${lndVersion}`);
   const ports = await allocatePorts(10);
   const [rpc, zmqBlock, zmqTx] = ports as [number, number, number];
   writeFileSync(join(bitcoinDir, "bitcoin.conf"), [
@@ -442,5 +452,5 @@ try {
 } finally {
   await cleanup();
   writeFileSync(join(work, "sync-transitions.json"), JSON.stringify(syncTransitions, null, 2) + "\n");
-  writeFileSync(join(work, "result.json"), JSON.stringify({ passed: passes, complete: process.exitCode !== 1 }, null, 2) + "\n");
+  writeFileSync(join(work, "result.json"), JSON.stringify({ bitcoinVersion, lndVersion, passed: passes, complete: process.exitCode !== 1 }, null, 2) + "\n");
 }

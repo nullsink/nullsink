@@ -12,12 +12,16 @@ retrieval of older blocks from a pruned backend. The existing watch-only Bitcoin
 wallet stays separate from LND's online wallet. App release tooling never manages
 LND; `deploy/node-box/` ships only in the separate node artifact.
 
-The receiver pin qualified on local regtest is **LND v0.21.3-beta** with Bitcoin Core **31.1**.
+The receiver pin qualified on local regtest is **LND v0.21.4-beta** with Bitcoin Core **31.1**.
+The shared version, Linux amd64/Darwin arm64 archive hashes, and signer fingerprint
+live in [`node-box/lnd-pins.sh`](../deploy/node-box/lnd-pins.sh). `check-pins` now
+monitors this version alongside Bitcoin, Monero, and Tinfoil. It reports outdated
+releases; it does not install binaries or establish live node compatibility.
 Before installation, check current security releases and verify the Linux archive
-against its signed manifest using the [release instructions](https://github.com/lightningnetwork/lnd/releases/tag/v0.21.3-beta).
+against its signed manifest using the [release instructions](https://github.com/lightningnetwork/lnd/releases/tag/v0.21.4-beta).
 The [receiver test guide](testing/lightning-receiver.md#obtain-and-verify-the-pinned-binaries)
 records the pinned signer fingerprint and verification procedure; select the
-`lnd-linux-amd64-v0.21.3-beta.tar.gz` archive for an x86_64 node, not the macOS archive.
+`lnd-linux-amd64-v0.21.4-beta.tar.gz` archive for an x86_64 node, not the macOS archive.
 Record the verified hash/version with staging evidence. Install only verified
 `lnd` and `lncli` binaries as root-owned mode 0755 files in `/usr/local/bin`.
 
@@ -53,7 +57,7 @@ Use one complete whitelist line per identity: repeated lines intersect. This lis
 matches the pinned LND backend, including polling, pruned-block discovery and
 transaction/package submission. `getinfo` is an intentional compatibility probe:
 the client needs Core's method-not-found response before trying `getnetworkinfo`.
-`getzmqnotifications` is a read-only [ZMQ startup check in pinned LND](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/chainreg/chainregistry.go#L441-L458).
+`getzmqnotifications` is a read-only [ZMQ startup check in pinned LND](https://github.com/lightningnetwork/lnd/blob/v0.21.4-beta/chainreg/chainregistry.go#L441-L458).
 Without this permission, LND can open ZMQ subscribers then exit with HTTP 403
 before chain control completes, as observed during staging qualification.
 Restart Bitcoin Core after the change. Verify LND sync, fee estimation and channel
@@ -62,8 +66,8 @@ funding, and verify its credential receives HTTP 403 for `listwallets` and
 Recheck the method list when upgrading LND or Bitcoin Core. See
 [Core's RPC authorization implementation](https://github.com/bitcoin/bitcoin/blob/v31.1/src/httprpc.cpp)
 for whitelist defaults and intersection behavior, and the pinned
-[LND chain setup](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/chainreg/chainregistry.go)
-and [btcwallet backend](https://github.com/btcsuite/btcwallet/blob/v0.16.19/chain/bitcoind_client.go)
+[LND chain setup](https://github.com/lightningnetwork/lnd/blob/v0.21.4-beta/chainreg/chainregistry.go)
+and [btcwallet backend](https://github.com/btcsuite/btcwallet/blob/f2c79d772865/chain/bitcoind_client.go)
 when requalifying the method list.
 
 The template uses signet RPC port 38332 plus Core's native ZMQ block/transaction
@@ -78,7 +82,7 @@ ZMQ has no authentication; these listeners must stay loopback with no public or
 WireGuard firewall opening. Review the single app-peer REST rule in
 `node-box/nftables.conf`, enabling it only after wallet initialization below;
 gRPC remains loopback.
-The [pinned LND config](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/sample-lnd.conf)
+The [pinned LND config](https://github.com/lightningnetwork/lnd/blob/v0.21.4-beta/sample-lnd.conf)
 defines these network, listener, TLS and backend options.
 
 ```sh
@@ -94,6 +98,48 @@ prefix for subsequent node-local commands below, including `unlock` after restar
 unlock; a reboot may keep receiving unavailable until the owner responds. Monitor
 that outage through the app alerts and the host's existing dead-man coverage.
 Changing network requires a separate wallet/datadir and fresh qualification.
+
+## Upgrade an existing LND receiver
+
+An app release and `node-box/upgrade.sh` do not upgrade LND. Keep Bitcoin at its
+qualified pin; run this separate operation on the existing node host, first on
+signet and then on mainnet after reviewing the signet evidence. Preserve its
+configured network, identity, wallet, channels, credentials, and service config.
+Do not rerun wallet creation or copy the example configuration over a live node.
+
+1. Verify the candidate release's signed manifest using the pinned signer and
+   hash the Linux amd64 archive against `LND_SHA256_LINUX_AMD64`. Extract only
+   after verification, inspect `lnd --version` and `lncli --version`, and stage
+   root-owned mode-0755 binaries without changing the running installation.
+   The [0.21.4 release](https://github.com/lightningnetwork/lnd/releases/tag/v0.21.4-beta)
+   declares no database migrations, but local fresh-wallet qualification alone
+   does not establish an existing-node upgrade or safe downgrade.
+2. Confirm the owner can unlock the existing wallet after restart. Verify current
+   recovery material, including the current static channel backup, using the
+   recovery procedure below. Record node identity, chain/network and sync state,
+   channel state, pending HTLCs, and outstanding application invoice/credit work.
+   Pause new admission with the existing procedure below while keeping invoice
+   reconciliation enabled. Wait for active HTLCs to settle before stopping LND;
+   do not force-close channels or replace wallet/channel databases for an upgrade.
+3. Retain both current executables in a private rollback directory. Stop only
+   `lnd.service`, confirm it has stopped cleanly, install both verified candidate
+   executables to `/usr/local/bin`, and start `lnd.service`. Keep the existing
+   datadir and unit. The owner unlocks with the existing network-specific `lncli`
+   command; passwords stay in the interactive terminal, never command arguments.
+4. Check the running version, unchanged identity/network, chain and graph sync,
+   peer/channel recovery, invoice reconciliation, and current channel backup.
+   Recheck the restricted Bitcoin RPC method list. On signet, exercise a real
+   invoice and exactly-once application credit before reopening admission.
+   Production admission reopens only after those checks and the app's normal
+   receiver readiness/capacity checks succeed.
+5. If startup or reconciliation fails, leave new admission closed and inspect the
+   failure. Retained executables support an explicitly reviewed binary rollback;
+   do not assume downgrade compatibility or restore old channel state. Do not
+   enable the rail against a replacement identity to bypass the failure.
+
+The [2026-10-26 local evidence](testing/lightning-receiver.md#lnd-v0214-beta-qualification-2026-10-26)
+is supplementary to this signet/mainnet operation, not evidence that a live node
+has already been upgraded.
 
 ## Migrate an existing receiver from RPC polling
 
