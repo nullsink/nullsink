@@ -164,11 +164,12 @@ verify_release_assets() {  # $1=tag $2=download directory $3...=every asset this
 MONERO_VERSION="0.18.5.3"
 MONERO_SHA256_X64="3333d0e04c9cbe3023e7e2b6dd369c407f36bb8df5b05fb0a19d7685b3d56dfc"
 # tinfoil-proxy: the local verifying proxy for the Tinfoil provider (enclave attestation). PROVENANCE is
-# weaker than the Bitcoin/Monero pins: its SHA256SUMS is an unsigned CI artifact, so this is trust-on-first-use
-# (checked once at authoring) then pinned by SHA. The enclave measurement still floats with Tinfoil's latest
+# verified at authoring against the Linux amd64 artifact's Sigstore release-workflow identity:
+# https://github.com/tinfoilsh/tinfoil-proxy/.github/workflows/release.yml@refs/tags/v0.2.8
+# Installations enforce the pinned SHA-256. The enclave measurement still floats with Tinfoil's latest
 # Sigstore-gated release; the proxy CLI offers no measurement pin.
-TINFOIL_PROXY_VERSION="v0.2.3"
-TINFOIL_PROXY_SHA256_X64="eb219044e46b65a11096a063de0a01acab562a42f7941e7aba5bc8150577c16d"
+TINFOIL_PROXY_VERSION="v0.2.8"
+TINFOIL_PROXY_SHA256_X64="2c4bb0b520233ae6194e0d0b7b50031718ced48d7f6fc05543a9d6cf6fa981a1"
 
 fetch_verified() {  # $1=url $2=sha256 $3=dest — download + checksum-check; refuses on mismatch
   # Explicit `|| return 1` on the checksum, not a bare `set -e` gate: install_verified_tinfoil_proxy is called
