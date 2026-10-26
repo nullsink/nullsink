@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.27.1](https://gitlab.com/c99e/nullsink/-/compare/v1.27.0...v1.27.1) (2026-10-26)
+
+### Bug Fixes
+
+* **deploy:** allow longer Monero wallet startup ([99f3878](https://gitlab.com/c99e/nullsink/-/commit/99f38780875daf405e6cc577567af7789bd033da))
+* **lightning:** qualify LND 0.21.4 and monitor its pin ([10d8893](https://gitlab.com/c99e/nullsink/-/commit/10d8893c6cd318f19c3b99e1381e504362c100d5))
+* **deploy:** update Monero pin to 0.18.5.4 ([da3f3f4](https://gitlab.com/c99e/nullsink/-/commit/da3f3f4403a8e99ca040da00e3731c1b58d6fb4b))
+* **deploy:** update tinfoil-proxy pin to v0.2.8 ([e3719b7](https://gitlab.com/c99e/nullsink/-/commit/e3719b7ce967a8aa061f097166ef6aea4b806cc9))
+
 ## [1.27.0](https://gitlab.com/c99e/nullsink/-/compare/v1.26.1...v1.27.0) (2026-10-23)
 
 ### Features
