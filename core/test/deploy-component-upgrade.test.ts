@@ -65,6 +65,52 @@ test("component pins are scoped to their host-role bundles", () => {
   expect(nodeLib).not.toContain("MONERO_VERSION=");
 });
 
+// Execute the real component selection and health loop with a virtual clock. No root, systemd or
+// network access is needed, and a several-minute startup is exercised without a real-time wait.
+function componentHealthWait(component: string, override: string | undefined, readyAt: number) {
+  const source = readFileSync(UPGRADER, "utf8");
+  const selection = source.slice(source.indexOf('component="$1"'), source.indexOf("# This is an upgrader"));
+  const wait = source.slice(source.indexOf("wait_healthy() {"), source.indexOf("\nlive_is_pinned()"));
+  const env = { ...process.env };
+  delete env.HEALTH_TIMEOUT;
+  if (override !== undefined) env.HEALTH_TIMEOUT = override;
+  return Bun.spawnSync({
+    cmd: ["bash", "-c", `
+set -euo pipefail
+source "$1"; shift
+systemctl() { [ "$1" = cat ]; }
+${selection}
+${wait}
+printf 'budget=%s\\n' "$HEALTH_TIMEOUT"
+SECONDS=0
+sleep() { SECONDS=$((SECONDS + $1)); }
+component_healthy() { [ "$SECONDS" -ge "$ready_at" ]; }
+ready_at="$2"
+wait_healthy
+`, "harness", LIB, component, String(readyAt)],
+    env, stdout: "pipe", stderr: "pipe",
+  });
+}
+
+test.each([
+  ["monero-wallet", undefined, 180, 600, 0],
+  ["tinfoil", undefined, 180, 120, 1],
+  ["monero-wallet", "", 180, 600, 0],
+  ["monero-wallet", "60", 180, 60, 1],
+  ["tinfoil", "240", 180, 240, 0],
+  ["monero-wallet", undefined, 602, 600, 1],
+] as const)("%s health budget with override %s and readiness at %is", (component, override, readyAt, budget, code) => {
+  const result = componentHealthWait(component, override, readyAt);
+  expect(result.exitCode, result.stderr.toString()).toBe(code);
+  expect(result.stdout.toString()).toContain(`budget=${budget}\n`);
+});
+
+test.each(["0", "-1", "1.5", "invalid"])("component health budget rejects %s", (override) => {
+  const result = componentHealthWait("monero-wallet", override, 0);
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("HEALTH_TIMEOUT must be a positive integer");
+});
+
 test("Bitcoin upgrades exist only in the dedicated node bundle", () => {
   const app = readFileSync(UPGRADER, "utf8");
   const node = readFileSync(NODE_UPGRADER, "utf8");
