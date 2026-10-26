@@ -1,4 +1,4 @@
-# LND v0.21.3-beta, dedicated node host. Start qualification on signet.
+# LND release pinned in lnd-pins.sh, dedicated node host. Start qualification on signet.
 # Install as /etc/nullsink-lnd/lnd.conf, root:nullsink-lnd 0640, after filling the RPC password.
 # See ../../docs/lightning-operations.md before initialization; online keys live in /var/lib/nullsink-lnd.
 [Application Options]

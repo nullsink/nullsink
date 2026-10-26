@@ -1,7 +1,7 @@
 # Local Lightning receiver qualification
 
 Run `scripts/test-lightning-receiver.ts` from `core` with Bun. It starts Bitcoin
-Core **31.1** and two LND **v0.21.3-beta** nodes, mines worthless regtest coins,
+Core **31.1** and two LND **v0.21.4-beta** nodes, mines worthless regtest coins,
 opens local channels, and checks the real REST contract. It takes no existing
 node URL or wallet path. All listeners bind to `127.0.0.1`; Bitcoin networking is
 disabled. Data, credentials and logs stay in a new mode-0700 temporary directory.
@@ -10,6 +10,10 @@ SIGINT or SIGTERM and prints the directory containing `result.json` and diagnost
 logs. `sync-transitions.json` records sampled sync and admission states without
 payment identifiers. Do not run
 it against production binaries with modified defaults or reuse its wallets.
+
+The harness reads the Bitcoin pin from `deploy/node-box/lib.sh` and the LND pin
+from `deploy/node-box/lnd-pins.sh`. The scheduled checker uses those same sources.
+It rejects binaries reporting another version before starting either daemon.
 
 ## Obtain and verify the pinned binaries
 
@@ -23,18 +27,18 @@ cd "$receiver_test_dir"
 for file in bitcoin-31.1-arm64-apple-darwin.tar.gz SHA256SUMS SHA256SUMS.asc; do
   curl --fail --location --output "$file" "https://bitcoincore.org/bin/bitcoin-core-31.1/$file"
 done
-for file in lnd-darwin-arm64-v0.21.3-beta.tar.gz manifest-v0.21.3-beta.txt manifest-ziggie1984-v0.21.3-beta.sig; do
-  curl --fail --location --output "$file" "https://github.com/lightningnetwork/lnd/releases/download/v0.21.3-beta/$file"
+for file in lnd-darwin-arm64-v0.21.4-beta.tar.gz manifest-v0.21.4-beta.txt manifest-ziggie1984-v0.21.4-beta.sig; do
+  curl --fail --location --output "$file" "https://github.com/lightningnetwork/lnd/releases/download/v0.21.4-beta/$file"
 done
 curl --fail --location --output fanquake.gpg https://raw.githubusercontent.com/bitcoin-core/guix.sigs/main/builder-keys/fanquake.gpg
-curl --fail --location --output ziggie1984.asc https://raw.githubusercontent.com/lightningnetwork/lnd/v0.21.3-beta/scripts/keys/ziggie1984.asc
+curl --fail --location --output ziggie1984.asc https://raw.githubusercontent.com/lightningnetwork/lnd/v0.21.4-beta/scripts/keys/ziggie1984.asc
 mkdir -m 700 gnupg
 gpg --homedir ./gnupg --no-autostart --import fanquake.gpg ziggie1984.asc
 gpg --homedir ./gnupg --no-autostart --fingerprint
 gpg --homedir ./gnupg --no-autostart --status-fd 1 --proc-all-sigs --verify SHA256SUMS.asc SHA256SUMS
-gpg --homedir ./gnupg --no-autostart --status-fd 1 --verify manifest-ziggie1984-v0.21.3-beta.sig manifest-v0.21.3-beta.txt
+gpg --homedir ./gnupg --no-autostart --status-fd 1 --verify manifest-ziggie1984-v0.21.4-beta.sig manifest-v0.21.4-beta.txt
 shasum -a 256 --ignore-missing --check SHA256SUMS
-shasum -a 256 --ignore-missing --check manifest-v0.21.3-beta.txt
+shasum -a 256 --ignore-missing --check manifest-v0.21.4-beta.txt
 ```
 
 Require a valid Bitcoin signature whose **primary fingerprint** is
@@ -46,7 +50,7 @@ those signers. `--proc-all-sigs` ensures GPG continues past an unknown signer to
 the expected signature. A nonzero exit is not sufficient evidence by itself; check the expected
 `VALIDSIG` fingerprint and both archive `OK` results. These fingerprints are
 published by the [Bitcoin verification instructions](https://bitcoincore.org/en/download/)
-and the [tag-pinned LND signer key](https://github.com/lightningnetwork/lnd/blob/v0.21.3-beta/scripts/keys/ziggie1984.asc).
+and the [tag-pinned LND signer key](https://github.com/lightningnetwork/lnd/blob/v0.21.4-beta/scripts/keys/ziggie1984.asc).
 This verifies signatures and archive hashes; it does not reproduce the builds.
 
 Verified Apple Silicon archive SHA256 values:
@@ -54,23 +58,41 @@ Verified Apple Silicon archive SHA256 values:
 | Archive | SHA256 |
 | --- | --- |
 | Bitcoin Core | `16a097c09fbd7eb78b240ce1dae123663ea2e5e377cfd6a951e71e227e23cf2f` |
-| LND | `2ae54ac52dae2ae9e64e1cbe12ab34f9f6fe4a5581e76fb52df59c1bcfc4e61e` |
+| LND | `68893592bbd1ecc18eaf4911a2206da3e1fcd1b716f575b087f9270cd3829e03` |
 
 Only after verification:
 
 ```sh
 tar -xzf bitcoin-31.1-arm64-apple-darwin.tar.gz
-tar -xzf lnd-darwin-arm64-v0.21.3-beta.tar.gz
+tar -xzf lnd-darwin-arm64-v0.21.4-beta.tar.gz
 cd /path/to/nullsink/core
 BITCOIN_BIN_DIR="$receiver_test_dir/bitcoin-31.1/bin" \
-LND_BIN_DIR="$receiver_test_dir/lnd-darwin-arm64-v0.21.3-beta" \
+LND_BIN_DIR="$receiver_test_dir/lnd-darwin-arm64-v0.21.4-beta" \
 bun run scripts/test-lightning-receiver.ts
 ```
 
+## LND v0.21.4-beta qualification, 2026-10-26
+
+All eleven receiver gates passed with the verified Bitcoin Core 31.1 and LND
+v0.21.4-beta Apple Silicon archives and Bun 1.4.2. The fresh run covered TLS and
+restricted-macaroon authorization, private-channel invoice payment, MPP,
+overpayment, expiry, same-version restart, exactly-once application credit after
+a lost acknowledgement, and both short and sustained real sync interruptions.
+The harness created new isolated regtest wallets and stopped all its processes.
+The [sanitized evidence](evidence/lnd-0.21.4-2026-10-26.json) records the verified
+archive hashes, signer fingerprints, versions, and all passing gate names.
+
+The Linux amd64 archive was separately signature/checksum verified. This local
+run does not test an existing 0.21.3 wallet upgrade, Linux systemd activation,
+public-network routing, recovery, or production channel state. Rehearse the
+existing-node upgrade on signet before production. Earlier results below remain
+historical evidence for their original 0.21.3 release.
+
 ## What the gate proves
 
-On 2026-09-08, all nine checks passed with the verified Apple Silicon archives
-above and Bun 1.4.2. `bun run typecheck` also passed. Each run writes sanitized
+On 2026-09-08, all nine checks passed with Bitcoin Core 31.1 and LND
+v0.21.3-beta on Apple Silicon and Bun 1.4.2. That LND archive had SHA-256
+`2ae54ac52dae2ae9e64e1cbe12ab34f9f6fe4a5581e76fb52df59c1bcfc4e61e`. `bun run typecheck` also passed. Each run writes sanitized
 invoice/channel field samples to `observed-fields.json` beside its result.
 
 - Verified local TLS and a macaroon restricted to exactly `AddInvoice`,
@@ -107,7 +129,7 @@ invoice/channel field samples to `observed-fields.json` beside its result.
 
 ## Sync transition qualification, 2026-09-14
 
-All eleven checks passed with the verified pinned archives and Bun 1.4.2. The
+All eleven checks passed with Bitcoin Core 31.1, LND v0.21.3-beta and Bun 1.4.2. The
 receiver stayed one block behind Core during each hold. Times below are sampled
 elapsed time since the first observed false response in each independent phase:
 
