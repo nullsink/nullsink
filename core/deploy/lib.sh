@@ -161,8 +161,8 @@ verify_release_assets() {  # $1=tag $2=download directory $3...=every asset this
 # standalone node-box bundle and is deliberately absent from this app deployment library. ---
 # Monero CLI bundle: pinned version + the SHA-256 of the linux-x64 bundle, taken from the
 # binaryFate-signed hashes.txt (gpg-verified at authoring; key 81AC591FE9C4B65C5806AFC3F0AF4D462A0BDF92).
-MONERO_VERSION="0.18.5.3"
-MONERO_SHA256_X64="3333d0e04c9cbe3023e7e2b6dd369c407f36bb8df5b05fb0a19d7685b3d56dfc"
+MONERO_VERSION="0.18.5.4"
+MONERO_SHA256_X64="ba2928962c101b609434bf8c1b43ad59ebe96c5525977284ca599d8bf0f02d10"
 # tinfoil-proxy: the local verifying proxy for the Tinfoil provider (enclave attestation). PROVENANCE is
 # weaker than the Bitcoin/Monero pins: its SHA256SUMS is an unsigned CI artifact, so this is trust-on-first-use
 # (checked once at authoring) then pinned by SHA. The enclave measurement still floats with Tinfoil's latest
