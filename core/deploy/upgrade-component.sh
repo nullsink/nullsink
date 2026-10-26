@@ -14,7 +14,6 @@ PROXY_ENV_FILE="${PROXY_ENV_FILE:-/etc/nullsink-proxy.env}"
 PAYMENTS_ENV_FILE="${PAYMENTS_ENV_FILE:-/etc/nullsink-payments.env}"
 BIN_DIR="/usr/local/bin"
 ROLLBACK_ROOT="/usr/local/lib/nullsink/component-rollbacks"
-HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
 
 # The release deploy tree carries this script beside lib.sh.
 # shellcheck source=deploy/lib.sh
@@ -31,8 +30,6 @@ EOF
 }
 
 [ "${EUID:-$(id -u)}" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 2; }
-[[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]*$ ]] ||
-  { echo "HEALTH_TIMEOUT must be a positive integer" >&2; exit 2; }
 [ "$#" -eq 1 ] || { usage; exit 2; }
 command -v flock >/dev/null 2>&1 ||
   { echo "flock is required (normally provided by util-linux)" >&2; exit 2; }
@@ -49,6 +46,8 @@ declare -a binaries=()
 
 case "$component" in
   monero-wallet)
+    # The wallet refreshes against its remote node before opening RPC; allow for Tor/node delays.
+    HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-600}"
     unit="monero-wallet-rpc"
     desired="Monero wallet ${MONERO_VERSION}"
     binaries=(monero-wallet-rpc monero-wallet-cli)
@@ -56,6 +55,7 @@ case "$component" in
       { echo "refusing monero-wallet upgrade: this is not an app box" >&2; exit 2; }
     ;;
   tinfoil)
+    HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
     unit="tinfoil-proxy"
     desired="tinfoil-proxy ${TINFOIL_PROXY_VERSION}"
     binaries=(tinfoil-proxy)
@@ -68,6 +68,9 @@ case "$component" in
     exit 2
     ;;
 esac
+
+[[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]*$ ]] ||
+  { echo "HEALTH_TIMEOUT must be a positive integer" >&2; exit 2; }
 
 # This is an upgrader, not a bootstrap/recovery command: do not silently enable or start something that the
 # operator intentionally left absent/down. setup.sh owns first install; incident recovery stays

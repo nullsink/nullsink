@@ -32,6 +32,14 @@ Review component pins and release compatibility before invoking upgrades. No ver
 accepted by the component upgraders. A successful executable rollback does not establish that a wallet
 or database format supports a downgrade. Keep retained rollback evidence until the change is qualified.
 
+Component health polling defaults to **600 seconds for Monero** and **120 seconds for Tinfoil**.
+Monero refreshes against its remote node before opening wallet RPC, so startup needs room for Tor/node
+delays. A positive integer `HEALTH_TIMEOUT` overrides the selected default; an empty value uses the
+default. The budget applies separately to activation and automatic rollback. It is not a total command
+timeout: downloads, service stop/start and an in-flight probe can add time. After a Monero upgrade,
+confirm that a subsequent `status-check.service` run reports the wallet synchronized with its node;
+a positive wallet RPC height alone does not establish current synchronization.
+
 ## Release verification
 
 Release installation requires a trusted Cosign executable and the companion
