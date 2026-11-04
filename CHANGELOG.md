@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.27.2](https://gitlab.com/c99e/nullsink/-/compare/v1.27.1...v1.27.2) (2026-11-04)
+
+### Bug Fixes
+
+* **pricing:** verify GPT-6.1 Terra rates and restore price sync ([4d21f40](https://gitlab.com/c99e/nullsink/-/commit/4d21f406904839c8489036f6ccab92f1bad5e637))
+* **pricing:** sync prices from models.dev ([86c1ee2](https://gitlab.com/c99e/nullsink/-/commit/86c1ee26529d3b1c49caf28d813432413e406acf))
+
 ## [1.27.1](https://gitlab.com/c99e/nullsink/-/compare/v1.27.0...v1.27.1) (2026-10-26)
 
 ### Bug Fixes
