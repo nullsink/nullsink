@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.27.3](https://gitlab.com/c99e/nullsink/-/compare/v1.27.2...v1.27.3) (2026-11-08)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([5aaa679](https://gitlab.com/c99e/nullsink/-/commit/5aaa6793accfb55af61bbf1590c8d62748ed50e4))
+
 ## [1.27.2](https://gitlab.com/c99e/nullsink/-/compare/v1.27.1...v1.27.2) (2026-11-04)
 
 ### Bug Fixes
