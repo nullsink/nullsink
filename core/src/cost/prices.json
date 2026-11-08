@@ -595,6 +595,14 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
+  "kimi-k3-1-pro": {
+    "provider": "tinfoil",
+    "input": 4,
+    "output": 20,
+    "cache_read": 0.4,
+    "cache_write": 0,
+    "cache_write_1h": 0
+  },
   "llama3-3-70b": {
     "provider": "tinfoil",
     "input": 1.75,
