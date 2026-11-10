@@ -15,6 +15,14 @@
     "cache_write": 12.5,
     "cache_write_1h": 20
   },
+  "claude-fable-5-2": {
+    "provider": "anthropic",
+    "input": 8,
+    "output": 40,
+    "cache_read": 0.2,
+    "cache_write": 10,
+    "cache_write_1h": 16
+  },
   "claude-haiku-4-5": {
     "provider": "anthropic",
     "input": 1,
