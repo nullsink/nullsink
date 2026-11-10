@@ -11,7 +11,7 @@ import type { OutputCap } from "./output-cap";
 export type PremiumFeature =
   | "service_tier" | "web_search" | "web_fetch" | "n" | "modalities" | "audio_output" | "audio_input"
   | "background" | "file_search" | "code_interpreter" | "computer_use" | "image_generation"
-  | "mcp" | "shell" | "local_shell" | "inference_geo" | "code_execution" | "best_of";
+  | "mcp" | "shell" | "local_shell" | "inference_geo" | "speed" | "code_execution" | "best_of";
 
 export type PremiumRejection = { status: number; error: string; feature: PremiumFeature };
 

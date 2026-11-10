@@ -49,6 +49,7 @@ function harness(route: Route) {
 
 const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error: string }> = [
   { route: "anthropic", feature: "inference_geo", body: { inference_geo: "eu" }, error: "unsupported_option" },
+  { route: "anthropic", feature: "speed", body: { model: "claude-fable-5-2", speed: "fast" }, error: "unsupported_option" },
   { route: "anthropic", feature: "web_search", body: { tools: [{ type: "web_search_20250305" }] }, error: "unsupported_tool" },
   { route: "anthropic", feature: "web_fetch", body: { tools: [{ type: "web_fetch_20260318" }] }, error: "unsupported_tool" },
   { route: "anthropic", feature: "code_execution", body: { tools: [{ type: "code_execution_20250825" }] }, error: "unsupported_tool" },
@@ -121,7 +122,8 @@ test("ordinary client tools and accepted defaults add no premium counts on any r
     const tool = route === "anthropic" ? { name: "mcp", input_schema: { type: "object" } }
       : route === "responses" ? { type: "function", name: "shell", parameters: { type: "object" } }
       : { type: "function", function: { name: "shell", parameters: { type: "object" } } };
-    expect((await h.send({ tools: [tool], n: 1, best_of: 1, background: false, service_tier: "default", modalities: ["text"], mcp_servers: [] })).status).toBe(200);
+    const speed = route === "anthropic" ? { speed: "standard" } : {};
+    expect((await h.send({ tools: [tool], n: 1, best_of: 1, background: false, service_tier: "default", modalities: ["text"], mcp_servers: [], ...speed })).status).toBe(200);
     expect(metrics.snapshot().premium).toEqual({});
     expect(metrics.snapshot().gate.premium).toBe(0);
     expect(h.calls).toEqual({ estimate: 1, open: 1, settle: 1, upstream: 1 });
