@@ -118,7 +118,8 @@ export function createApiReference(origin: string) {
       { label: "Streaming usage", detail: "Chat Completions streams include usage information so nullsink can calculate the charge when the stream finishes." },
       { label: "Stream flag", detail: "When present, stream must be a JSON boolean (true or false). Strings, numbers, and null are rejected." },
       { label: "Provider identity headers", detail: "OpenAI organization/project headers and Anthropic organization identifiers are stripped." },
-      { label: "Anthropic betas", detail: "Context-management beta markers may pass; other beta markers are stripped, including premium features." },
+      { label: "Anthropic betas", detail: "Reviewed beta markers may pass. Other markers, including premium betas, are stripped." },
+      { label: "Anthropic fast mode", detail: 'Send "speed": "fast" on a model with fast_mode_multiplier in GET /v1/models. nullsink reserves credit at the fast rate and settles at the speed Anthropic reports, including for streamed responses. If an accepted fast request has billable usage without a reported speed, the fast rate applies.' },
     ],
     restrictions: [
       { scope: "Anthropic Messages", detail: "inference_geo and fee-bearing web-search or code-execution server tools are rejected." },

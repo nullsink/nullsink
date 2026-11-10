@@ -4,6 +4,7 @@ import type { Usage } from "../pricing";
 
 // Provenance, not completeness: provider-reported usage may be cumulative rather than final.
 export type UsageEvidence = "reported" | "estimated";
+export type AnthropicSpeed = "standard" | "fast";
 // Fixed billing-policy labels only: never retain upstream category strings or explanations.
 export type UpfrontRefusal = {
   billing: "billed" | "free" | "unclassified";
@@ -15,6 +16,7 @@ export type Metered = {
   model: string;
   usage: Usage;
   evidence: UsageEvidence;
+  speed?: AnthropicSpeed; // present only when Anthropic reports a recognized speed
   unbilled?: "upfront_refusal";
   upfrontRefusal?: UpfrontRefusal;
 } | null;

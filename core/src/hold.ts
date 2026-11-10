@@ -22,6 +22,7 @@ export type HoldInput = {
   // True when the request opts into 1-hour cache writes; priceHoldBound then sizes the input ceiling at the
   // model's cache_write_1h tier (vs the standard tier when absent/false) — see the rate card in prices.json.
   oneHourCache?: boolean;
+  fastMode?: boolean; // admitted Anthropic fast request, priced at the fast rate for the entire hold
 };
 
 // The hold (micro-dollars) plus the input-token count it was sized from. `micros` is the hold (padded for
@@ -51,10 +52,10 @@ export type HoldEstimator = (input: HoldInput) => HoldResult | Promise<HoldResul
 // images, but over-reservation only risks a false 402 on a near-empty balance, never a money loss. Use
 // utf8 bytes, NOT raw.length (UTF-16 units): CJK is ~1 UTF-16 unit but ~1.5 tokens/char, so raw.length
 // would NOT be sound.
-export function byteBoundHold({ model, raw, maxTokens, oneHourCache }: HoldInput): HoldResult {
+export function byteBoundHold({ model, raw, maxTokens, oneHourCache, fastMode }: HoldInput): HoldResult {
   const utf8Bytes = Buffer.byteLength(raw, "utf8");
   return {
-    micros: priceHoldBound(model, utf8Bytes, maxTokens, { oneHourCache }),
+    micros: priceHoldBound(model, utf8Bytes, maxTokens, { oneHourCache, fastMode }),
     inputTokens: utf8Bytes,
     inputTokensSource: "byte_bound",
   };
@@ -106,6 +107,7 @@ export const ANTHROPIC_COUNT_OMIT = new Set([
   "metadata",
   "service_tier",
   "context_management",
+  "speed",
 ]);
 
 // OpenAI → POST /v1/responses/input_tokens. EMPIRICAL (verified live via scripts/e2e-hold.ts): this endpoint
@@ -156,7 +158,7 @@ export type CountTokensHoldOptions = {
 export function makeCountTokensHold(opts: CountTokensHoldOptions): HoldEstimator {
   const fetchImpl = opts.fetchImpl ?? fetch;
   return async function countTokensHold(input: HoldInput): Promise<HoldResult> {
-    const { model, body, maxTokens, countHeaders } = input;
+    const { model, body, maxTokens, countHeaders, oneHourCache, fastMode } = input;
     try {
       const countBody: Record<string, unknown> = { ...(body ?? {}) };
       for (const k of opts.omit) delete countBody[k];
@@ -181,7 +183,7 @@ export function makeCountTokensHold(opts: CountTokensHoldOptions): HoldEstimator
       // the UNPADDED count as inputTokens — the real input estimate for the disconnect bill (padding is
       // hold headroom, not usage).
       return {
-        micros: Math.min(byteBoundHold(input).micros, priceHoldBound(model, padded, maxTokens, { oneHourCache: input.oneHourCache })),
+        micros: Math.min(byteBoundHold(input).micros, priceHoldBound(model, padded, maxTokens, { oneHourCache, fastMode })),
         inputTokens,
         inputTokensSource: "counted",
       };

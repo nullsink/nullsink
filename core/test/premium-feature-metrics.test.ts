@@ -49,7 +49,8 @@ function harness(route: Route) {
 
 const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error: string }> = [
   { route: "anthropic", feature: "inference_geo", body: { inference_geo: "eu" }, error: "unsupported_option" },
-  { route: "anthropic", feature: "speed", body: { model: "claude-fable-5-2", speed: "fast" }, error: "unsupported_option" },
+  { route: "anthropic", feature: "speed", body: { speed: "fast" }, error: "unsupported_option" },
+  { route: "anthropic", feature: "speed", body: { model: "claude-fable-5-2", speed: "turbo" }, error: "unsupported_option" },
   { route: "anthropic", feature: "web_search", body: { tools: [{ type: "web_search_20250305" }] }, error: "unsupported_tool" },
   { route: "anthropic", feature: "web_fetch", body: { tools: [{ type: "web_fetch_20260318" }] }, error: "unsupported_tool" },
   { route: "anthropic", feature: "code_execution", body: { tools: [{ type: "code_execution_20250825" }] }, error: "unsupported_tool" },

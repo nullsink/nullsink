@@ -1,7 +1,5 @@
-// Provider #1: the Anthropic Messages API. Transparent passthrough — the body is forwarded unchanged
-// (prepareBody = identity), usage is read off the native response shape. makeAnthropicProvider closes over
-// the upstream creds + estimator (was built inline in createHandler before the providers/ seam).
-import { providerOf, extractUsage, streamUsageScanner } from "../cost";
+// Anthropic Messages API. The adapter forwards native requests and reads usage from native responses.
+import { providerOf, extractUsage, streamUsageScanner, fastModeMultiplier } from "../cost";
 import type { HoldEstimator } from "../hold";
 import type { PremiumFeature, Provider } from "./types";
 import { readOutputCap } from "./output-cap";
@@ -12,7 +10,7 @@ import { readOutputCap } from "./output-cap";
 // and generated thinking still use the ordinary input/cache/output usage fields we meter.
 // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
 // Keep the existing context-management version prefix, but pin new betas to the reviewed version so a
-// future revision needs its own billing review. Premium betas (fast mode, context-1m-*) remain stripped.
+// future revision needs its own billing review. Research-preview fast mode and other premium betas remain stripped.
 const ANTHROPIC_SAFE_BETA_PREFIXES = ["context-management-"];
 const ANTHROPIC_SAFE_BETAS = new Set(["thinking-binding-controls-2026-08-01"]);
 
@@ -75,8 +73,9 @@ export function makeAnthropicProvider(cfg: {
       // Premium-priced features the flat rate card doesn't cover. inference_geo (regional premium) and
       // server-side tools (web search / code exec) carry usage-based fees beyond per-token rates.
       if (body?.inference_geo != null) return { status: 400, error: "unsupported_option", feature: "inference_geo" };
-      // Some models honor fast mode without a beta header, at rates above the standard card.
-      if (body?.speed != null && body.speed !== "standard") return { status: 400, error: "unsupported_option", feature: "speed" };
+      const speed = body?.speed;
+      if (speed != null && speed !== "standard" && !(speed === "fast" && fastModeMultiplier(body.model) !== undefined))
+        return { status: 400, error: "unsupported_option", feature: "speed" };
       // MCP definitions/results can add input inside one request, beyond its initial reservation. Reject
       // native connector configuration explicitly rather than depending on a stripped beta to fail upstream.
       const mcpServers = body?.mcp_servers;
@@ -97,8 +96,7 @@ export function makeAnthropicProvider(cfg: {
       headers.set("x-api-key", cfg.apiKey); // we hold the key; the client never sees it
       if (!headers.has("anthropic-version")) headers.set("anthropic-version", cfg.version);
     },
-    // Forward the exact bytes — no mutation — UNLESS the global default had to supply a missing max_tokens
-    // (rare: Anthropic's API requires it, so real clients always send one), in which case inject it.
+    // Inject the configured output cap if the request omitted it.
     prepareBody: (raw, body, _streaming, outputCap) => (body.max_tokens === outputCap ? raw : JSON.stringify({ ...body, max_tokens: outputCap })),
     extractUsage,
     makeScanner: streamUsageScanner,

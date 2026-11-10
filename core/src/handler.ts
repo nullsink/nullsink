@@ -230,8 +230,16 @@ class LedgerSettlementError extends Error {
 
 type StreamTerminalCause = "complete" | "upstream_error" | "upstream_timeout" | "client_cancel" | "deadline" | "shutdown_drain";
 
-function priceMeteredUsage(metered: NonNullable<Metered>, requestModel: string): number {
-  return metered.unbilled === "upfront_refusal" ? 0 : priceUsage(metered.model, metered.usage, requestModel);
+function priceMeteredUsage(metered: NonNullable<Metered>, requestModel: string, fastMode: boolean): number {
+  if (metered.unbilled === "upfront_refusal") return 0;
+  // Use the admitted card for a fast request. A reported standard speed earns the lower rate;
+  // missing speed evidence keeps the requested rate. Standard requests never authorize a premium.
+  if (fastMode) return priceUsage(requestModel, metered.usage, { fastMode: metered.speed !== "standard" });
+  return priceUsage(metered.model, metered.usage, { fallbackModel: requestModel });
+}
+
+function priceInputFloor(model: string, inputTokens: number, fastMode: boolean): number {
+  return priceUsage(model, { input_tokens: inputTokens }, { fastMode });
 }
 
 type StreamSettlementDecision =
@@ -252,11 +260,12 @@ function decideStreamSettlement(input: {
   upstreamErrored: boolean;
   inputTokens: number;
   requestModel: string;
+  fastMode: boolean;
 }): StreamSettlementDecision {
-  const { cause, metered, upstreamErrored, inputTokens, requestModel } = input;
+  const { cause, metered, upstreamErrored, inputTokens, requestModel, fastMode } = input;
   const upstreamFailed = cause === "upstream_error" || cause === "upstream_timeout" || upstreamErrored;
   if (metered) {
-    const cost = priceMeteredUsage(metered, requestModel);
+    const cost = priceMeteredUsage(metered, requestModel, fastMode);
     if (upstreamFailed) {
       const partialCause = cause === "upstream_timeout" ? "upstream_timeout" : "upstream_error";
       return { outcome: "upstream_partial", cost, cause: partialCause, evidence: metered.evidence };
@@ -266,12 +275,7 @@ function decideStreamSettlement(input: {
   }
   if (upstreamFailed) return { outcome: "upstream_aborted", cost: 0 };
   if (cause === "client_cancel" || cause === "deadline") {
-    const cost = priceUsage(requestModel, {
-      input_tokens: inputTokens,
-      output_tokens: 0,
-      cache_creation_input_tokens: 0,
-      cache_read_input_tokens: 0,
-    }, requestModel);
+    const cost = priceInputFloor(requestModel, inputTokens, fastMode);
     return { outcome: "partial", cost, cause, evidence: "estimated" };
   }
   if (cause === "shutdown_drain") return { outcome: "shutdown_aborted", cost: 0 };
@@ -395,17 +399,15 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     if (!resolved.ok) { metrics.recordGate("model"); return denyApi(representative, 400, resolved.error); }
     const provider = resolved.provider;
     const model = resolved.model;
-    // Forward with the prefix stripped — body is rebuilt ONLY when a prefix was present, so the common
-    // (bare/native) path still forwards the exact original bytes. body.model is normalized so the hold
-    // estimator/count call and prepareBody all see the native id.
     if (resolved.prefixed) body.model = model;
-    const effectiveRaw = resolved.prefixed ? JSON.stringify(body) : raw;
 
     // premiumReject runs AFTER resolution by necessity — the gate is provider-specific, so it needs the
     // resolved provider. A request both unsupported-model and premium-violating is rejected as
     // unsupported_model first; both are terminal pre-spend 400s, so the order is immaterial to the caller.
     const rej = provider.premiumReject(body);
     if (rej) { metrics.recordPremiumReject(rej.feature); return denyApi(provider, rej.status, rej.error); }
+    const hasAnthropicSpeed = provider.id === "anthropic" && Object.hasOwn(body, "speed");
+    const fastMode = hasAnthropicSpeed && body.speed === "fast";
     // The request's output cap, or the global default if it omitted one (then injected into the forward
     // below so the bound is real). defaultMaxOutput=0 keeps the strict requirement (max_tokens_required).
     const clientCap = provider.outputCap(body);
@@ -423,7 +425,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
 
     // Output alone is a minimum reservation, not an estimate of the final bill. Skip the provider's
     // counting request when even this reservation cannot fit in the ledger or the available balance.
-    const outputReservation = priceHoldBound(model, 0, maxTokens);
+    const outputReservation = priceHoldBound(model, 0, maxTokens, { fastMode });
     if (!Number.isSafeInteger(outputReservation) || outputReservation < 0) {
       metrics.recordGate("request");
       return denyApi(provider, 400, "invalid_max_tokens");
@@ -440,12 +442,18 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // strict beta filter). Absent for OpenAI.
     const clientBeta = req.headers.get("anthropic-beta");
     let hold: HoldResult;
+    let effectiveRaw = raw;
     try {
+      // Rebuild namespaced requests and Anthropic requests with a speed field. The hold and relay
+      // must see the same parsed model and speed, even if the original JSON repeated a key.
+      if (resolved.prefixed || hasAnthropicSpeed)
+        effectiveRaw = JSON.stringify(body);
       hold = await provider.estimateHold({
         model,
         raw: effectiveRaw,
         body,
         maxTokens,
+        fastMode,
         countHeaders: clientBeta ? { "anthropic-beta": clientBeta } : undefined,
       });
       if (!isValidHoldResult(hold)) throw new Error("invalid hold estimate");
@@ -508,16 +516,6 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       if (provider.id === "anthropic") metrics.recordAnthropicSettlement(effectiveDebit, refusal);
       return effectiveDebit;
     };
-
-    // A provider-count result is suitable for an accepted-request input floor. The byte-bound fallback is
-    // intentionally a worst-case reservation ceiling, not usage, so discount it to the conventional bytes/4
-    // estimate when an upstream-caused buffered read failure leaves no terminal usage object.
-    const acceptedInputFloor = () => priceUsage(model, {
-      input_tokens: billableInputTokens,
-      output_tokens: 0,
-      cache_creation_input_tokens: 0,
-      cache_read_input_tokens: 0,
-    }, model);
 
     // Past this point the hold is debited — every buffered exit path awaits billActual; the streaming
     // path defers refund to settle() on the response stream's done/error/cancel callback (see below).
@@ -594,6 +592,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
               upstreamErrored: scan.errored(),
               inputTokens: billableInputTokens,
               requestModel: model,
+              fastMode,
             });
           }
 
@@ -740,7 +739,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       if (upstream.ok) {
         const metered = provider.extractUsage(text);
         if (metered) {
-          await billActual(priceMeteredUsage(metered, model), metered.evidence, metered.upfrontRefusal);
+          await billActual(priceMeteredUsage(metered, model, fastMode), metered.evidence, metered.upfrontRefusal);
           metrics.recordServed(); // a 2xx we metered actual usage on — billed clean (the success outcome)
         } else {
           await billActual(0);
@@ -765,7 +764,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
       const timedOut = isTimeoutError(err) || isTimeoutError(upstreamSignal?.reason);
       let charged: number;
       if (bufferedReadFailedAfterOk) {
-        const inputFloor = acceptedInputFloor();
+        const inputFloor = priceInputFloor(model, billableInputTokens, fastMode);
         charged = await billActual(inputFloor, "estimated");
         metrics.recordFailure("bufferedInputFloor", charged);
       } else {

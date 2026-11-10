@@ -148,7 +148,7 @@ for (const s of shapes) {
     const input = { model: s.model, raw: JSON.stringify(s.body), body: s.body, maxTokens: s.maxTokens };
     const hold = await s.hold(input);
     const metered = await generate(s);
-    const actual = priceUsage(metered.model, metered.usage, s.model);
+    const actual = priceUsage(metered.model, metered.usage, { fallbackModel: s.model });
     totalActualMicros += actual;
     // Did the count endpoint actually count, or did the estimator fall back to the byte bound?
     const byteInput = byteBoundHold(input).inputTokens;
