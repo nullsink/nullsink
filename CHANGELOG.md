@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.27.4](https://gitlab.com/c99e/nullsink/-/compare/v1.27.3...v1.27.4) (2026-11-10)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([a13f56e](https://gitlab.com/c99e/nullsink/-/commit/a13f56e0a8f9853664dd4ae1cb208dec032fdc03))
+* **billing:** reject Anthropic fast mode ([b14fa9d](https://gitlab.com/c99e/nullsink/-/commit/b14fa9d0488d2078642b31177f2a90d44bed07b6))
+
 ## [1.27.3](https://gitlab.com/c99e/nullsink/-/compare/v1.27.2...v1.27.3) (2026-11-08)
 
 ### Bug Fixes
