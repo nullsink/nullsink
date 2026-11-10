@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.28.0](https://gitlab.com/c99e/nullsink/-/compare/v1.27.4...v1.28.0) (2026-11-10)
+
+### Features
+
+* **billing:** support Anthropic fast mode ([8742107](https://gitlab.com/c99e/nullsink/-/commit/874210797c14cd31c8c7d57f534f75a410eee367))
+
 ## [1.27.4](https://gitlab.com/c99e/nullsink/-/compare/v1.27.3...v1.27.4) (2026-11-10)
 
 ### Bug Fixes
