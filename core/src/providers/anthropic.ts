@@ -75,6 +75,8 @@ export function makeAnthropicProvider(cfg: {
       // Premium-priced features the flat rate card doesn't cover. inference_geo (regional premium) and
       // server-side tools (web search / code exec) carry usage-based fees beyond per-token rates.
       if (body?.inference_geo != null) return { status: 400, error: "unsupported_option", feature: "inference_geo" };
+      // Some models honor fast mode without a beta header, at rates above the standard card.
+      if (body?.speed != null && body.speed !== "standard") return { status: 400, error: "unsupported_option", feature: "speed" };
       // MCP definitions/results can add input inside one request, beyond its initial reservation. Reject
       // native connector configuration explicitly rather than depending on a stripped beta to fail upstream.
       const mcpServers = body?.mcp_servers;
