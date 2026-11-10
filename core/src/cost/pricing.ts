@@ -68,13 +68,14 @@ export function assertRateInvariants(id: string, rate: Rate): Rate {
   return rate;
 }
 
-function scaleRate(rate: Rate): Rate {
+function scaleRate(rate: Rate, multiplier = 1): Rate {
+  const scale = multiplier * 1_000_000;
   return {
-    input: Math.round(rate.input * 1_000_000),
-    output: Math.round(rate.output * 1_000_000),
-    cache_read: Math.round(rate.cache_read * 1_000_000),
-    cache_write: Math.round(rate.cache_write * 1_000_000),
-    cache_write_1h: Math.round(rate.cache_write_1h * 1_000_000),
+    input: Math.round(rate.input * scale),
+    output: Math.round(rate.output * scale),
+    cache_read: Math.round(rate.cache_read * scale),
+    cache_write: Math.round(rate.cache_write * scale),
+    cache_write_1h: Math.round(rate.cache_write_1h * scale),
   };
 }
 
@@ -95,21 +96,35 @@ export function normalizeRateCard(id: string, base: Rate, tiers: ContextTier[] =
   return { base: assertRateInvariants(id, base), tiers: normalized };
 }
 
-// id → {provider, card}, sorted longest-id-first so the most specific match wins (see findModel for the
-// dated-suffix matching rule). Both base and tier rates take the same scale/validation path.
+function buildRateCard(id: string, entry: RawEntry, multiplier = 1): RateCard {
+  const tiers = (entry.tiers ?? []).map(({ min_total_input_tokens, ...rate }) => ({
+    minTotalInputTokens: min_total_input_tokens,
+    rate: scaleRate(rate, multiplier),
+  }));
+  return normalizeRateCard(id, scaleRate(entry, multiplier), tiers);
+}
+
+// Longest id wins when resolving dated standard models.
 const RATES: [id: string, m: PricedModel][] = RAW_PRICES
-  .map(([id, c]): [string, PricedModel] => [
-    id,
-    {
-      provider: c.provider,
-      card: normalizeRateCard(
-        id,
-        scaleRate(c),
-        (c.tiers ?? []).map(({ min_total_input_tokens, ...rate }) => ({ minTotalInputTokens: min_total_input_tokens, rate: scaleRate(rate) })),
-      ),
-    },
-  ])
+  .map(([id, entry]): [string, PricedModel] => [id, { provider: entry.provider, card: buildRateCard(id, entry) }])
   .sort((a, b) => b[0].length - a[0].length);
+
+// Reviewed GA Claude API IDs. The fast multiplier applies to every token rate, including cache
+// reads and both write TTLs. Apply it to the rate card before rounding the cost of a request.
+// https://platform.claude.com/docs/en/build-with-claude/fast-mode#pricing
+const FAST_MODE_MODELS = new Map([
+  ["claude-fable-5-2", 2],
+  ["claude-opus-5-5", 2],
+]);
+const FAST_MODE_CARDS = new Map(RAW_PRICES.flatMap(([id, entry]) => {
+  const multiplier = FAST_MODE_MODELS.get(id);
+  if (entry.provider !== "anthropic" || multiplier === undefined) return [];
+  return [[id, { multiplier, card: buildRateCard(id, entry, multiplier) }] as const];
+}));
+
+export function fastModeMultiplier(model: string): number | undefined {
+  return FAST_MODE_CARDS.get(model)?.multiplier;
+}
 
 // Fields we read out of a provider `usage` object (the canonical cross-provider shape — see usage/). output_tokens is the only one guaranteed present;
 // the rest default to 0.
@@ -145,8 +160,15 @@ function findModel(model: string): PricedModel | undefined {
   return RATES.find(([id]) => model === id || (model.startsWith(id + "-") && DATED_SUFFIX.test(model.slice(id.length + 1))))?.[1];
 }
 
-function findCard(model: string): RateCard | undefined {
-  return findModel(model)?.card;
+type RateSelection = { fastMode?: boolean; fallbackModel?: string };
+
+function requireRateCard(model: string, { fastMode, fallbackModel }: RateSelection): RateCard {
+  // Fast mode uses the reviewed request ID. Only standard pricing may fall back from a response model.
+  const card = fastMode
+    ? FAST_MODE_CARDS.get(model)?.card
+    : findModel(model)?.card ?? (fallbackModel ? findModel(fallbackModel)?.card : undefined);
+  if (!card) throw new Error(`no price for model: ${model}`);
+  return card;
 }
 
 // Whether we have a price for this model — the priced-or-not predicate. The live request gate is
@@ -273,13 +295,10 @@ export function costOfCard(card: RateCard, usage: Usage): number {
   return costOf(rateForInput(card, totalInputTokens(usage)), usage);
 }
 
-// Cost of one request in micro-dollars. `model` is normally the response's model; `fallback` is the
-// gate-validated request model, used when Anthropic resolves an alias to a response id we don't price (so
-// a request can never end up free). Throws only if neither is priced, which the gate makes impossible.
-export function priceUsage(model: string, usage: Usage, fallback?: string): number {
-  const card = findCard(model) ?? (fallback ? findCard(fallback) : undefined);
-  if (!card) throw new Error(`no price for model: ${model}`);
-  return costOfCard(card, usage);
+// Cost of one request in micro-dollars. Standard pricing can fall back to the admitted request
+// model when an upstream returns an unpriced alias. Fast pricing takes the admitted model directly.
+export function priceUsage(model: string, usage: Usage, options: RateSelection = {}): number {
+  return costOfCard(requireRateCard(model, options), usage);
 }
 
 // Sound UPPER-BOUND cost (micro-dollars) for sizing a pre-flight hold, at `rate`. Treats the whole prompt as
@@ -327,9 +346,7 @@ export function priceHoldBound(
   model: string,
   inputTokens: number,
   maxTokens: number,
-  opts: { oneHourCache?: boolean } = {},
+  opts: { oneHourCache?: boolean; fastMode?: boolean } = {},
 ): number {
-  const card = findCard(model);
-  if (!card) throw new Error(`no price for model: ${model}`);
-  return holdBoundOfCard(card, inputTokens, maxTokens, { oneHourCache: opts.oneHourCache });
+  return holdBoundOfCard(requireRateCard(model, opts), inputTokens, maxTokens, opts);
 }

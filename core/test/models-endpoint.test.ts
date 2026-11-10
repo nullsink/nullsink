@@ -38,11 +38,13 @@ const TINFOIL = { apiKey: "k", baseUrl: "https://up.example", estimateHold: byte
 const getModels = (h: (req: Request) => Promise<Response>) => h(new Request("https://proxy.local/v1/models"));
 const idsFor = (provider: string) => pricedModels().filter((m) => m.provider === provider).map((m) => m.id).sort();
 const json = async (res: Response): Promise<any> => JSON.parse(await res.text());
+const fastModeMultipliers = new Map([["claude-fable-5-2", 2], ["claude-opus-5-5", 2]]);
 const wireModel = (m: ReturnType<typeof pricedModels>[number]) => ({
   id: m.id,
   object: "model",
   created: 0,
   owned_by: m.provider,
+  fast_mode_multiplier: fastModeMultipliers.get(m.id),
   pricing: {
     input: m.input,
     output: m.output,
@@ -72,7 +74,7 @@ test("GET /v1/models: OpenAI list shape with per-model USD/Mtok pricing", async 
   }
 });
 
-test("GET /v1/models: projects every active pricebook entry with all five rates exactly", async () => {
+test("GET /v1/models: projects all standard rates and discloses the multiplier for supported fast models", async () => {
   const body = await json(await getModels(makeHandler({ anthropic: ANTHROPIC, openai: OPENAI, tinfoil: TINFOIL })));
   expect(body.data).toEqual(pricedModels().map(wireModel));
 });

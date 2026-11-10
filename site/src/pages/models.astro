@@ -2,6 +2,7 @@
 import TerminalModelRow from "../components/models/TerminalModelRow.astro";
 import TerminalLayout from "../layouts/TerminalLayout.astro";
 import { formatContextBoundary, modelCount, modelProviders } from "../lib/models/catalog";
+import { fastModeMultiplier } from "../../../core/src/cost/pricing";
 import "../styles/pages/models.css";
 
 const providers = modelProviders.map((provider, index) => ({
@@ -11,6 +12,10 @@ const providers = modelProviders.map((provider, index) => ({
   executionLabel: provider.trust === "sealed" ? "TEE-hosted" : "Model provider API",
   weights: provider.source === "open-weight" ? "open" : "closed",
   weightsLabel: provider.source === "open-weight" ? "Open-weight models" : "Proprietary models",
+  fastModels: provider.models.flatMap(({ id }) => {
+    const multiplier = fastModeMultiplier(id);
+    return multiplier === undefined ? [] : [{ id, multiplier }];
+  }),
   contextBoundary: (() => {
     const thresholds = new Set(
       provider.models.flatMap((model) => model.tiers.map((tier) => tier.minTotalInputTokens)),
@@ -145,6 +150,16 @@ const providers = modelProviders.map((provider, index) => ({
                   rel="noreferrer noopener"
                   aria-label="OpenAI API pricing documentation"
                 >Official pricing ↗</a>
+              </p>
+            )}
+
+            {provider.fastModels.length > 0 && (
+              <p class="rate-note">
+                Set <code>"speed": "fast"</code> on <code>POST /v1/messages</code> to opt in.
+                Multiply every listed token rate, including cache rates, by the factor shown for each model.
+                {" "}{provider.fastModels.map(({ id, multiplier }, index) => (
+                  <Fragment>{index ? ", " : ""}<code>{id}</code> ({multiplier}×)</Fragment>
+                ))}.
               </p>
             )}
 

@@ -510,20 +510,20 @@ test("fallback: priced primary wins; unpriced primary falls back; neither throws
   // A priced response model is always used as-is, regardless of the fallback.
   fc.assert(
     fc.property(registeredArb, registeredArb, usageArb, (primary, fallback, usage) => {
-      expect(priceUsage(primary, usage, fallback)).toBe(priceUsage(primary, usage));
+      expect(priceUsage(primary, usage, { fallbackModel: fallback })).toBe(priceUsage(primary, usage));
     }),
   );
   // An unpriced response model bills via the (priced) request fallback — never free.
   fc.assert(
     fc.property(unpricedArb, registeredArb, usageArb, (bad, fallback, usage) => {
-      expect(priceUsage(bad, usage, fallback)).toBe(priceUsage(fallback, usage));
+      expect(priceUsage(bad, usage, { fallbackModel: fallback })).toBe(priceUsage(fallback, usage));
     }),
   );
   // Neither priced → it throws (the gate makes this unreachable in practice).
   fc.assert(
     fc.property(unpricedArb, usageArb, (bad, usage) => {
       expect(() => priceUsage(bad, usage)).toThrow();
-      expect(() => priceUsage(bad, usage, "also-not-real")).toThrow();
+      expect(() => priceUsage(bad, usage, { fallbackModel: "also-not-real" })).toThrow();
     }),
   );
 });

@@ -2,6 +2,7 @@
 // global, identity-free read throttle (no money gate), each `(req) => Promise<Response>`. The payments trust domain
 // reads (/order-status, /rails) live in payment-reads.ts so the attested proxy never imports their source.
 import { deny, CONFLICTING_CREDENTIALS } from "../http";
+import { fastModeMultiplier } from "../cost";
 import { readProxyToken } from "../http/proxy-token";
 import { hashToken } from "../ledger/hash";
 import type { ProxyEndpointDeps } from "./types";
@@ -32,6 +33,7 @@ export function makeModels(d: ProxyEndpointDeps) {
           object: "model",
           created: 0,
           owned_by: m.provider,
+          fast_mode_multiplier: fastModeMultiplier(m.id),
           pricing: {
             input: m.input,
             output: m.output,

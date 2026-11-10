@@ -1,13 +1,14 @@
 // Anthropic usage adapter: extracts {model, usage} from an Anthropic response so we can price it. Two
 // shapes — a buffered JSON body (extractUsage) and an incremental SSE stream (streamUsageScanner). Both
-// retain only numeric usage and character counts, never completion content.
+// retain usage metadata and character counts without storing completion content.
 import type { Usage } from "../pricing";
-import { estimateTokensFromChars, isUsageCount, type Metered, type UpfrontRefusal, type UsageScanner } from "./types";
+import { estimateTokensFromChars, isUsageCount, type AnthropicSpeed, type Metered, type UpfrontRefusal, type UsageEvidence, type UsageScanner } from "./types";
 
-// message_delta may omit or null input/cache fields already supplied by message_start. Cache totals
-// are nullable in either shape; initial input and every output count are required numbers. Validate the
-// complete snapshot before replacing any previously observed evidence.
-function parseAnthropicUsage(u: any, previous?: Usage): Usage | null {
+type AnthropicUsage = Usage & { speed?: AnthropicSpeed };
+
+// message_delta may omit input/cache fields and speed already supplied by message_start. Validate
+// the numeric snapshot independently so a missing or unknown speed doesn't discard token evidence.
+function parseAnthropicUsage(u: any, previous?: AnthropicUsage): AnthropicUsage | null {
   if (!u || typeof u !== "object" || Array.isArray(u)) return null;
   if (u.cache_creation != null && (typeof u.cache_creation !== "object" || Array.isArray(u.cache_creation))) return null;
   const usage = {
@@ -17,7 +18,9 @@ function parseAnthropicUsage(u: any, previous?: Usage): Usage | null {
     cache_creation_1h_input_tokens: u.cache_creation?.ephemeral_1h_input_tokens === undefined ? previous?.cache_creation_1h_input_tokens ?? 0 : u.cache_creation.ephemeral_1h_input_tokens,
     cache_read_input_tokens: u.cache_read_input_tokens ?? previous?.cache_read_input_tokens ?? 0,
   };
-  return Object.values(usage).every(isUsageCount) ? usage : null;
+  if (!Object.values(usage).every(isUsageCount)) return null;
+  const speed = u.speed === "standard" || u.speed === "fast" ? u.speed : previous?.speed;
+  return { ...usage, speed };
 }
 
 // Do not waive separately reported work if new multi-attempt/server-tool modes are admitted later.
@@ -53,9 +56,13 @@ function classifyUpfrontRefusal(details: any): UpfrontRefusal {
   }
 }
 
-function meterUpfrontRefusal(model: string, usage: Usage, upfrontRefusal: UpfrontRefusal): NonNullable<Metered> {
+function meterUsage(model: string, { speed, ...usage }: AnthropicUsage, evidence: UsageEvidence = "reported"): NonNullable<Metered> {
+  return { model, usage, evidence, ...(speed === undefined ? {} : { speed }) };
+}
+
+function meterUpfrontRefusal(model: string, usage: AnthropicUsage, upfrontRefusal: UpfrontRefusal): NonNullable<Metered> {
   return {
-    model, usage, evidence: "reported", upfrontRefusal,
+    ...meterUsage(model, usage), upfrontRefusal,
     ...(upfrontRefusal.billing !== "billed" ? { unbilled: "upfront_refusal" as const } : {}),
   };
 }
@@ -69,7 +76,7 @@ export function extractUsage(text: string): Metered {
       // Partial refusals and ordinary zero-output replies still use normal pricing.
       if (emptyMessage(obj) && obj.stop_reason === "refusal" && usage.output_tokens === 0 && noAdditionalWork(obj.usage))
         return meterUpfrontRefusal(obj.model, usage, classifyUpfrontRefusal(obj.stop_details));
-      return { model: obj.model, usage, evidence: "reported" };
+      return meterUsage(obj.model, usage);
     }
   } catch {}
   return null;
@@ -84,7 +91,7 @@ export function extractUsage(text: string): Metered {
 export function streamUsageScanner(): UsageScanner {
   let buf = "";
   let model: string | null = null;
-  let usage: Usage | null = null;
+  let usage: AnthropicUsage | null = null;
   let contentChars = 0;
   let finalDelta = false;
   let terminalUsage = false;
@@ -175,13 +182,13 @@ export function streamUsageScanner(): UsageScanner {
       // the reported counters so exempt responses cannot fall into the no-usage input floor.
       // Completion freezes that evidence; subsequent errors affect outcome metrics, not the price.
       if (emptyStart && !sawContent && !additionalWork && !malformedFrame && (!errored || complete) && finalDelta && terminalStopReason === "refusal" && usage.output_tokens === 0 && terminalRefusal) {
-        return meterUpfrontRefusal(model, { ...usage }, { ...terminalRefusal });
+        return meterUpfrontRefusal(model, usage, { ...terminalRefusal });
       }
       const estimatedOutput = estimateTokensFromChars(contentChars);
       if (!complete && !terminalUsage && estimatedOutput > usage.output_tokens!) {
-        return { model, usage: { ...usage, output_tokens: estimatedOutput }, evidence: "estimated" };
+        return meterUsage(model, { ...usage, output_tokens: estimatedOutput }, "estimated");
       }
-      return { model, usage: { ...usage }, evidence: "reported" };
+      return meterUsage(model, usage);
     },
     errored: () => errored,
   };
