@@ -595,14 +595,6 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
-  "kimi-k3": {
-    "provider": "tinfoil",
-    "input": 4,
-    "output": 20,
-    "cache_read": 0.6,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
   "kimi-k3-1-pro": {
     "provider": "tinfoil",
     "input": 4,
