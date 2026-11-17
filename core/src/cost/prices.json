@@ -595,6 +595,14 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
+  "inkling-2-small": {
+    "provider": "tinfoil",
+    "input": 0.3,
+    "output": 1,
+    "cache_read": 0.03,
+    "cache_write": 0,
+    "cache_write_1h": 0
+  },
   "kimi-k3-1-pro": {
     "provider": "tinfoil",
     "input": 4,
