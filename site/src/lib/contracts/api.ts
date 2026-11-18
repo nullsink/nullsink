@@ -124,7 +124,7 @@ export function createApiReference(origin: string) {
     restrictions: [
       { scope: "Anthropic Messages", detail: "inference_geo and fee-bearing web-search or code-execution server tools are rejected." },
       { scope: "OpenAI Chat", detail: "Premium service tiers, web search, multiple choices, and audio input/output are rejected." },
-      { scope: "OpenAI Responses", detail: "Premium service tiers, built-in hosted tools, and audio input are rejected. background must be omitted or false: asynchronous generation is unsupported. Function tools remain usable." },
+      { scope: "OpenAI Responses", detail: "Premium service tiers, built-in hosted tools, audio input, and 12-hour prompt caching are rejected. The default 30-minute cache lifetime is supported. background must be omitted or false: asynchronous generation is unsupported. Function tools remain usable." },
       { scope: "Tinfoil Chat", detail: "n and best_of must be absent or exactly 1. web_search_options and code_execution_options are rejected as unsupported_option; function tools remain usable." },
     ],
     billing: {

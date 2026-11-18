@@ -10,7 +10,7 @@ import type { OutputCap } from "./output-cap";
 // Fixed, provider-authored labels: never include request values in aggregate feature metrics.
 export type PremiumFeature =
   | "service_tier" | "web_search" | "web_fetch" | "n" | "modalities" | "audio_output" | "audio_input"
-  | "background" | "file_search" | "code_interpreter" | "computer_use" | "image_generation"
+  | "background" | "prompt_cache_12h" | "file_search" | "code_interpreter" | "computer_use" | "image_generation"
   | "mcp" | "shell" | "local_shell" | "inference_geo" | "speed" | "code_execution" | "best_of";
 
 export type PremiumRejection = { status: number; error: string; feature: PremiumFeature };

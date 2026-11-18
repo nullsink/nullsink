@@ -125,10 +125,34 @@ function unsupportedResponsesToolFeature(tools: unknown): PremiumFeature | null 
   return null;
 }
 
+function hasTwelveHourBreakpoint(part: any): boolean {
+  return part?.prompt_cache_breakpoint?.ttl === "12h";
+}
+
+// Responses accepts cache lifetimes on the request and on individual content parts.
+// Check only those slots so client tool schemas, result text, and metadata stay opaque.
+function requestsTwelveHourCache(body: any): boolean {
+  if (body?.prompt_cache_options?.ttl === "12h") return true;
+
+  const variables = body?.prompt?.variables;
+  if (variables && typeof variables === "object" && !Array.isArray(variables) &&
+      Object.values(variables).some(hasTwelveHourBreakpoint)) return true;
+
+  if (!Array.isArray(body?.input)) return false;
+  return body.input.some((item: any) => {
+    if (item?.type === "function_call_output" || item?.type === "custom_tool_call_output") {
+      return Array.isArray(item.output) && item.output.some(hasTwelveHourBreakpoint);
+    }
+    return (item?.type == null || item.type === "message") &&
+      Array.isArray(item?.content) && item.content.some(hasTwelveHourBreakpoint);
+  });
+}
+
 function openaiResponsesPremiumReject(body: any): PremiumRejection | null {
   // Async work has no terminal usage in this POST response and no later settlement path here.
   if (Object.hasOwn(body ?? {}, "background") && body.background !== false) return { status: 400, error: "unsupported_option", feature: "background" };
   if (hasUnsupportedServiceTier(body)) return { status: 400, error: "unsupported_option", feature: "service_tier" };
+  if (requestsTwelveHourCache(body)) return { status: 400, error: "unsupported_option", feature: "prompt_cache_12h" };
   const toolFeature = unsupportedResponsesToolFeature(body?.tools);
   if (toolFeature) return { status: 400, error: "unsupported_tool", feature: toolFeature };
   // These input items introduce callable tools too. Inspect their declared tools only, not arbitrary

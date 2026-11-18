@@ -47,6 +47,27 @@ function harness(route: Route) {
   };
 }
 
+const longBreakpoint = { mode: "explicit", ttl: "12h" };
+const cachedText = { type: "input_text", text: "Shared reference", prompt_cache_breakpoint: longBreakpoint };
+const twelveHourCacheRequests = [
+  { prompt_cache_options: { ttl: "12h" } },
+  { input: [{ role: "developer", content: [cachedText] }] },
+  {
+    prompt_cache_options: { mode: "explicit", ttl: "30m" },
+    input: [
+      { role: "developer", content: "Shared instructions" },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "First part" }, cachedText] },
+    ],
+  },
+  { input: [{ type: "function_call_output", call_id: "call_1", output: [cachedText] }] },
+  { input: [{ type: "custom_tool_call_output", call_id: "call_2", output: [
+    { type: "input_image", detail: "auto", file_id: "file_image", prompt_cache_breakpoint: longBreakpoint },
+  ] }] },
+  { prompt: { id: "pmpt_1", variables: {
+    document: { type: "input_file", file_id: "file_doc", prompt_cache_breakpoint: longBreakpoint },
+  } } },
+];
+
 const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error: string }> = [
   { route: "anthropic", feature: "inference_geo", body: { inference_geo: "eu" }, error: "unsupported_option" },
   { route: "anthropic", feature: "speed", body: { speed: "fast" }, error: "unsupported_option" },
@@ -64,6 +85,10 @@ const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error:
   { route: "chat", feature: "audio_input", body: { messages: [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "private-audio-data" } }] }] }, error: "unsupported_option" },
   { route: "responses", feature: "background", body: { background: true }, error: "unsupported_option" },
   { route: "responses", feature: "service_tier", body: { service_tier: "private-tier-value" }, error: "unsupported_option" },
+  ...twelveHourCacheRequests.map((body) => ({
+    route: "responses" as const, feature: "prompt_cache_12h" as const,
+    body: { ...body, model: "gpt-5.6" }, error: "unsupported_option",
+  })),
   ...["web_search", "file_search", "code_interpreter", "computer_use", "image_generation"].map((feature) => ({
     route: "responses" as const, feature: feature as PremiumFeature,
     body: { tools: [{ type: `${feature}_private-version`, name: "private-tool-name" }] }, error: "unsupported_tool",
@@ -128,6 +153,28 @@ test("ordinary client tools and accepted defaults add no premium counts on any r
     expect(metrics.snapshot().premium).toEqual({});
     expect(metrics.snapshot().gate.premium).toBe(0);
     expect(h.calls).toEqual({ estimate: 1, open: 1, settle: 1, upstream: 1 });
+  }
+});
+
+test("Responses admits standard cache lifetimes and treats client data as opaque", async () => {
+  const quoted = JSON.stringify(cachedText);
+  for (const ttl of [undefined, "30m"]) {
+    const h = harness("responses");
+    const response = await h.send({
+      model: "gpt-5.6",
+      prompt_cache_options: { mode: "explicit", ttl },
+      input: [
+        { role: "user", content: [{ type: "input_text", text: quoted, prompt_cache_breakpoint: { mode: "explicit", ttl } }] },
+        { type: "function_call_output", call_id: "call_1", output: quoted },
+        { type: "custom_tool_call_output", call_id: "call_2", output: quoted },
+      ],
+      prompt: { id: "pmpt_1", variables: { example: quoted } },
+      metadata: { example: quoted },
+      tools: [{ type: "function", name: "example", parameters: { type: "object", const: cachedText } }],
+    });
+    expect(response.status).toBe(200);
+    expect(h.calls).toEqual({ estimate: 1, open: 1, settle: 1, upstream: 1 });
+    expect(metrics.snapshot().premium).toEqual({});
   }
 });
 
