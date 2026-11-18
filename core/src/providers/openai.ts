@@ -152,7 +152,14 @@ function openaiResponsesPremiumReject(body: any): PremiumRejection | null {
   // Async work has no terminal usage in this POST response and no later settlement path here.
   if (Object.hasOwn(body ?? {}, "background") && body.background !== false) return { status: 400, error: "unsupported_option", feature: "background" };
   if (hasUnsupportedServiceTier(body)) return { status: 400, error: "unsupported_option", feature: "service_tier" };
-  if (requestsTwelveHourCache(body)) return { status: 400, error: "unsupported_option", feature: "prompt_cache_12h" };
+  if (requestsTwelveHourCache(body)) {
+    return {
+      status: 400,
+      error: "unsupported_option",
+      feature: "prompt_cache_12h",
+      message: '12-hour prompt caching is unsupported. Use "30m" or omit the ttl field in prompt_cache_options and any prompt_cache_breakpoint.',
+    };
+  }
   const toolFeature = unsupportedResponsesToolFeature(body?.tools);
   if (toolFeature) return { status: 400, error: "unsupported_tool", feature: toolFeature };
   // These input items introduce callable tools too. Inspect their declared tools only, not arbitrary

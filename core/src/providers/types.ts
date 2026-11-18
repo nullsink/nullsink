@@ -13,7 +13,7 @@ export type PremiumFeature =
   | "background" | "prompt_cache_12h" | "file_search" | "code_interpreter" | "computer_use" | "image_generation"
   | "mcp" | "shell" | "local_shell" | "inference_geo" | "speed" | "code_execution" | "best_of";
 
-export type PremiumRejection = { status: number; error: string; feature: PremiumFeature };
+export type PremiumRejection = { status: number; error: string; feature: PremiumFeature; message?: string };
 
 export type Provider = {
   id: string;

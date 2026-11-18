@@ -341,11 +341,12 @@ test("the synced Anthropic context tiers are exactly the provider-verified model
   expect(verified).toEqual([["claude-haiku-5-5", [100_001]]]);
 });
 
-test.each(["gpt-6.1-sol", "gpt-6.1-terra"])("%s cache reads cost 5% of input and standard cache writes cost 1.25x on both context cards", (model) => {
-  // Unlike GPT-6 Sol's 10% cached-input rate, 6.1 Sol/Terra discount reads to 5%. Pin the documented
-  // semantics without freezing dollar prices, so routine price syncs can still update the card.
+test.each(["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"])("%s cache reads cost 5% of input and standard cache writes cost 1.25x on both context cards", (model) => {
+  // These ratios apply to each card's input price, so ordinary dollar-price changes can still sync.
   // https://developers.openai.com/api/docs/models/gpt-6.1-sol#pricing-notes
   // https://developers.openai.com/api/docs/models/gpt-6.1-terra#pricing-notes
+  // https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing
+  // https://developers.openai.com/api/docs/models/gpt-6.2-sol#pricing
   const card = PRICES[model]!;
   for (const rate of [card, ...card.tiers!]) {
     expect(rate.cache_read).toBe(rate.input * 0.05);

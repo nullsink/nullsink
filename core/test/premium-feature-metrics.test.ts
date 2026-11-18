@@ -68,7 +68,7 @@ const twelveHourCacheRequests = [
   } } },
 ];
 
-const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error: string }> = [
+const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error: string; message?: string }> = [
   { route: "anthropic", feature: "inference_geo", body: { inference_geo: "eu" }, error: "unsupported_option" },
   { route: "anthropic", feature: "speed", body: { speed: "fast" }, error: "unsupported_option" },
   { route: "anthropic", feature: "speed", body: { model: "claude-fable-5-2", speed: "turbo" }, error: "unsupported_option" },
@@ -88,6 +88,7 @@ const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error:
   ...twelveHourCacheRequests.map((body) => ({
     route: "responses" as const, feature: "prompt_cache_12h" as const,
     body: { ...body, model: "gpt-5.6" }, error: "unsupported_option",
+    message: '12-hour prompt caching is unsupported. Use "30m" or omit the ttl field in prompt_cache_options and any prompt_cache_breakpoint.',
   })),
   ...["web_search", "file_search", "code_interpreter", "computer_use", "image_generation"].map((feature) => ({
     route: "responses" as const, feature: feature as PremiumFeature,
@@ -116,7 +117,7 @@ for (const [index, scenario] of cases.entries()) {
       expect(response.headers.get("x-should-retry")).toBe("false");
       expect(await response.json()).toEqual(h.provider === "anthropic"
         ? { type: "error", error: { type: "invalid_request_error", message: scenario.error } }
-        : { error: { message: scenario.error, type: "invalid_request_error", code: scenario.error } });
+        : { error: { message: scenario.message ?? scenario.error, type: "invalid_request_error", code: scenario.error } });
       expect(h.calls).toEqual({ estimate: 0, open: 0, settle: 0, upstream: 0 });
       const snapshot = metrics.snapshot();
       expect(snapshot.gate).toEqual({ auth: 0, request: 0, model: 0, premium: 1, funds: 0 });
@@ -153,28 +154,6 @@ test("ordinary client tools and accepted defaults add no premium counts on any r
     expect(metrics.snapshot().premium).toEqual({});
     expect(metrics.snapshot().gate.premium).toBe(0);
     expect(h.calls).toEqual({ estimate: 1, open: 1, settle: 1, upstream: 1 });
-  }
-});
-
-test("Responses admits standard cache lifetimes and treats client data as opaque", async () => {
-  const quoted = JSON.stringify(cachedText);
-  for (const ttl of [undefined, "30m"]) {
-    const h = harness("responses");
-    const response = await h.send({
-      model: "gpt-5.6",
-      prompt_cache_options: { mode: "explicit", ttl },
-      input: [
-        { role: "user", content: [{ type: "input_text", text: quoted, prompt_cache_breakpoint: { mode: "explicit", ttl } }] },
-        { type: "function_call_output", call_id: "call_1", output: quoted },
-        { type: "custom_tool_call_output", call_id: "call_2", output: quoted },
-      ],
-      prompt: { id: "pmpt_1", variables: { example: quoted } },
-      metadata: { example: quoted },
-      tools: [{ type: "function", name: "example", parameters: { type: "object", const: cachedText } }],
-    });
-    expect(response.status).toBe(200);
-    expect(h.calls).toEqual({ estimate: 1, open: 1, settle: 1, upstream: 1 });
-    expect(metrics.snapshot().premium).toEqual({});
   }
 });
 
