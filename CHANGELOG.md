@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.28.1](https://gitlab.com/c99e/nullsink/-/compare/v1.28.0...v1.28.1) (2026-11-18)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([9125200](https://gitlab.com/c99e/nullsink/-/commit/912520049146c69c09eab8c1206a801c93518208))
+* **pricing:** sync prices from models.dev ([07a7cbc](https://gitlab.com/c99e/nullsink/-/commit/07a7cbc8d18b9832eaaf562205571e76298d3538))
+* **pricing:** verify GPT-6.2 context tiers ([453632e](https://gitlab.com/c99e/nullsink/-/commit/453632e4712b21f00cb22165c2a708332fd0d853))
+* **pricing:** sync prices from models.dev ([d19b9d1](https://gitlab.com/c99e/nullsink/-/commit/d19b9d1871dd8020235354c0defaab4767344310))
+* **openai:** reject 12-hour Responses cache writes ([a6a59f0](https://gitlab.com/c99e/nullsink/-/commit/a6a59f096e4c1fd5af5504db7e3dd60fd829ae79))
+* **openai:** explain cache lifetime errors and verify standard rates ([cf1cf6c](https://gitlab.com/c99e/nullsink/-/commit/cf1cf6c1ad623b14f7a5a84fcbfb4e6c2a8612fa))
+
 ## [1.28.0](https://gitlab.com/c99e/nullsink/-/compare/v1.27.4...v1.28.0) (2026-11-10)
 
 ### Features
