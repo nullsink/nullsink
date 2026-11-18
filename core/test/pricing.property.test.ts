@@ -264,7 +264,10 @@ test("missing cache-read prices fall back to the selected input rate, while expl
   expect(priceUsage("gpt-5.5-pro", above)).toBe(oracleCostAtRate(long, above));
 });
 
-test.each(["gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra"])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
+test.each([
+  "gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
+  "gpt-6.2-astra", "gpt-6.2-sol",
+])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
   const card = PRICES[model]!;
   expect(card.tiers).toHaveLength(1);
   const long = card.tiers![0]!;
@@ -384,6 +387,11 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     // Verified 2026-10-27: above 272K, full-request input/cache rates double and output is 1.5x.
     // https://developers.openai.com/api/docs/models/gpt-6.1-terra#pricing-notes
     ["gpt-6.1-terra", [272_001]],
+    // Verified 2026-11-18: both models reprice the full request above 272K input tokens.
+    // https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing
+    ["gpt-6.2-astra", [272_001]],
+    // https://developers.openai.com/api/docs/models/gpt-6.2-sol#pricing
+    ["gpt-6.2-sol", [272_001]],
   ]);
 });
 
