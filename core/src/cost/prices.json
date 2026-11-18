@@ -579,6 +579,42 @@
       }
     ]
   },
+  "gpt-6.2-astra": {
+    "provider": "openai",
+    "input": 8,
+    "output": 40,
+    "cache_read": 0.4,
+    "cache_write": 10,
+    "cache_write_1h": 10,
+    "tiers": [
+      {
+        "min_total_input_tokens": 272001,
+        "input": 16,
+        "output": 60,
+        "cache_read": 0.8,
+        "cache_write": 20,
+        "cache_write_1h": 20
+      }
+    ]
+  },
+  "gpt-6.2-sol": {
+    "provider": "openai",
+    "input": 2,
+    "output": 10,
+    "cache_read": 0.1,
+    "cache_write": 2.5,
+    "cache_write_1h": 2.5,
+    "tiers": [
+      {
+        "min_total_input_tokens": 272001,
+        "input": 4,
+        "output": 15,
+        "cache_read": 0.2,
+        "cache_write": 5,
+        "cache_write_1h": 5
+      }
+    ]
+  },
   "gpt-oss-120b": {
     "provider": "tinfoil",
     "input": 0.15,

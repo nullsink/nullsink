@@ -264,7 +264,10 @@ test("missing cache-read prices fall back to the selected input rate, while expl
   expect(priceUsage("gpt-5.5-pro", above)).toBe(oracleCostAtRate(long, above));
 });
 
-test.each(["gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra"])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
+test.each([
+  "gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
+  "gpt-6.2-astra", "gpt-6.2-sol",
+])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
   const card = PRICES[model]!;
   expect(card.tiers).toHaveLength(1);
   const long = card.tiers![0]!;
@@ -338,11 +341,12 @@ test("the synced Anthropic context tiers are exactly the provider-verified model
   expect(verified).toEqual([["claude-haiku-5-5", [100_001]]]);
 });
 
-test.each(["gpt-6.1-sol", "gpt-6.1-terra"])("%s cache reads cost 5% of input and standard cache writes cost 1.25x on both context cards", (model) => {
-  // Unlike GPT-6 Sol's 10% cached-input rate, 6.1 Sol/Terra discount reads to 5%. Pin the documented
-  // semantics without freezing dollar prices, so routine price syncs can still update the card.
+test.each(["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"])("%s cache reads cost 5% of input and standard cache writes cost 1.25x on both context cards", (model) => {
+  // These ratios apply to each card's input price, so ordinary dollar-price changes can still sync.
   // https://developers.openai.com/api/docs/models/gpt-6.1-sol#pricing-notes
   // https://developers.openai.com/api/docs/models/gpt-6.1-terra#pricing-notes
+  // https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing
+  // https://developers.openai.com/api/docs/models/gpt-6.2-sol#pricing
   const card = PRICES[model]!;
   for (const rate of [card, ...card.tiers!]) {
     expect(rate.cache_read).toBe(rate.input * 0.05);
@@ -384,6 +388,11 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     // Verified 2026-10-27: above 272K, full-request input/cache rates double and output is 1.5x.
     // https://developers.openai.com/api/docs/models/gpt-6.1-terra#pricing-notes
     ["gpt-6.1-terra", [272_001]],
+    // Verified 2026-11-18: both models reprice the full request above 272K input tokens.
+    // https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing
+    ["gpt-6.2-astra", [272_001]],
+    // https://developers.openai.com/api/docs/models/gpt-6.2-sol#pricing
+    ["gpt-6.2-sol", [272_001]],
   ]);
 });
 

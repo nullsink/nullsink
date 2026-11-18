@@ -405,7 +405,10 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // resolved provider. A request both unsupported-model and premium-violating is rejected as
     // unsupported_model first; both are terminal pre-spend 400s, so the order is immaterial to the caller.
     const rej = provider.premiumReject(body);
-    if (rej) { metrics.recordPremiumReject(rej.feature); return denyApi(provider, rej.status, rej.error); }
+    if (rej) {
+      metrics.recordPremiumReject(rej.feature);
+      return denyApi(provider, rej.status, rej.error, rej.message);
+    }
     const hasAnthropicSpeed = provider.id === "anthropic" && Object.hasOwn(body, "speed");
     const fastMode = hasAnthropicSpeed && body.speed === "fast";
     // The request's output cap, or the global default if it omitted one (then injected into the forward

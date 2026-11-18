@@ -117,6 +117,46 @@ for (const item of inputToolItems) {
   }
 }
 
+for (const cacheOptions of [{ mode: "explicit" }, { mode: "explicit", ttl: "30m" }]) {
+  for (const stream of [false, true]) {
+    test(`Responses forwards ${cacheOptions.ttl ?? "default"} cache lifetimes and settles ${stream ? "streamed" : "buffered"} writes`, async () => {
+      const model = "gpt-5.6";
+      const example = { type: "input_text", text: "Reference", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } };
+      const quoted = JSON.stringify(example);
+      const body = {
+        model, stream, max_output_tokens: 16, prompt_cache_options: cacheOptions,
+        input: [
+          { role: "user", content: [{ type: "input_text", text: quoted, prompt_cache_breakpoint: cacheOptions }] },
+          { type: "function_call", name: "example", call_id: "call_1", arguments: "{}" },
+          { type: "function_call_output", call_id: "call_1", output: quoted },
+          { type: "custom_tool_call", name: "echo", call_id: "call_2", input: quoted },
+          { type: "custom_tool_call_output", call_id: "call_2", output: quoted },
+        ],
+        prompt: { id: "pmpt_1", variables: { example: quoted } },
+        metadata: { example: quoted },
+        tools: [
+          { type: "function", name: "example", strict: false, parameters: {
+            type: "object", properties: { reference: { type: "object", default: example } },
+          } },
+          { type: "custom", name: "echo" },
+        ],
+      };
+      const usage = { input_tokens: 40, output_tokens: 2, input_tokens_details: { cached_tokens: 8, cache_write_tokens: 16 } };
+      const result = { model, output: [], usage };
+      const reply = stream ? `data: ${JSON.stringify({ type: "response.completed", response: result })}\n\n` : JSON.stringify(result);
+      const { send, calls, forwarded, charged } = harness(reply, stream);
+      const response = await send("/v1/responses", body);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(reply);
+      expect(forwarded).toStrictEqual([{ ...body, store: false, service_tier: "default" }]);
+      expect(calls).toEqual({ estimate: 1, open: 1, settle: 1, upstream: 1 });
+      expect(charged).toEqual([priceUsage(model, {
+        input_tokens: 16, cache_read_input_tokens: 8, cache_creation_input_tokens: 16, output_tokens: 2,
+      })]);
+    });
+  }
+}
+
 for (const option of ["web_search_options", "code_execution_options"]) {
   test(`Tinfoil ${option} retains its existing pre-spend rejection`, async () => {
     const { send, calls } = harness();
