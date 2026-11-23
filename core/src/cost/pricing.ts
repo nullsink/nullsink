@@ -148,6 +148,11 @@ export type Usage = {
 // Same shape site/sync-models.ts collapses. Anchored: the WHOLE remainder after the id must be the date.
 const DATED_SUFFIX = /^(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
+// OpenAI shut down its May 2024 GPT-4o snapshot on 2026-10-23. The base model still
+// serves other dates, so dropping the snapshot from prices.json alone would admit it.
+// https://developers.openai.com/api/docs/deprecations
+export const RETIRED_GPT_4O_SNAPSHOT = "gpt-4o-2024-05-13";
+
 // Exact match, or a known id extended by a DATED suffix only — `claude-opus-4-1` matches
 // `claude-opus-4-1-20250805`, `gpt-4o` matches `gpt-4o-2024-08-06`. Longest id wins. Anything else,
 // including a dash-separated NAMED variant, must NOT be absorbed: providers price variants independently
@@ -157,6 +162,7 @@ const DATED_SUFFIX = /^(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 // covers `claude-opus-4-1` vs `claude-opus-4-12345` (no dash) and keeps off-card variants
 // (gpt-4o-audio-preview) out even without their isOffCardModel marker.
 function findModel(model: string): PricedModel | undefined {
+  if (model === RETIRED_GPT_4O_SNAPSHOT) return undefined;
   return RATES.find(([id]) => model === id || (model.startsWith(id + "-") && DATED_SUFFIX.test(model.slice(id.length + 1))))?.[1];
 }
 

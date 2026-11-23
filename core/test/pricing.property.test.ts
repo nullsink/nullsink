@@ -12,6 +12,7 @@
 //   - fixed-card monotonicity plus context selection, whole-request repricing, and sound tier-aware holds.
 import { test, expect } from "bun:test";
 import fc from "fast-check";
+import { buildRate } from "../cli/model-rate";
 import {
   assertRateInvariants,
   costOf,
@@ -37,6 +38,7 @@ type UsdRate = UsdTokenRate & { provider: string; tiers?: UsdContextTier[] };
 // now), so it stays a faithful independent check of the real rates.
 const PRICES = prices as Record<string, UsdRate>;
 const IDS = Object.keys(PRICES);
+const retiredGpt4oSnapshot = "gpt-4o-2024-05-13";
 
 // Independent reimplementation of the matcher: among every registered id that is an exact match, or that
 // `model` extends by a DATED suffix only (-YYYYMMDD / -YYYY-MM-DD), the LONGEST id wins. A dash-separated
@@ -44,6 +46,7 @@ const IDS = Object.keys(PRICES);
 // serve it at the wrong rate (gpt-5.6-pro at gpt-5.6's card). Mirrors lookup's contract without copying
 // its code.
 function oracleRate(model: string): UsdRate | undefined {
+  if (model === retiredGpt4oSnapshot) return undefined;
   let best: { id: string; rate: UsdRate } | undefined;
   for (const [id, rate] of Object.entries(PRICES)) {
     const dated = model.startsWith(id + "-") && /^(?:\d{8}|\d{4}-\d{2}-\d{2})$/.test(model.slice(id.length + 1));
@@ -245,9 +248,9 @@ test("missing cache-read prices fall back to the selected input rate, while expl
     }
   }
 
-  // An explicit source value still wins. models.dev explicitly publishes zero for this legacy card;
-  // nullish fallback must not rewrite it to the ordinary input rate.
-  expect(PRICES["gpt-3.5-turbo"]!.cache_read).toBe(0);
+  const source = { input: 2, output: 4 };
+  expect(buildRate(source, "fixture").cache_read).toBe(2);
+  expect(buildRate({ ...source, cache_read: 0 }, "fixture").cache_read).toBe(0);
 
   const million = 1_000_000;
   expect(priceUsage("gpt-5-pro", { cache_read_input_tokens: million })).toBe(
@@ -401,6 +404,14 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
 test.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])("%s stays unavailable without Daybreak account access", (model) => {
   expect(PRICES[model]).toBeUndefined();
   expect(isPriced(model)).toBe(false);
+});
+
+test("the retired May 2024 GPT-4o snapshot cannot inherit the base rate", () => {
+  expect(PRICES[retiredGpt4oSnapshot]).toBeUndefined();
+  expect(isPriced(retiredGpt4oSnapshot)).toBe(false);
+  expect(() => priceUsage(retiredGpt4oSnapshot, { input_tokens: 1 })).toThrow("no price for model");
+  expect(isPriced("gpt-4o")).toBe(true);
+  expect(isPriced("gpt-4o-2024-08-06")).toBe(true);
 });
 
 test("a NAMED variant is never absorbed by its base id; dated releases still are", () => {

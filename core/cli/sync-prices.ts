@@ -5,7 +5,8 @@
 // carries a `provider` tag (carried straight from models.dev, never inferred) so the runtime can reject a
 // model sent to the wrong provider's endpoint locally instead of forwarding it for an upstream 404. This
 // runs at dev time only; the proxy itself never calls the network for prices.
-import { OFF_CARD_MODEL_MARKERS, type Rate } from "../src/cost";
+import { OFF_CARD_MODEL_MARKERS, RETIRED_GPT_4O_SNAPSHOT, type Rate } from "../src/cost";
+import { buildRate } from "./model-rate";
 
 const SRC = "https://models.dev/api.json";
 
@@ -38,12 +39,10 @@ const ANTHROPIC_RETIRED = new Set([
   "claude-sonnet-4-20250514",
 ]);
 
-// OpenAI counterpart: ids models.dev still lists but that 404 `model_not_found` on the live API for our
-// account across /v1/models, /v1/chat/completions, AND /v1/responses (probed 2026-06-06). o1-mini and
-// o1-preview are the retired first-gen reasoning preview/mini; o3-pro and gpt-5.3-codex-spark 404 on every
-// endpoint including their native one. Same fail-SAFE contract as ANTHROPIC_RETIRED: a dead id not yet
-// listed still full-refunds, and a still-live id only re-adds on re-sync. Re-probe when OpenAI retires more.
+// Exclude the retired May 2024 GPT-4o snapshot even if models.dev lists it again. The other
+// IDs returned model_not_found for our account on all OpenAI endpoints when probed on 2026-06-06.
 const OPENAI_RETIRED = new Set([
+  RETIRED_GPT_4O_SNAPSHOT,
   "gpt-5.3-codex-spark",
   "o1-mini",
   "o1-preview",
@@ -100,30 +99,6 @@ const PROVIDERS: ProviderConfig[] = [
   { name: "tinfoil", retired: new Set() },
 ];
 
-// One construction path keeps base and tier invariants aligned: cache reads default to their own card's
-// input, Anthropic 1h writes to 2× input, and a missing 1h classification stays billing-neutral at the
-// standard cache-write rate.
-function buildRate(provider: ProviderConfig, cost: any, label: string): Rate {
-  const cache_write = cost?.cache_write ?? 0;
-  const rate: Rate = {
-    input: cost?.input,
-    output: cost?.output,
-    cache_read: cost?.cache_read ?? cost?.input,
-    cache_write,
-    cache_write_1h: cost?.cache_write_1h ??
-      (provider.cacheWrite1hInputMultiplier == null ? cache_write : provider.cacheWrite1hInputMultiplier * cost?.input),
-  };
-  for (const [key, value] of Object.entries(rate)) {
-    if (!(typeof value === "number" && Number.isFinite(value) && value >= 0)) {
-      throw new Error(`${label}: rate ${key} is not a finite non-negative number: ${value}`);
-    }
-  }
-  if (rate.cache_write_1h < rate.cache_write) {
-    throw new Error(`${label}: cache_write_1h (${rate.cache_write_1h}) < cache_write (${rate.cache_write}) would let a 1h-classified write bill less`);
-  }
-  return rate;
-}
-
 function buildContextTiers(provider: ProviderConfig, cost: any, id: string): Array<Rate & { min_total_input_tokens: number }> | undefined {
   const rawTiers = cost?.tiers;
   // context_over_200k is a lossy compatibility projection: it omits the exact threshold. Never silently
@@ -149,7 +124,7 @@ function buildContextTiers(provider: ProviderConfig, cost: any, id: string): Arr
     if (!Number.isSafeInteger(min_total_input_tokens)) throw new Error(`${id}: normalized context tier threshold is not a safe integer: ${min_total_input_tokens}`);
     if (seen.has(min_total_input_tokens)) throw new Error(`${id}: duplicate context tier threshold ${min_total_input_tokens}`);
     seen.add(min_total_input_tokens);
-    return { min_total_input_tokens, ...buildRate(provider, tier, `${id}.tiers[${index}]`) };
+    return { min_total_input_tokens, ...buildRate(tier, `${id}.tiers[${index}]`, provider.cacheWrite1hInputMultiplier) };
   });
   tiers.sort((a, b) => a.min_total_input_tokens - b.min_total_input_tokens);
   return tiers;
@@ -172,7 +147,7 @@ for (const provider of PROVIDERS) {
     // replaces the old cross-source dup-throw in pricing.mergeRawPrices, now that Tinfoil is synced here too.)
     if (id in out) throw new Error(`duplicate priced model id "${id}" across providers (${(out[id] as { provider: string }).provider} vs ${name}) — pricing must key by (provider, id)`);
     const c = m.cost;
-    const rate = buildRate(provider, c, id);
+    const rate = buildRate(c, id, provider.cacheWrite1hInputMultiplier);
     const tiers = buildContextTiers(provider, c, id);
     const entry = {
       provider: name,
