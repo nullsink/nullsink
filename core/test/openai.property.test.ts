@@ -713,10 +713,8 @@ test("openai chat streaming: an error frame THEN a client disconnect still refun
   errSpy.mockRestore();
 });
 
-test("off-card models are rejected at the gate, NOT re-admitted as their priced base via prefix-match", async () => {
-  // Fee-bearing and audio variants must not inherit a base model's text-token card. Reject on both
-  // endpoints before forwarding, while retaining a positive control for the priced gpt-4o base.
-  for (const model of ["o3-deep-research", "o4-mini-deep-research", "gpt-4o-audio-preview", "gpt-4o-mini-audio-preview", "gpt-4o-realtime-preview"]) {
+test("both OpenAI endpoints reject off-card variants and the retired GPT-4o snapshot before forwarding", async () => {
+  for (const model of ["o3-deep-research", "o4-mini-deep-research", "gpt-4o-audio-preview", "gpt-4o-mini-audio-preview", "gpt-4o-realtime-preview", "gpt-4o-2024-05-13"]) {
     let reached = false;
     const { handler, balances } = makeHandler(async () => {
       reached = true;

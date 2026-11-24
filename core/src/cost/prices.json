@@ -177,30 +177,6 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
-  "gpt-3.5-turbo": {
-    "provider": "openai",
-    "input": 0.5,
-    "output": 1.5,
-    "cache_read": 0,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "gpt-4": {
-    "provider": "openai",
-    "input": 30,
-    "output": 60,
-    "cache_read": 30,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "gpt-4-turbo": {
-    "provider": "openai",
-    "input": 10,
-    "output": 30,
-    "cache_read": 10,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
   "gpt-4.1": {
     "provider": "openai",
     "input": 2,
@@ -217,27 +193,11 @@
     "cache_write": 0,
     "cache_write_1h": 0
   },
-  "gpt-4.1-nano": {
-    "provider": "openai",
-    "input": 0.1,
-    "output": 0.4,
-    "cache_read": 0.025,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
   "gpt-4o": {
     "provider": "openai",
     "input": 2.5,
     "output": 10,
     "cache_read": 1.25,
-    "cache_write": 0,
-    "cache_write_1h": 0
-  },
-  "gpt-4o-2024-05-13": {
-    "provider": "openai",
-    "input": 5,
-    "output": 15,
-    "cache_read": 5,
     "cache_write": 0,
     "cache_write_1h": 0
   },
