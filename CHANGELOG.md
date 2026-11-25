@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.28.2](https://gitlab.com/c99e/nullsink/-/compare/v1.28.1...v1.28.2) (2026-11-25)
+
+### Bug Fixes
+
+* **pricing:** guard retired GPT-4o snapshot during price sync ([f993597](https://gitlab.com/c99e/nullsink/-/commit/f99359765d6e9fbc3d5f18450f1bf361cc9aba74))
+* **pricing:** sync prices from models.dev ([f57ec1c](https://gitlab.com/c99e/nullsink/-/commit/f57ec1c56132c1fb2bb5f1d7da3c4e2a3592679b))
+* **pricing:** verify GPT-6.2 healthcare rates during sync ([88ffbe0](https://gitlab.com/c99e/nullsink/-/commit/88ffbe0af7743b899b7ed75c8b0f433087caf83a))
+* **pricing:** sync prices from models.dev ([cbdc102](https://gitlab.com/c99e/nullsink/-/commit/cbdc102414157341331c85382c22d82d0aa4f10f))
+
 ## [1.28.1](https://gitlab.com/c99e/nullsink/-/compare/v1.28.0...v1.28.1) (2026-11-18)
 
 ### Bug Fixes
