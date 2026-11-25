@@ -269,7 +269,7 @@ test("missing cache-read prices fall back to the selected input rate, while expl
 
 test.each([
   "gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
-  "gpt-6.2-astra", "gpt-6.2-sol",
+  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare",
 ])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
   const card = PRICES[model]!;
   expect(card.tiers).toHaveLength(1);
@@ -344,7 +344,9 @@ test("the synced Anthropic context tiers are exactly the provider-verified model
   expect(verified).toEqual([["claude-haiku-5-5", [100_001]]]);
 });
 
-test.each(["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"])("%s cache reads cost 5% of input and standard cache writes cost 1.25x on both context cards", (model) => {
+test.each([
+  "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare",
+])("%s cache reads cost 5% of input and standard cache writes cost 1.25x on both context cards", (model) => {
   // These ratios apply to each card's input price, so ordinary dollar-price changes can still sync.
   // https://developers.openai.com/api/docs/models/gpt-6.1-sol#pricing-notes
   // https://developers.openai.com/api/docs/models/gpt-6.1-terra#pricing-notes
@@ -394,8 +396,12 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     // Verified 2026-11-18: both models reprice the full request above 272K input tokens.
     // https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing
     ["gpt-6.2-astra", [272_001]],
+    // Both GPT-6.2 healthcare configurations use long-context rates above 272K input tokens.
+    // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+    ["gpt-6.2-astra-healthcare", [272_001]],
     // https://developers.openai.com/api/docs/models/gpt-6.2-sol#pricing
     ["gpt-6.2-sol", [272_001]],
+    ["gpt-6.2-sol-healthcare", [272_001]],
   ]);
 });
 
@@ -404,6 +410,19 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
 test.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])("%s stays unavailable without Daybreak account access", (model) => {
   expect(PRICES[model]).toBeUndefined();
   expect(isPriced(model)).toBe(false);
+});
+
+// OpenAI can return the base ID for a healthcare request. Settlement looks up that response ID.
+// https://github.com/anomalyco/models.dev/pull/14581
+test.each(["gpt-6.2-astra", "gpt-6.2-sol"])("%s and its healthcare configuration bill identically when the response names the base model", (base) => {
+  expect(PRICES[`${base}-healthcare`]).toEqual(PRICES[base]);
+});
+
+test.each(["gpt-6-astra", "gpt-6.1-sol"])("%s stays priced while its healthcare variant lacks a verified cache-write rate", (base) => {
+  const healthcare = `${base}-healthcare`;
+  expect(PRICES[healthcare]).toBeUndefined();
+  expect(isPriced(healthcare)).toBe(false);
+  expect(isPriced(base)).toBe(true);
 });
 
 test("the retired May 2024 GPT-4o snapshot cannot inherit the base rate", () => {
