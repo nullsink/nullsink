@@ -58,6 +58,15 @@ const OPENAI_ACCESS_RESTRICTED = new Set([
   "gpt-daybreak-red-latest",
 ]);
 
+// These healthcare models report cache writes, but OpenAI omits their write prices.
+// buildRate defaults missing write prices to zero. Keep these cards out until the prices are verified.
+// https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+// https://github.com/anomalyco/models.dev/pull/14581
+const OPENAI_UNVERIFIED_CACHE_WRITE_RATES = new Set([
+  "gpt-6-astra-healthcare",
+  "gpt-6.1-sol-healthcare",
+]);
+
 // A model is billable at our per-token rate cards iff it has input+output token pricing (output > 0) AND
 // its ONLY output modality is text. This curates the catalogue down to text-chat models, dropping what we
 // can't meter at token rates: embeddings (output cost 0), image generation (output: ["image"]), and
@@ -137,7 +146,7 @@ for (const provider of PROVIDERS) {
   const models = data[name]?.models ?? {};
   for (const [id, m] of Object.entries<any>(models)) {
     if (retired.has(id)) continue; // retired upstream — see note above
-    if (name === "openai" && OPENAI_ACCESS_RESTRICTED.has(id)) continue;
+    if (name === "openai" && (OPENAI_ACCESS_RESTRICTED.has(id) || OPENAI_UNVERIFIED_CACHE_WRITE_RATES.has(id))) continue;
     // Catalog policy: no OpenAI o-series models, including variants and dated snapshots.
     if (name === "openai" && /^o\d+(?:-|$)/.test(id)) continue;
     if (!billableTextModel(m)) continue;
