@@ -100,12 +100,6 @@ const openaiDeps = OPENAI_API_KEY
 // body and selects the tokenization fields itself, so the shared estimator needs no omit list.
 const TINFOIL_API_KEY = process.env.TINFOIL_API_KEY;
 const sealedOperatorHash = process.env.TINFOIL_SEALED_OPERATOR_KEY_HASH;
-const sealedChat = sealedOperatorHash ? makeSealedChat({
-  operatorKeyHash: sealedOperatorHash,
-  apiKey: TINFOIL_API_KEY ?? "",
-  maxBodyBytes: MAX_MESSAGES_BODY_BYTES,
-  timeoutMs: UPSTREAM_TIMEOUT_MS,
-}) : undefined;
 const TINFOIL_BASE_URL = process.env.TINFOIL_BASE_URL ?? "https://inference.tinfoil.sh";
 const tinfoilDeps = TINFOIL_API_KEY
   ? {
@@ -150,16 +144,22 @@ if (session.recoveredHolds > 0) {
   );
 }
 
-// Live streaming settlements. handler.ts registers each stream's settle() here for its lifetime and removes it
-// the moment billing finalizes. The shutdown handler drains this so a request still streaming at restart is
-// billed its metered partial (rest refunded) rather than left with the full hold debited.
+// Ordinary streams and sealed holds share the shutdown drain. A sealed request registers before dispatch
+// because the provider can start work before returning its response headers.
 const inflight = new Set<(reason?: "drain") => Promise<void>>();
 
 const handler = createProxyHandler({
   anthropic: anthropicDeps,
   openai: openaiDeps,
   tinfoil: tinfoilDeps,
-  sealedChat,
+  sealedChat: sealedOperatorHash ? makeSealedChat({
+    operatorKeyHash: sealedOperatorHash,
+    apiKey: TINFOIL_API_KEY ?? "",
+    maxBodyBytes: MAX_MESSAGES_BODY_BYTES,
+    timeoutMs: UPSTREAM_TIMEOUT_MS,
+    balances,
+    inflight,
+  }) : undefined,
   upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
   streamSettleDeadlineMs: STREAM_SETTLE_DEADLINE_MS,
   maxMessagesBodyBytes: MAX_MESSAGES_BODY_BYTES,
@@ -222,7 +222,7 @@ const shutdown = async () => {
     onSettleError: (err) => log.error("shutdown", `force-settle of an in-flight stream threw (others unaffected): ${log.errMsg(err)}`),
   });
   if (forceSettled > 0)
-    log.warn("shutdown", `force-settled ${forceSettled} in-flight stream(s) at the drain deadline (metered partial billed, rest refunded)`);
+    log.warn("shutdown", `force-settled ${forceSettled} in-flight request(s) at the drain deadline`);
   flushMetrics();
   await server.stop(true); // hard-close anything still open
   process.exit(0);
