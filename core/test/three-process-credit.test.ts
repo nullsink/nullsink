@@ -129,6 +129,7 @@ test("a credited token completes one metered request across all three processes"
   spawn(PROXY, {
     PORT: String(proxyPort), HOST: "127.0.0.1", ANTHROPIC_API_KEY: "upstream-secret",
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}`, HOLD_ESTIMATOR: "byte", LEDGER_SOCK: ledgerSock,
+    TINFOIL_SEALED_OPERATOR_KEY_HASH: hashToken("sealed-operator"), TINFOIL_API_KEY: "synthetic-provider-key",
   });
   // The independent sender must keep delivering even while the on-chain poll is unresolved.
   spawn(PAYMENTS, {
@@ -160,6 +161,13 @@ test("a credited token completes one metered request across all three processes"
   expect(crossed).toBe(true); // the credit crossed the socket and is visible through the metered read path
   expect(walletReturned).toBe(false); // no wallet result was needed to deliver this already-queued credit
   releaseWallet();
+
+  // An enabled pilot still rejects a funded prepaid key. Only the operator reaches envelope validation.
+  const sealedChat = (key: string) => fetch(`http://127.0.0.1:${proxyPort}/sealed/v1/chat/completions`, {
+    method: "POST", headers: { authorization: `Bearer ${key}` }, body: "{}",
+  });
+  expect((await sealedChat(token)).status).toBe(401);
+  expect((await sealedChat("sealed-operator")).status).toBe(400);
 
   const metered = await fetch(`http://127.0.0.1:${proxyPort}/v1/messages`, {
     method: "POST",

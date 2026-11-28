@@ -10,13 +10,13 @@
 # Design:
 #   - TWO upstreams, defaulting to loopback (HOST=127.0.0.1); only Caddy faces the internet.
 #     NULLSINK_PROXY_UPSTREAM and NULLSINK_PAYMENTS_UPSTREAM allow a separate edge to use private addresses.
-#       :8080  nullsink-proxy    — the proxy trust domain: /v1/* + /balance
+#       :8080  nullsink-proxy    — the proxy trust domain: /v1/* + sealed chat + /balance
 #       :8081  nullsink-payments — the payments trust domain: /buy + /order-status + /rails
 #     The two HTTP routers separate privilege: a request that carries a prompt never reaches the process that
 #     holds the payment→token link, and vice versa. Route each path to exactly one upstream — there is no
 #     shared router behind these ports, so a misrouted path is a hard 404, not a silent cross-trust-domain call.
 #   - Public surface = the static UI + POST /v1/messages + POST /v1/chat/completions + POST /v1/responses + GET /v1/models
-#     + GET /balance + POST /buy + POST /order-status + GET /rails.
+#     + GET /balance + POST /buy + POST /order-status + GET /rails. The app gates POST /sealed/v1/chat/completions.
 #   - /buy IS routed: a browser-side UI can only call a reachable endpoint, and we run no server-side BFF,
 #     so /buy is publicly reachable. That's fine: /buy hands out a payment address, not free value, and is
 #     bounded by the app's resource caps. No CAPTCHA/PoW gate (decided). We simply don't advertise it.
@@ -78,7 +78,7 @@
 	# otherwise reject Content-Length first with a bare 413 (or reset the connection). Unknown-length
 	# uploads remain bounded by request_body below. Never rewrite a genuine upstream 413 response.
 	@metered_content_length {
-		path /v1/messages /v1/chat/completions /v1/responses
+		path /v1/messages /v1/chat/completions /v1/responses /sealed/v1/chat/completions
 		expression {http.request.header.Content-Length} != '' && int({http.request.header.Content-Length}) > 33554432
 	}
 	error @metered_content_length "payload_too_large" 413
@@ -118,6 +118,20 @@
 		}
 		reverse_proxy {$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080} {
 			flush_interval -1
+			header_up -X-Forwarded-For
+		}
+	}
+
+	@sealed_chat {
+		method POST
+		path /sealed/v1/chat/completions
+	}
+	handle @sealed_chat {
+		request_body {
+			max_size 32MiB
+		}
+		# Keep Caddy's default cancellation behavior so a disconnect reaches the relay.
+		reverse_proxy {$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080} {
 			header_up -X-Forwarded-For
 		}
 	}
@@ -183,7 +197,7 @@
 	}
 
 	@openai_too_large {
-		path /v1/chat/completions /v1/responses
+		path /v1/chat/completions /v1/responses /sealed/v1/chat/completions
 		expression {err.status_code} == 413
 	}
 	handle @openai_too_large {
@@ -218,6 +232,17 @@
 	handle @openai_outage {
 		header Content-Type "application/json"
 		header x-should-retry "true"
+		respond `{"error":{"message":"service_unavailable","type":"server_error","code":"service_unavailable"}}` 503
+	}
+
+	@sealed_outage {
+		path /sealed/v1/chat/completions
+		expression {err.status_code} >= 500 && {err.status_code} <600
+	}
+	handle @sealed_outage {
+		header Content-Type "application/json"
+		# The relay may already have dispatched this inference before its connection broke.
+		header x-should-retry "false"
 		respond `{"error":{"message":"service_unavailable","type":"server_error","code":"service_unavailable"}}` 503
 	}
 
@@ -278,7 +303,7 @@
 
 	# --- Edge error contract. request_body and reverse_proxy can both raise errors into this route, so every
 	#     response is matched by BOTH path and originating status. A body-cap 413 is terminal and keeps the
-	#     route's native envelope; only Caddy-side 5xx failures become retryable service outages. An upstream's
+	#     route's native envelope; Caddy-side 5xx failures become service outages. An upstream's
 	#     ordinary 4xx/5xx response is a successful proxy exchange and passes through unchanged. ---
 	handle_errors {
 		import security_headers

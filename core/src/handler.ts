@@ -196,6 +196,7 @@ export type ProxyHandlerDeps = {
   // that don't send a cap work. Provider-agnostic.
   defaultMaxOutputTokens?: number;
   upstreamFetch: typeof fetch; // injectable so tests stub the upstream without a network
+  sealedChat?: (req: Request) => Promise<Response>; // operator-only transport, absent by default
   // Global, identity-free throttle for this trust domain's unauthenticated READ endpoints (/balance, /v1/models):
   // no money gate + a DB read per call, so a flood is pure free work — cap the aggregate rate. Fail-safe, no
   // IP/token key (privacy thesis). Omitted = no limit (e.g. tests). Each process gets its OWN bucket, so the
@@ -806,6 +807,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     // The one /v1 path that's a free read, not a metered forward: the served-model catalog. Matched here (a
     // GET) before the POST-only metered routing below, so it never reaches handleMetered.
     if (req.method === "GET" && url.pathname === "/v1/models") return endpoints.models(req);
+    if (req.method === "POST" && url.pathname === "/sealed/v1/chat/completions") return d.sealedChat?.(req);
 
     // Metered endpoints: route by EXACT path to the provider that owns that API shape (Anthropic Messages
     // today; OpenAI added behind the same seam). Only these paths spend upstream — the up-front hold makes

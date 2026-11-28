@@ -208,11 +208,11 @@ describe("Inference API documentation projection", () => {
     const caddy = await readFile(new URL("../../core/deploy/Caddyfile", import.meta.url), "utf8");
 
     for (const endpoint of Object.values(INFERENCE_ENDPOINTS)) {
-      expect(caddy).toContain(`handle ${endpoint.path}`);
+      const block = caddy.split(`handle ${endpoint.path} {`)[1]?.split("\n\t}", 1)[0];
+      expect(block).toContain("max_size 32MiB");
     }
     for (const endpoint of Object.values(INFERENCE_READ_ENDPOINTS)) {
       expect(caddy).toContain(`handle ${endpoint.path}`);
     }
-    expect(caddy.match(/max_size 32MiB/g)?.length).toBe(3);
   });
 });

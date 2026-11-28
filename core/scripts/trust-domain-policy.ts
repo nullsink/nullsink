@@ -62,6 +62,7 @@ export const INTENTIONAL_PROXY_ONLY_RUNTIME = new Set([
   "providers/output-cap.ts",
   "providers/tinfoil.ts",
   "proxy.ts",
+  "sealed-tinfoil.ts",
   "shutdown.ts",
 ]);
 
