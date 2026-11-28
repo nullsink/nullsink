@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -13,6 +15,31 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/tinfoilsh/tinfoil-go"
 )
+
+func declineRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func readBalance(ctx context.Context, client *http.Client, endpoint, key string) (float64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("GET /balance returned HTTP %d", res.StatusCode)
+	}
+	var balance struct {
+		USD *float64 `json:"balance_usd"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&balance); err != nil || balance.USD == nil {
+		return 0, fmt.Errorf("invalid balance response")
+	}
+	return *balance.USD, nil
+}
 
 func main() {
 	origin, err := url.Parse(os.Getenv("NULLSINK_STAGING_ORIGIN"))
@@ -35,12 +62,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("verifying Tinfoil: %v", err)
 	}
-	client.HTTPClient().CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
+	client.HTTPClient().CheckRedirect = declineRedirect
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	balanceClient := &http.Client{Timeout: 5 * time.Second, CheckRedirect: declineRedirect}
+	balanceURL := origin.JoinPath("balance").String()
+	before, err := readBalance(ctx, balanceClient, balanceURL, key)
+	if err != nil {
+		log.Fatalf("opening balance: %v", err)
+	}
 	reply, err := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
 		Model:    "gpt-oss-120b",
 		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word hello.")},
@@ -52,4 +83,9 @@ func main() {
 		log.Fatal("sealed chat returned no choices")
 	}
 	fmt.Println(reply.Choices[0].Message.Content)
+	after, err := readBalance(ctx, balanceClient, balanceURL, key)
+	if err != nil {
+		log.Fatalf("closing balance: %v", err)
+	}
+	fmt.Printf("Prepaid balance $%.6f → $%.6f (debit $%.6f)\n", before, after, before-after)
 }

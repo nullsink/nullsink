@@ -120,6 +120,8 @@ export type AuthKind = "missing" | "unknown" | "conflict";
 export type BalanceKind = "ok" | "unknown" | "throttled" | "error";
 export type CreditKind = "enqueued" | "acked" | "alreadyApplied" | "blocked";
 export type FailureKind = "streamReported" | "streamEstimated" | "streamRefunded" | "streamTimeout" | "bufferedInputFloor";
+const sealedRefundReasons = ["missing_report", "invalid_report", "client_cancel", "upstream_error", "timeout", "shutdown"] as const;
+export type SealedRefundReason = typeof sealedRefundReasons[number];
 export type StreamPartialCause = "client_cancel" | "deadline" | "shutdown_drain" | "upstream_error" | "upstream_timeout";
 type ChargedUsage = { count: number; micros: number };
 type AnthropicMetrics = {
@@ -144,6 +146,7 @@ const reject = { buy: 0, read: 0, orders: 0 };
 const bill = { refundedInFull: 0, holdExceeded: 0 };
 const gate = { auth: 0, request: 0, model: 0, premium: 0, funds: 0 }; // metered requests shed at a pre-forward gate (NOT in requests/served)
 let premium: Partial<Record<PremiumFeature, number>> = {};
+let sealedRefunds: Partial<Record<SealedRefundReason, number>> = {};
 const auth = { missing: 0, unknown: 0, conflict: 0 };
 const balance = { ok: 0, unknown: 0, throttled: 0, error: 0 };
 const credit = { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 };
@@ -195,6 +198,11 @@ export function recordReject(kind: RejectKind): void {
 // stays the immediate pager; this is the trend.
 export function recordBill(kind: BillKind): void {
   bill[kind] += 1;
+}
+
+// A sealed hold was released without a usable report. Count only after the ledger confirms the release.
+export function recordSealedRefund(reason: SealedRefundReason): void {
+  sealedRefunds[reason] = (sealedRefunds[reason] ?? 0) + 1;
 }
 
 // Called once after the ledger confirms settlement, with the actual hold-clamped debit. A zero-cost
@@ -299,6 +307,7 @@ export type MetricsSnapshot = {
   bill: { refundedInFull: number; holdExceeded: number };
   gate: { auth: number; request: number; model: number; premium: number; funds: number };
   premium: Partial<Record<PremiumFeature, number>>;
+  sealedRefunds: Partial<Record<SealedRefundReason, number>>;
   auth: Record<AuthKind, number>;
   balance: { ok: number; unknown: number; throttled: number; error: number };
   credit: { enqueued: number; acked: number; alreadyApplied: number; blocked: number };
@@ -323,6 +332,7 @@ export type MetricsSnapshot = {
 export function snapshot(): MetricsSnapshot {
   return {
     upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate }, premium: { ...premium },
+    sealedRefunds: { ...sealedRefunds },
     auth: { ...auth }, balance: { ...balance }, credit: { ...credit },
     failure: {
       streamReported: { ...failure.streamReported },
@@ -379,6 +389,10 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   // Routine heartbeat: any window that forwarded metered traffic emits `served=N req=M`, so a drop to
   // served=0 (the box up but serving nothing) is visible in the journal, not just inferable from silence.
   const routine: string[] = [];
+  for (const reason of sealedRefundReasons) {
+    const count = m.sealedRefunds[reason];
+    if (count) routine.push(`sealed-refund:${reason}=${count}`);
+  }
   if (m.requests) routine.push(`served=${m.served}`, `req=${m.requests}`);
   // The streamed-success outcomes that aren't a clean bill, itemizing their slice of the served↔req gap. Both
   // are routine: a partial is real bounded billing, an abort is a refund — neither is an operator problem (the
@@ -472,6 +486,7 @@ export function reset(nowMs: number): void {
   bill.refundedInFull = bill.holdExceeded = 0;
   gate.auth = gate.request = gate.model = gate.premium = gate.funds = 0;
   premium = {};
+  sealedRefunds = {};
   auth.missing = auth.unknown = auth.conflict = 0;
   balance.ok = balance.unknown = balance.throttled = balance.error = 0;
   credit.enqueued = credit.acked = credit.alreadyApplied = credit.blocked = 0;

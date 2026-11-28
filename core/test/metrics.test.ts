@@ -10,6 +10,22 @@ import { openOrderStore } from "../src/ledger/orders";
 import { byteBoundHold } from "../src/hold";
 import { makeTokenBucket } from "../src/ratelimit";
 
+test("sealed refunds count only fixed reasons in the current metrics window", () => {
+  metrics.reset(0);
+  for (const reason of ["missing_report", "invalid_report", "client_cancel", "upstream_error", "timeout", "shutdown"] as const) {
+    metrics.recordSealedRefund(reason);
+  }
+  metrics.recordSealedRefund("missing_report");
+  const snapshot = metrics.snapshot();
+  expect(metrics.formatMetricsLine(snapshot, 60_000)).toEqual({
+    level: "info",
+    line: "sealed-refund:missing_report=2 sealed-refund:invalid_report=1 sealed-refund:client_cancel=1 sealed-refund:upstream_error=1 sealed-refund:timeout=1 sealed-refund:shutdown=1 (last 1m)",
+  });
+  metrics.reset(60_000);
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 61_000)).toBeNull();
+  expect(snapshot.sealedRefunds.missing_report).toBe(2);
+});
+
 test("record / observe / snapshot / reset track every counter and high-water mark", () => {
   metrics.reset(1000);
   expect(metrics.snapshot()).toEqual({
@@ -20,6 +36,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
+    sealedRefunds: {},
     auth: { missing: 0, unknown: 0, conflict: 0 },
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
@@ -110,6 +127,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     anthropic: { settled: { count: 4, micros: 200 }, upfrontRefusals: { billed: 1, free: 1, unclassified: 1 }, policyWarnings: 1 },
     gate: { auth: 1, request: 1, model: 1, premium: 1, funds: 1 },
     premium: { web_search: 1 },
+    sealedRefunds: {},
     auth: { missing: 1, unknown: 1, conflict: 1 },
     balance: { ok: 1, unknown: 1, throttled: 1, error: 1 },
     credit: { enqueued: 3, acked: 2, alreadyApplied: 1, blocked: 1 },
@@ -146,6 +164,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
+    sealedRefunds: {},
     auth: { missing: 0, unknown: 0, conflict: 0 },
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
@@ -558,6 +577,7 @@ const EMPTY = {
   anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
   gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
   premium: {},
+  sealedRefunds: {},
   auth: { missing: 0, unknown: 0, conflict: 0 },
   balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
   credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
