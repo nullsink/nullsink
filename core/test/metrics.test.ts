@@ -10,16 +10,17 @@ import { openOrderStore } from "../src/ledger/orders";
 import { byteBoundHold } from "../src/hold";
 import { makeTokenBucket } from "../src/ratelimit";
 
-test("sealed refunds count only fixed reasons in the current metrics window", () => {
+test("sealed refunds and duplicate trailer pairs count within one metrics window", () => {
   metrics.reset(0);
   for (const reason of ["missing_report", "invalid_report", "client_cancel", "upstream_error", "timeout", "shutdown"] as const) {
     metrics.recordSealedRefund(reason);
   }
   metrics.recordSealedRefund("missing_report");
+  metrics.recordSealedDuplicateTrailerPair();
   const snapshot = metrics.snapshot();
   expect(metrics.formatMetricsLine(snapshot, 60_000)).toEqual({
     level: "info",
-    line: "sealed-refund:missing_report=2 sealed-refund:invalid_report=1 sealed-refund:client_cancel=1 sealed-refund:upstream_error=1 sealed-refund:timeout=1 sealed-refund:shutdown=1 (last 1m)",
+    line: "sealed-trailer:duplicate-pair=1 sealed-refund:missing_report=2 sealed-refund:invalid_report=1 sealed-refund:client_cancel=1 sealed-refund:upstream_error=1 sealed-refund:timeout=1 sealed-refund:shutdown=1 (last 1m)",
   });
   metrics.reset(60_000);
   expect(metrics.formatMetricsLine(metrics.snapshot(), 61_000)).toBeNull();
@@ -37,6 +38,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
     sealedRefunds: {},
+    sealedDuplicateTrailerPairs: 0,
     auth: { missing: 0, unknown: 0, conflict: 0 },
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
@@ -128,6 +130,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     gate: { auth: 1, request: 1, model: 1, premium: 1, funds: 1 },
     premium: { web_search: 1 },
     sealedRefunds: {},
+    sealedDuplicateTrailerPairs: 0,
     auth: { missing: 1, unknown: 1, conflict: 1 },
     balance: { ok: 1, unknown: 1, throttled: 1, error: 1 },
     credit: { enqueued: 3, acked: 2, alreadyApplied: 1, blocked: 1 },
@@ -165,6 +168,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
     sealedRefunds: {},
+    sealedDuplicateTrailerPairs: 0,
     auth: { missing: 0, unknown: 0, conflict: 0 },
     balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
     credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },
@@ -578,6 +582,7 @@ const EMPTY = {
   gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
   premium: {},
   sealedRefunds: {},
+  sealedDuplicateTrailerPairs: 0,
   auth: { missing: 0, unknown: 0, conflict: 0 },
   balance: { ok: 0, unknown: 0, throttled: 0, error: 0 },
   credit: { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 },

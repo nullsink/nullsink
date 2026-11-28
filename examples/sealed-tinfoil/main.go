@@ -18,6 +18,32 @@ import (
 
 func declineRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+func newSealedHTTPClient(baseURL string) (*http.Client, error) {
+	client, err := tinfoil.NewClientWithOptions(
+		tinfoil.WithEnclave("inference.tinfoil.sh"),
+		tinfoil.WithRepo("tinfoilsh/confidential-model-router"),
+		tinfoil.WithTransport(tinfoil.TransportEHBP),
+		tinfoil.WithBaseURL(baseURL),
+	)
+	if err != nil {
+		return nil, err
+	}
+	httpClient := client.HTTPClient()
+	httpClient.CheckRedirect = declineRedirect
+	return httpClient, nil
+}
+
+func sealedChat(ctx context.Context, client *http.Client, baseURL, key, prompt string) (*openai.ChatCompletion, error) {
+	// Construct the chat service with explicit options. The SDK's top-level OpenAI client
+	// also imports credentials and arbitrary headers from the caller's environment.
+	chat := openai.NewChatCompletionService(option.WithHTTPClient(client), option.WithBaseURL(baseURL),
+		option.WithAPIKey(key), option.WithMaxRetries(0))
+	return chat.New(ctx, openai.ChatCompletionNewParams{
+		Model:    "gpt-oss-120b",
+		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage(prompt)},
+	})
+}
+
 func readBalance(ctx context.Context, client *http.Client, endpoint, key string) (float64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -52,17 +78,11 @@ func main() {
 		log.Fatal("set NULLSINK_API_KEY to the operator's staging key")
 	}
 
-	client, err := tinfoil.NewClientWithOptions(
-		tinfoil.WithEnclave("inference.tinfoil.sh"),
-		tinfoil.WithRepo("tinfoilsh/confidential-model-router"),
-		tinfoil.WithTransport(tinfoil.TransportEHBP),
-		tinfoil.WithBaseURL(origin.JoinPath("sealed/v1/").String()),
-		tinfoil.WithOpenAIOptions(option.WithAPIKey(key), option.WithMaxRetries(0)),
-	)
+	baseURL := origin.JoinPath("sealed/v1/").String()
+	client, err := newSealedHTTPClient(baseURL)
 	if err != nil {
 		log.Fatalf("verifying Tinfoil: %v", err)
 	}
-	client.HTTPClient().CheckRedirect = declineRedirect
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -72,10 +92,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("opening balance: %v", err)
 	}
-	reply, err := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
-		Model:    "gpt-oss-120b",
-		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word hello.")},
-	})
+	reply, err := sealedChat(ctx, client, baseURL, key, "Reply with the word hello.")
 	if err != nil {
 		log.Fatalf("sealed chat: %v", err)
 	}
