@@ -21,10 +21,11 @@ type SealedChatConfig = {
   timeoutMs: number;
   balances: MeteringLedgerPort;
   inflight: Set<(reason?: "drain") => Promise<void>>;
+  shutdownSignal?: AbortSignal;
 };
 type OpenRequest = (url: URL, options: RequestOptions, onResponse: (res: IncomingMessage) => void) => ClientRequest;
 type TerminalCause = Exclude<metrics.SealedRefundReason, "invalid_report">;
-type Decision = { debit: number; reported: boolean; refund?: metrics.SealedRefundReason };
+type Decision = { debit: number; reported: boolean; duplicateTrailer?: boolean; refund?: metrics.SealedRefundReason; diagnostic?: string };
 
 // Inspect individual HTTP fields. Joining repeated reports could turn conflicting evidence into one charge.
 function usageFields(fields: string[] = []): string[] {
@@ -35,14 +36,21 @@ function usageFields(fields: string[] = []): string[] {
   return values;
 }
 
-function priceReport(fields: string[], status: number, hold: number, pause: () => void): Decision {
-  const report = sealedCharge(fields, status);
-  if (!report) {
+function priceReport(headers: string[], trailers: string[], status: number, hold: number, pause: () => void): Decision {
+  // A completed Tinfoil stream can repeat one receipt in two HTTP trailer fields.
+  const duplicateTrailer = headers.length === 0 && trailers.length === 2 &&
+    trailers[0] === trailers[1] && trailers[0].trim().length > 0;
+  const report = sealedCharge(duplicateTrailer ? [trailers[0]] : [...headers, ...trailers], status);
+  if ("reason" in report) {
     pause();
-    return { debit: 0, reported: false, refund: "invalid_report" };
+    const field = "field" in report ? ` field=${report.field}` : "";
+    const shape = "shape" in report ? ` shape=${report.shape}` : "";
+    const diagnostic = `reason=${report.reason}${field}${shape} headers=${headers.length} trailers=${trailers.length}` +
+      ` empty_headers=${headers.filter(value => !value.trim()).length} empty_trailers=${trailers.filter(value => !value.trim()).length}`;
+    return { debit: 0, reported: false, refund: "invalid_report", diagnostic };
   }
   if (report.exceedsLimits || report.micros > hold) pause();
-  return { debit: Math.min(hold, report.micros), reported: true };
+  return { debit: Math.min(hold, report.micros), reported: true, duplicateTrailer };
 }
 
 // Verify the upload fits before sending any bytes upstream. Text decoding would corrupt EHBP frames.
@@ -89,6 +97,7 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
   }
   const approvedHash = Buffer.from(config.operatorKeyHash, "hex");
   let paused = false;
+  const unavailable = () => paused || config.shutdownSignal?.aborted === true;
   function pause() {
     if (!paused) log.warn("bill", "sealed pilot paused: provider usage outside qualified billing policy");
     paused = true;
@@ -99,7 +108,7 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
     if (auth.kind !== "token" || !timingSafeEqual(approvedHash, Buffer.from(hashToken(auth.token), "hex"))) {
       return denyApi(provider, 401, "invalid_token");
     }
-    if (paused) return denyApi(provider, 503, "sealed_pilot_unavailable");
+    if (unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
     const key = req.headers.get("ehbp-encapsulated-key") ?? "";
     if (!HEX_32_BYTES.test(key) || req.headers.get("x-tinfoil-enclave-url") !== ROUTER ||
         (req.headers.get("content-encoding") ?? "identity") !== "identity") {
@@ -124,27 +133,24 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
     } catch {
       return denyApi(provider, 503, "sealed_pilot_unavailable");
     }
-    if (paused) return denyApi(provider, 503, "sealed_pilot_unavailable");
-    const id = crypto.randomUUID();
-    if (!await config.balances.openHold(config.operatorKeyHash, amount, id)) {
-      return await config.balances.getBalance(config.operatorKeyHash) === null
-        ? denyApi(provider, 401, "invalid_token")
-        : denyApi(provider, 402, "insufficient_balance", "Add credit to cover the sealed pilot hold.");
-    }
-    return forwardHeldChat(req, body, key, config, openRequest, { id, amount, paused, pause });
+    if (unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
+    return reserveAndForwardChat(req, body, key, config, openRequest, { id: crypto.randomUUID(), amount, unavailable, pause });
   };
 }
 
-async function forwardHeldChat(req: Request, body: Buffer, key: string, config: SealedChatConfig,
-  openRequest: OpenRequest, hold: { id: string; amount: number; paused: boolean; pause: () => void }): Promise<Response> {
+async function reserveAndForwardChat(req: Request, body: Buffer, key: string, config: SealedChatConfig,
+  openRequest: OpenRequest, hold: { id: string; amount: number; unavailable: () => boolean; pause: () => void }): Promise<Response> {
   const stop = new AbortController();
   let upstream: IncomingMessage | undefined;
   let headerDecision: Decision | undefined;
   let dispatched = false;
+  let acceptedSuccess = false;
   let decision: Decision | undefined;
   let attempt: Promise<void> | undefined;
   let failed = false;
-  let timer: ReturnType<typeof setTimeout>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reservation = config.balances.openHold(config.operatorKeyHash, hold.amount, hold.id);
+  let opened = false;
 
   // Freeze the decision before any await. EOF, disconnect and shutdown can all race the ledger reply.
   // A later drain retries an uncertain mutation with exactly the same hold ID and debit.
@@ -154,20 +160,26 @@ async function forwardHeldChat(req: Request, body: Buffer, key: string, config: 
       req.signal.removeEventListener("abort", onCancel);
       const trailers = upstream?.complete ? usageFields(upstream.rawTrailers) : [];
       if (trailers.length && upstream) {
-        decision = priceReport([...usageFields(upstream.rawHeaders), ...trailers], upstream.statusCode ?? 502, hold.amount, hold.pause);
+        decision = priceReport(usageFields(upstream.rawHeaders), trailers, upstream.statusCode ?? 502, hold.amount, hold.pause);
       } else {
         // Model rejections are free. Only dispatched calls with uncertain usage count as unknown-cost refunds.
         const uncertain = dispatched && (upstream?.statusCode ?? 0) < 300;
-        decision = headerDecision ?? { debit: 0, reported: false, refund: uncertain ? cause : undefined };
+        // A slow downstream can cancel after the HTTP parser received the entire accepted response.
+        // Its missing receipt is conclusive even when the reader hasn't pulled EOF.
+        const reason = acceptedSuccess && upstream?.complete ? "missing_report" : cause;
+        decision = headerDecision ?? { debit: 0, reported: false, refund: uncertain ? reason : undefined };
+        if (decision.refund === "missing_report") hold.pause();
       }
     }
     if (!attempt || (retry && failed)) {
-      const { debit, reported, refund } = decision;
+      const { debit, reported, duplicateTrailer, refund, diagnostic } = decision;
       failed = false;
       attempt = (async () => {
         if (!await config.balances.settleHold(hold.id, debit)) throw new Error("sealed hold settlement unconfirmed");
         if (reported) metrics.recordBillingEvidence("reported", debit);
+        if (duplicateTrailer) metrics.recordSealedDuplicateTrailerPair();
         if (refund) metrics.recordSealedRefund(refund);
+        if (diagnostic) log.warn("bill", `sealed usage rejected ${diagnostic}`);
         config.inflight.delete(drain);
       })().catch(error => {
         failed = true;
@@ -183,15 +195,29 @@ async function forwardHeldChat(req: Request, body: Buffer, key: string, config: 
     upstream?.destroy();
     return settled;
   }
-  const drain = () => cancel("shutdown", true);
+  // Include a pending reservation in the drain snapshot. Once confirmed it can be refunded by the same
+  // idempotent settlement path as a call that has already reached the provider.
+  const drain = async () => {
+    if (opened || await reservation) await cancel("shutdown", true);
+  };
   const onCancel = () => { void cancel("client_cancel").catch(() => {}); };
   config.inflight.add(drain);
-  timer = setTimeout(() => { void cancel("timeout").catch(() => {}); }, config.timeoutMs);
-  req.signal.addEventListener("abort", onCancel, { once: true });
-  if (req.signal.aborted || hold.paused) {
-    await cancel("client_cancel");
+  try {
+    opened = await reservation;
+  } finally {
+    if (!opened) config.inflight.delete(drain);
+  }
+  if (!opened) {
+    return await config.balances.getBalance(config.operatorKeyHash) === null
+      ? denyApi(provider, 401, "invalid_token")
+      : denyApi(provider, 402, "insufficient_balance", "Add credit to cover the sealed pilot hold.");
+  }
+  if (hold.unavailable() || req.signal.aborted) {
+    await cancel(config.shutdownSignal?.aborted ? "shutdown" : "client_cancel");
     return denyApi(provider, 503, "sealed_pilot_unavailable");
   }
+  timer = setTimeout(() => { void cancel("timeout").catch(() => {}); }, config.timeoutMs);
+  req.signal.addEventListener("abort", onCancel, { once: true });
 
   let response: IncomingMessage;
   try {
@@ -212,7 +238,7 @@ async function forwardHeldChat(req: Request, body: Buffer, key: string, config: 
       }, res => {
         upstream = res;
         const headers = usageFields(res.rawHeaders);
-        if (headers.length) headerDecision = priceReport(headers, res.statusCode ?? 502, hold.amount, hold.pause);
+        if (headers.length) headerDecision = priceReport(headers, [], res.statusCode ?? 502, hold.amount, hold.pause);
         resolve(res);
       });
       outgoing.once("error", reject);
@@ -233,6 +259,7 @@ async function forwardHeldChat(req: Request, body: Buffer, key: string, config: 
     await cancel("upstream_error");
     return denyApi(provider, 502, "invalid_sealed_response");
   }
+  acceptedSuccess = status < 300;
   const complete = () => finish(response.complete ? "missing_report" : "upstream_error");
   response.once("close", () => { void complete().catch(() => {}); });
   const chunks = response[Symbol.asyncIterator]();

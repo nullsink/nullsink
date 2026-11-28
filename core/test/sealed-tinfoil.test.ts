@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as http from "node:http";
@@ -13,6 +13,7 @@ import { localMeteringLedger, type MeteringLedgerPort } from "../src/ledger/port
 import * as metrics from "../src/metrics";
 import { sealedHoldMicros } from "../src/sealed-pricing";
 import { makeSealedChat } from "../src/sealed-tinfoil";
+import { drainInflight } from "../src/shutdown";
 
 const operatorKey = "operator-test-only";
 const router = "https://inference.tinfoil.sh";
@@ -70,6 +71,8 @@ async function fixture(serve: http.RequestListener, options: {
   credit?: number;
   ledger?: (local: MeteringLedgerPort) => MeteringLedgerPort;
   timeoutMs?: number;
+  shutdownSignal?: AbortSignal;
+  observeResponse?: (res: http.IncomingMessage) => void;
   tls?: ReturnType<typeof loopbackCert>;
 } = {}) {
   const server = options.tls ? https.createServer(options.tls, serve) : http.createServer(serve);
@@ -86,8 +89,12 @@ async function fixture(serve: http.RequestListener, options: {
     destinations.push(url.href);
     const local = new URL(url.pathname, origin);
     const transport = { ...requestOptions, protocol: local.protocol, agent: false as const };
-    if (options.tls) return https.request(local, { ...transport, ca: options.tls.cert }, callback);
-    return http.request(local, transport, callback);
+    function received(res: http.IncomingMessage) {
+      options.observeResponse?.(res);
+      callback(res);
+    }
+    if (options.tls) return https.request(local, { ...transport, ca: options.tls.cert }, received);
+    return http.request(local, transport, received);
   }
   const store = openDb(":memory:");
   stores.push(store);
@@ -97,8 +104,10 @@ async function fixture(serve: http.RequestListener, options: {
   const balances = options.ledger?.(local) ?? local;
   const inflight = new Set<(reason?: "drain") => Promise<void>>();
   return {
-    handle: makeSealedChat({ ...config, timeoutMs: options.timeoutMs ?? config.timeoutMs, balances, inflight }, dial),
+    handle: makeSealedChat({ ...config, timeoutMs: options.timeoutMs ?? config.timeoutMs, balances, inflight,
+      shutdownSignal: options.shutdownSignal }, dial),
     destinations, hold, inflight, balance: () => store.getBalance(config.operatorKeyHash),
+    openHolds: () => store.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM holds").get()?.count,
   };
 }
 
@@ -216,7 +225,7 @@ test("plaintext successes and errors are masked, and redirects are never followe
   expect(destinations).toEqual(Array(cases.length).fill(router + path));
 });
 
-test("a sealed provider error remains decryptable by the client", async () => {
+test("a sealed provider error forwards its status, response nonce and body bytes", async () => {
   const { handle } = await fixture((_req, res) => {
     res.writeHead(500, { [nonceHeader]: nonce, "content-type": "application/json" });
     res.end(frame);
@@ -244,6 +253,7 @@ test("operator cancellation before response headers closes the upstream connecti
   expect(await result).toBe(false);
   expect(balance()).toBe(hold);
   expect(inflight.size).toBe(0);
+  expect((await handle(input({ headers: { [keyHeader]: null } }))).status).toBe(400);
 });
 
 test("streaming exposes the first sealed bytes immediately and cancellation terminates upstream", async () => {
@@ -339,6 +349,67 @@ test("Stop and graceful drain preserve a received report and settle exactly once
   expect(inflight.size).toBe(0);
 });
 
+test("shutdown closes admission and drains a reservation acknowledged after the deadline", async () => {
+  const shutdown = new AbortController();
+  const reserved = Promise.withResolvers<void>();
+  const acknowledgeReservation = Promise.withResolvers<void>();
+  const settling = Promise.withResolvers<void>();
+  const acknowledgeSettlement = Promise.withResolvers<void>();
+  const opened: string[] = [];
+  const settled: [string, number][] = [];
+  const f = await fixture((_req, res) => {
+    res.writeHead(200, { [nonceHeader]: nonce, [usageHeader]: report });
+    res.write(frame);
+  }, {
+    credit: 2 * sealedHoldMicros(),
+    shutdownSignal: shutdown.signal,
+    ledger: local => ({
+      ...local,
+      async openHold(hash, amount, id) {
+        opened.push(id);
+        const ok = await local.openHold(hash, amount, id);
+        if (opened.length === 2) {
+          reserved.resolve();
+          await acknowledgeReservation.promise;
+        }
+        return ok;
+      },
+      async settleHold(id, debit) {
+        settled.push([id, debit]);
+        if (id === opened[0]) {
+          settling.resolve();
+          await acknowledgeSettlement.promise;
+        }
+        return local.settleHold(id, debit);
+      },
+    }),
+  });
+  const first = await f.handle(input());
+  expect(first.status).toBe(200);
+  const late = f.handle(input());
+  await reserved.promise;
+  expect(f.balance()).toBe(0);
+  shutdown.abort();
+  const draining = drainInflight({ inflight: f.inflight, handlersReturned: Promise.resolve(), graceMs: 0,
+    now: Date.now, sleep: Bun.sleep });
+  try {
+    await settling.promise;
+    expect((await f.handle(input())).status).toBe(503);
+    expect(opened).toHaveLength(2);
+    acknowledgeReservation.resolve();
+    expect((await late).status).toBe(503);
+    expect(f.balance()).toBe(f.hold);
+    expect(f.destinations).toEqual([router + path]);
+    expect(settled).toEqual([[opened[0], actual], [opened[1], 0]]);
+  } finally {
+    acknowledgeReservation.resolve();
+    acknowledgeSettlement.resolve();
+  }
+  expect(await draining).toEqual({ forceSettled: 2 });
+  expect(f.inflight.size).toBe(0);
+  expect(f.balance()).toBe(2 * f.hold - actual);
+});
+
 test("a backpressured stream without a report is released at the timeout", async () => {
   const closed = Promise.withResolvers<void>();
   const { handle, balance, hold, inflight } = await fixture((_req, res) => {
@@ -353,6 +424,7 @@ test("a backpressured stream without a report is released at the timeout", async
   for (let i = 0; i < 100 && inflight.size > 0; i++) await Bun.sleep(5);
   expect(inflight.size).toBe(0);
   expect(balance()).toBe(hold);
+  expect((await handle(input({ headers: { [keyHeader]: null } }))).status).toBe(400);
 });
 
 test("a rejected settlement retains the same amount for drain to retry", async () => {
@@ -382,11 +454,11 @@ test("a rejected settlement retains the same amount for drain to retry", async (
   expect(inflight.size).toBe(0);
 });
 
-test("zero usage is reported; absence refunds; malformed or contradictory evidence pauses the route", async () => {
+test("zero usage and unbilled rejections keep admission open, while missing or invalid success receipts pause it", async () => {
   const zero = "prompt=0,completion=0,total=0,model=gpt-oss-120b,cost_usd=0";
   const cases = [
     { status: 200, usage: zero, reason: null, paused: false },
-    { status: 200, usage: "", reason: "missing_report", paused: false },
+    { status: 200, usage: "", reason: "missing_report", paused: true },
     { status: 400, usage: "", reason: null, paused: false },
     { status: 200, usage: "malformed-report", reason: "invalid_report", paused: true },
     { status: 400, usage: report, reason: "invalid_report", paused: true },
@@ -428,6 +500,93 @@ test("a socket reset before the final trailer releases the hold once", async () 
   expect(balance()).toBe(hold);
   expect(inflight.size).toBe(0);
   expect(metrics.snapshot().sealedRefunds.upstream_error).toBe(before + 1);
+  expect((await handle(input({ headers: { [keyHeader]: null } }))).status).toBe(400);
+});
+
+for (const parsedTrailer of [true, false]) {
+  const scenario = parsedTrailer ? "with a parsed receipt trailer" : "after a partial frame stream without a receipt";
+  test(`downstream cancellation before EOF ${scenario} settles once`, async () => {
+    const before = metrics.snapshot();
+    const closed = Promise.withResolvers<void>();
+    const settlements: { debit: number; confirmed: boolean }[] = [];
+    let provider!: http.ServerResponse;
+    let incoming!: http.IncomingMessage;
+    const f = await fixture((_req, res) => {
+      provider = res;
+      res.once("close", closed.resolve);
+      res.writeHead(200, { [nonceHeader]: nonce, "content-type": "text/event-stream", trailer: usageHeader });
+      res.write(frame);
+    }, {
+      observeResponse: res => { incoming = res; },
+      ledger: local => ({
+        ...local,
+        async settleHold(id, debit) {
+          const confirmed = await local.settleHold(id, debit);
+          settlements.push({ debit, confirmed });
+          return confirmed;
+        },
+      }),
+    });
+    const response = await f.handle(input());
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    if (parsedTrailer) {
+      const parsed = Promise.withResolvers<void>();
+      incoming.on("readable", () => { if (incoming.complete) parsed.resolve(); });
+      provider.addTrailers({ [usageHeader]: report });
+      provider.end(frame);
+      await parsed.promise;
+      expect(incoming.trailers[usageHeader]).toBe(report);
+    } else {
+      expect((await reader.read()).value).toEqual(frame);
+      expect(incoming.trailers[usageHeader]).toBeUndefined();
+    }
+    expect(incoming.complete).toBe(parsedTrailer);
+    expect(settlements).toHaveLength(0);
+    expect(f.balance()).toBe(0);
+    expect(f.openHolds()).toBe(1);
+    await reader.cancel();
+    await closed.promise;
+
+    const debit = parsedTrailer ? actual : 0;
+    expect(settlements).toEqual([{ debit, confirmed: true }]);
+    expect(f.balance()).toBe(f.hold - debit);
+    expect(f.openHolds()).toBe(0);
+    expect(f.inflight.size).toBe(0);
+    expect(f.destinations).toEqual([router + path]);
+    const after = metrics.snapshot();
+    expect(after.billingEvidence.reported).toEqual({
+      count: before.billingEvidence.reported.count + Number(parsedTrailer),
+      micros: before.billingEvidence.reported.micros + debit,
+    });
+    const refunds = { ...before.sealedRefunds };
+    if (!parsedTrailer) refunds.client_cancel = (refunds.client_cancel ?? 0) + 1;
+    expect(after.sealedRefunds).toEqual(refunds);
+  });
+}
+
+test("cancelling a slow reader after a receipt-free success is fully received pauses admission", async () => {
+  let provider!: http.ServerResponse;
+  let incoming!: http.IncomingMessage;
+  const f = await fixture((_req, res) => {
+    provider = res;
+    res.writeHead(200, { [nonceHeader]: nonce });
+    res.write(frame);
+  }, { observeResponse: res => { incoming = res; } });
+  const before = metrics.snapshot().sealedRefunds;
+  const response = await f.handle(input());
+  const received = Promise.withResolvers<void>();
+  incoming.on("readable", () => { if (incoming.complete) received.resolve(); });
+  provider.end(frame);
+  await received.promise;
+  expect(incoming.complete).toBe(true);
+  expect(f.inflight.size).toBe(1);
+  await response.body!.cancel();
+  expect(metrics.snapshot().sealedRefunds).toEqual({ ...before, missing_report: (before.missing_report ?? 0) + 1 });
+  expect(f.balance()).toBe(f.hold);
+  expect(f.inflight.size).toBe(0);
+  expect((await f.handle(input())).status).toBe(503);
+  expect(f.destinations).toEqual([router + path]);
 });
 
 test("a failed drain refund stays registered until a confirmed retry; counters record it once", async () => {
@@ -468,12 +627,69 @@ test("a header and a distinct trailer on the same exchange refund and pause", as
     res.addTrailers({ [usageHeader]: "prompt=100,completion=10,total=110,model=gpt-oss-120b,cost_usd=0.000021" });
     res.end();
   });
-  await (await f.handle(input())).arrayBuffer();
+  const warnings = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await (await f.handle(input())).arrayBuffer();
+    const rejected = warnings.mock.calls.map(([message]) => String(message))
+      .filter(message => message.includes("sealed usage rejected"));
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toContain("shape=distinct");
+    expect(rejected[0]).toContain("headers=1 trailers=1");
+    expect(rejected[0]).not.toContain(report);
+  } finally {
+    warnings.mockRestore();
+  }
   expect(f.balance()).toBe(f.hold);
   expect(metrics.snapshot().sealedRefunds.invalid_report).toBe(before + 1);
   expect((await f.handle(input())).status).toBe(503);
   expect(f.destinations.length).toBe(1);
 });
+
+const otherReport = "prompt=100,completion=10,total=110,model=gpt-oss-120b,cost_usd=0.000021";
+const wrongPrice = report.replace("0.000012", "0.000013");
+const receiptCases: [string, string[], string[], number][] = [
+  ["two identical valid trailers", [], [report, report], actual],
+  ["two distinct valid trailers", [], [report, otherReport], 0],
+  ["the same fields in different order", [], [report, report.split(",").reverse().join(",")], 0],
+  ["two empty trailers", [], ["", ""], 0],
+  ["one header and one identical trailer", [report], [report], 0],
+  ["one header and two identical trailers", [report], [report, report], 0],
+  ["two identical headers", [report, report], [], 0],
+  ["three identical trailers", [], [report, report, report], 0],
+  ["two identically mispriced trailers", [], [wrongPrice, wrongPrice], 0],
+  ["one report split across two trailers", [], ["prompt=40", report.slice("prompt=40,".length)], 0],
+];
+for (const [name, headers, trailers, debit] of receiptCases) {
+  test(`sealed usage on the wire: ${name}`, async () => {
+    const before = metrics.snapshot().sealedDuplicateTrailerPairs;
+    const settlements: number[] = [];
+    const f = await fixture((_req, res) => {
+      res.writeHead(200, { [nonceHeader]: nonce, "content-type": "text/event-stream",
+        ...(headers.length ? { [usageHeader]: headers } : {}), ...(trailers.length ? { trailer: usageHeader } : {}) });
+      res.write(frame);
+      if (trailers.length) res.addTrailers({ [usageHeader]: trailers });
+      res.end();
+    }, {
+      ledger: local => ({
+        ...local,
+        settleHold(id, amount) {
+          settlements.push(amount);
+          return local.settleHold(id, amount);
+        },
+      }),
+    });
+    const response = await f.handle(input());
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(frame);
+    expect(settlements).toEqual([debit]);
+    expect(f.balance()).toBe(f.hold - debit);
+    expect(f.inflight.size).toBe(0);
+    expect(metrics.snapshot().sealedDuplicateTrailerPairs - before).toBe(debit === actual ? 1 : 0);
+    // A malformed operator request checks whether admission paused without dispatching more work.
+    expect((await f.handle(input({ headers: { [keyHeader]: null } }))).status).toBe(debit === actual ? 400 : 503);
+    expect(f.destinations).toEqual([router + path]);
+  });
+}
 
 test("valid usage beyond the full reservation caps the debit and pauses further paid work", async () => {
   const excessive = "prompt=200000,completion=100,total=200100,model=gpt-oss-120b,cost_usd=0.03006";
@@ -499,3 +715,95 @@ test("a valid 2xx usage header survives masking an unusable encrypted reply", as
   expect(f.balance()).toBe(f.hold - actual);
   expect(f.inflight.size).toBe(0);
 });
+
+// Each event wins once per receipt placement. Hold the ledger acknowledgement until the other events fire.
+const terminalOrders = [
+  { winner: "eof",           header: ["shutdown", "client_cancel", "timeout"], trailer: ["shutdown", "timeout", "client_cancel"] },
+  { winner: "client_cancel", header: ["timeout", "shutdown", "eof"],           trailer: ["timeout", "shutdown", "eof"] },
+  { winner: "timeout",       header: ["shutdown", "client_cancel", "eof"],     trailer: ["shutdown", "eof", "client_cancel"] },
+  { winner: "shutdown",      header: ["client_cancel", "eof", "timeout"],      trailer: ["eof", "client_cancel", "timeout"] },
+] as const;
+for (const { winner, ...tails } of terminalOrders) {
+  for (const placement of ["header", "trailer"] as const) {
+    const schedule = [winner, ...tails[placement]];
+    test(`sealed ${placement} settlement with a slow reader: ${schedule.join(" → ")}`, async () => {
+      const before = metrics.snapshot();
+      const committed = Promise.withResolvers<void>();
+      const acknowledge = Promise.withResolvers<void>();
+      const opened: string[] = [];
+      const settlements: [string, number][] = [];
+      let provider!: http.ServerResponse;
+      const f = await fixture((_req, res) => {
+        provider = res;
+        res.writeHead(200, { [nonceHeader]: nonce, ...(placement === "header" ? { [usageHeader]: report } : { trailer: usageHeader }) });
+        res.write(frame);
+      }, {
+        ledger: local => ({
+          ...local,
+          openHold(hash, amount, id) {
+            opened.push(id);
+            return local.openHold(hash, amount, id);
+          },
+          async settleHold(id, debit) {
+            settlements.push([id, debit]);
+            const confirmed = await local.settleHold(id, debit);
+            committed.resolve();
+            await acknowledge.promise;
+            return confirmed;
+          },
+        }),
+      });
+      jest.useFakeTimers();
+      try {
+        const caller = new AbortController();
+        const response = await f.handle(input({ signal: caller.signal }));
+        expect(response.status).toBe(200);
+        expect(f.balance()).toBe(0);
+        const [drain] = f.inflight;
+        let delivered: Promise<ArrayBuffer | undefined> | undefined;
+        let draining: Promise<void> | undefined;
+        for (const event of schedule) {
+          switch (event) {
+            case "eof":
+              if (!provider.destroyed) {
+                if (placement === "trailer") provider.addTrailers({ [usageHeader]: report });
+                provider.end();
+              }
+              // The caller only starts reading here. If another signal won, the body may be interrupted.
+              delivered = response.arrayBuffer().catch(() => undefined);
+              break;
+            case "client_cancel": caller.abort(); break;
+            case "shutdown": draining = drain!("drain"); break;
+            case "timeout": jest.advanceTimersByTime(config.timeoutMs); break;
+          }
+          if (event === winner) await committed.promise;
+        }
+        expect(f.inflight.size).toBe(1);
+        expect(metrics.snapshot().sealedRefunds).toEqual(before.sealedRefunds);
+        expect(metrics.snapshot().billingEvidence.reported).toEqual(before.billingEvidence.reported);
+        acknowledge.resolve();
+        await draining;
+        const body = await delivered;
+        if (winner === "eof") expect(new Uint8Array(body!)).toEqual(frame);
+
+        const reported = placement === "header" || winner === "eof";
+        const debit = reported ? actual : 0;
+        const refunds = { ...before.sealedRefunds };
+        if (!reported) refunds[winner] = (refunds[winner] ?? 0) + 1;
+        expect(opened).toHaveLength(1);
+        expect(settlements).toEqual([[opened[0], debit]]);
+        expect(f.destinations).toEqual([router + path]);
+        expect(f.inflight.size).toBe(0);
+        expect(f.balance()).toBe(f.hold - debit);
+        expect(metrics.snapshot().sealedRefunds).toEqual(refunds);
+        expect(metrics.snapshot().billingEvidence.reported).toEqual({
+          count: before.billingEvidence.reported.count + Number(reported),
+          micros: before.billingEvidence.reported.micros + debit,
+        });
+      } finally {
+        acknowledge.resolve();
+        jest.useRealTimers();
+      }
+    });
+  }
+}

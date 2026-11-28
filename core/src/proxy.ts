@@ -136,18 +136,13 @@ const balances = makeLedgerSocketClient({
     process.exit(1);
   },
 });
-const session = await balances.startSession();
-if (session.recoveredHolds > 0) {
-  log.warn(
-    "boot",
-    `ledger recovered ${session.recoveredHolds} stranded hold(s), refunded ${session.recoveredMicros} µ$`,
-  );
-}
 
-// Ordinary streams and sealed holds share the shutdown drain. A sealed request registers before dispatch
-// because the provider can start work before returning its response headers.
+// Ordinary streams and sealed reservations share the shutdown drain.
 const inflight = new Set<(reason?: "drain") => Promise<void>>();
+const shutdownStarted = new AbortController();
 
+// Validate the handler before taking over the ledger. Starting a session retires the serving proxy and
+// refunds its open holds, even if this process subsequently fails to boot.
 const handler = createProxyHandler({
   anthropic: anthropicDeps,
   openai: openaiDeps,
@@ -159,6 +154,7 @@ const handler = createProxyHandler({
     timeoutMs: UPSTREAM_TIMEOUT_MS,
     balances,
     inflight,
+    shutdownSignal: shutdownStarted.signal,
   }) : undefined,
   upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
   streamSettleDeadlineMs: STREAM_SETTLE_DEADLINE_MS,
@@ -169,6 +165,14 @@ const handler = createProxyHandler({
   readRateLimit,
   inflight,
 });
+
+const session = await balances.startSession();
+if (session.recoveredHolds > 0) {
+  log.warn(
+    "boot",
+    `ledger recovered ${session.recoveredHolds} stranded hold(s), refunded ${session.recoveredMicros} µ$`,
+  );
+}
 
 const server = Bun.serve({
   port: PORT,
@@ -207,10 +211,9 @@ const metricsTimer = setInterval(flushMetrics, METRICS_FLUSH_MS);
 // billed, rest refunded) before the hard close. SHUTDOWN_GRACE_MS MUST stay below the unit's TimeoutStopSec so we
 // always finish on our own terms, never by SIGKILL.
 const SHUTDOWN_GRACE_MS = numEnv("SHUTDOWN_GRACE_MS", 25_000, 0, 50_000);
-let shuttingDown = false;
 const shutdown = async () => {
-  if (shuttingDown) return; // a second signal must not re-enter the drain
-  shuttingDown = true;
+  if (shutdownStarted.signal.aborted) return; // a second signal must not re-enter the drain
+  shutdownStarted.abort(); // close sealed admission before taking the drain snapshot
   clearInterval(metricsTimer);
   const handlersReturned = server.stop(); // stop new connections; resolves when handlers return
   const { forceSettled } = await drainInflight({

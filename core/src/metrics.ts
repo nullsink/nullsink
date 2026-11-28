@@ -147,6 +147,7 @@ const bill = { refundedInFull: 0, holdExceeded: 0 };
 const gate = { auth: 0, request: 0, model: 0, premium: 0, funds: 0 }; // metered requests shed at a pre-forward gate (NOT in requests/served)
 let premium: Partial<Record<PremiumFeature, number>> = {};
 let sealedRefunds: Partial<Record<SealedRefundReason, number>> = {};
+let sealedDuplicateTrailerPairs = 0;
 const auth = { missing: 0, unknown: 0, conflict: 0 };
 const balance = { ok: 0, unknown: 0, throttled: 0, error: 0 };
 const credit = { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 };
@@ -203,6 +204,11 @@ export function recordBill(kind: BillKind): void {
 // A sealed hold was released without a usable report. Count only after the ledger confirms the release.
 export function recordSealedRefund(reason: SealedRefundReason): void {
   sealedRefunds[reason] = (sealedRefunds[reason] ?? 0) + 1;
+}
+
+// One confirmed settlement backed by a receipt repeated in two identical trailers.
+export function recordSealedDuplicateTrailerPair(): void {
+  sealedDuplicateTrailerPairs++;
 }
 
 // Called once after the ledger confirms settlement, with the actual hold-clamped debit. A zero-cost
@@ -308,6 +314,7 @@ export type MetricsSnapshot = {
   gate: { auth: number; request: number; model: number; premium: number; funds: number };
   premium: Partial<Record<PremiumFeature, number>>;
   sealedRefunds: Partial<Record<SealedRefundReason, number>>;
+  sealedDuplicateTrailerPairs: number;
   auth: Record<AuthKind, number>;
   balance: { ok: number; unknown: number; throttled: number; error: number };
   credit: { enqueued: number; acked: number; alreadyApplied: number; blocked: number };
@@ -333,6 +340,7 @@ export function snapshot(): MetricsSnapshot {
   return {
     upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate }, premium: { ...premium },
     sealedRefunds: { ...sealedRefunds },
+    sealedDuplicateTrailerPairs,
     auth: { ...auth }, balance: { ...balance }, credit: { ...credit },
     failure: {
       streamReported: { ...failure.streamReported },
@@ -389,6 +397,7 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   // Routine heartbeat: any window that forwarded metered traffic emits `served=N req=M`, so a drop to
   // served=0 (the box up but serving nothing) is visible in the journal, not just inferable from silence.
   const routine: string[] = [];
+  if (m.sealedDuplicateTrailerPairs) routine.push(`sealed-trailer:duplicate-pair=${m.sealedDuplicateTrailerPairs}`);
   for (const reason of sealedRefundReasons) {
     const count = m.sealedRefunds[reason];
     if (count) routine.push(`sealed-refund:${reason}=${count}`);
@@ -487,6 +496,7 @@ export function reset(nowMs: number): void {
   gate.auth = gate.request = gate.model = gate.premium = gate.funds = 0;
   premium = {};
   sealedRefunds = {};
+  sealedDuplicateTrailerPairs = 0;
   auth.missing = auth.unknown = auth.conflict = 0;
   balance.ok = balance.unknown = balance.throttled = balance.error = 0;
   credit.enqueued = credit.acked = credit.alreadyApplied = credit.blocked = 0;

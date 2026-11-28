@@ -9,10 +9,13 @@
 import { test, expect, afterEach } from "bun:test";
 import { openOrderStore } from "../src/ledger/orders";
 import { hashToken } from "../src/ledger/hash";
+import { openDb } from "../src/ledger/db";
+import { makeLedgerSocketClient } from "../src/ledger/client";
+import { serveLedgerSocket } from "../src/ledger/server";
 import { priceUsage } from "../src/cost";
 import { Database } from "bun:sqlite";
 import { fileURLToPath } from "node:url";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import type { Subprocess } from "bun";
 
 const PROXY = fileURLToPath(new URL("../src/proxy.ts", import.meta.url));
@@ -52,11 +55,54 @@ afterEach(() => {
   }
 });
 
-const spawn = (path: string, env: Record<string, string>) => {
+const spawn = (path: string, env: Record<string, string | undefined>) => {
   const p = Bun.spawn({ cmd: [process.execPath, path], env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
   procs.push(p);
   return p;
 };
+
+test("sealed startup validates before ledger takeover and ordinary Tinfoil can boot with the pilot disabled", async () => {
+  dir = mkdtempSync("/tmp/nullsink-sealed-boot-");
+  const socket = `${dir}/ledger.sock`;
+  const store = openDb(":memory:");
+  const ledger = serveLedgerSocket({ path: socket, balances: store });
+  const port = freePortPair()[0];
+  const env = {
+    PORT: String(port), HOST: "127.0.0.1", LEDGER_SOCK: socket, HOLD_ESTIMATOR: "byte",
+    TINFOIL_API_KEY: "synthetic-provider-key", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "",
+  };
+  try {
+    const serving = makeLedgerSocketClient({ path: socket, sessionId: crypto.randomUUID() });
+    await serving.startSession();
+    const hash = hashToken("serving-token");
+    const holdId = crypto.randomUUID();
+    store.credit(hash, 1_000);
+    expect(await serving.openHold(hash, 400, holdId)).toBe(true);
+    for (const invalid of [
+      { TINFOIL_SEALED_OPERATOR_KEY_HASH: "invalid-hash" },
+      { TINFOIL_SEALED_OPERATOR_KEY_HASH: hash, TINFOIL_API_KEY: "", OPENAI_API_KEY: "synthetic-provider-key" },
+    ]) {
+      const candidate = spawn(PROXY, { ...env, ...invalid });
+      expect(await candidate.exited).toBe(1);
+      expect(await new Response(candidate.stderr).text()).toContain("Sealed chat requires");
+      expect(await serving.getBalance(hash)).toBe(600);
+    }
+    expect(await serving.settleHold(holdId, 125)).toBe(true);
+    expect(await serving.getBalance(hash)).toBe(875);
+
+    const ordinary = spawn(PROXY, { ...env, TINFOIL_SEALED_OPERATOR_KEY_HASH: undefined });
+    const ready = await ordinary.stdout.getReader().read();
+    expect(new TextDecoder().decode(ready.value)).toContain("listening on");
+    const base = `http://127.0.0.1:${port}`;
+    expect((await fetch(base + "/sealed/v1/chat/completions", { method: "POST" })).status).toBe(404);
+    const models = await fetch(base + "/v1/models");
+    expect(models.status).toBe(200);
+    expect(await models.json()).toMatchObject({ data: expect.arrayContaining([expect.objectContaining({ id: "gpt-oss-120b" })]) });
+  } finally {
+    ledger.stop();
+    store.db.close();
+  }
+}, 10_000);
 
 test("a credited token completes one metered request across all three processes", async () => {
   dir = `/tmp/nullsink-3proc-${process.pid}`; // short path — a unix socket path has a ~104-char ceiling

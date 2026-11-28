@@ -2,9 +2,10 @@
 // route/port edits; this one starts the real adapter and proxy against body-consuming loopback upstreams,
 // because handle_errors semantics (notably request_body 413 vs reverse_proxy 5xx) cannot be proved by regex.
 // Invoked by scripts/lint.sh after Caddy validate/fmt, in the Caddy-equipped CI lint job.
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createServer, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as http2Connect } from "node:http2";
 import { openDb, hashToken } from "../src/ledger/db";
@@ -200,11 +201,11 @@ function startEdge(proxyPort: number, paymentsPort: number, base = BASE, name = 
   }
 }
 
-async function waitForEdge(edge: ReturnType<typeof startEdge>, base = BASE): Promise<void> {
+async function waitForReady(child: ReturnType<typeof Bun.spawn>, url = BASE): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (edge.exitCode !== null) fail("edge startup", `Caddy exited with status ${edge.exitCode}`);
+    if (child.exitCode !== null) fail("listener startup", `child exited with status ${child.exitCode}`);
     try {
-      const response = await fetch(`${base}/`, {
+      const response = await fetch(url, {
         signal: AbortSignal.timeout(500), tls: { rejectUnauthorized: false },
       });
       if (response.status === 200) return;
@@ -213,7 +214,7 @@ async function waitForEdge(edge: ReturnType<typeof startEdge>, base = BASE): Pro
     }
     await Bun.sleep(50);
   }
-  fail("edge startup", `timed out waiting for ${base}`);
+  fail("listener startup", `timed out waiting for ${url}`);
 }
 
 async function exerciseHealthyEdge(): Promise<void> {
@@ -442,16 +443,17 @@ async function exerciseRefusedUpstreams(): Promise<void> {
 }
 
 async function exerciseSealedDisconnect(): Promise<void> {
+  const requestTimeout = AbortSignal.timeout(30_000);
   const response = await fetch(BASE + sealedChat, {
-    method: "POST", headers: { "x-stub-quiet-stream": "true" }, signal: AbortSignal.timeout(5_000),
+    method: "POST", headers: { "x-stub-quiet-stream": "true" }, signal: requestTimeout,
   });
   const reader = response.body!.getReader();
   if ((await reader.read()).done) fail("sealed disconnect", "expected an open stream");
-  await reader.cancel();
   await Promise.race([
-    sealedDisconnect.promise,
-    Bun.sleep(5_000).then(() => fail("sealed disconnect", "proxy still has an open request")),
+    Promise.all([reader.cancel(), sealedDisconnect.promise]),
+    Bun.sleep(2_000).then(() => fail("sealed disconnect", "reader cancellation did not reach the proxy in time")),
   ]);
+  requestTimeout.throwIfAborted();
 }
 
 async function exercisePrivateRuntimeLogs(): Promise<void> {
@@ -530,6 +532,106 @@ function upload(base: string, path: string, body: Buffer, fixed: boolean, protoc
   });
 }
 
+// Keep markers visible inside syntactically valid frames: a logger dumping either opaque body must fail
+// this test. Cryptographic authentication/decryption are exercised by the reference Go client tests.
+async function exerciseSealedLogPrivacy(publicBase: string, relayPort: number, socket: string, token: string): Promise<void> {
+  const providerKey = "sealed-provider-credential-canary";
+  const reportMarker = "sealed-private-billing-canary";
+  const prompt = "sealed-prompt-content-canary";
+  const reply = "sealed-reply-content-canary";
+  const frame = (marker: string) => {
+    const bytes = Buffer.from(marker);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(bytes.length);
+    return Buffer.concat([size, bytes]);
+  };
+  const requestBody = frame(prompt);
+  const responseBody = frame(reply);
+  const logs = [
+    { name: "body-edge", offset: statSync(join(work, "body-edge.log")).size, witness: "aborting with incomplete response" },
+    { name: "body-private", offset: statSync(join(work, "body-private.log")).size, witness: "aborting with incomplete response" },
+    { name: "sealed-relay", offset: 0, witness: "sealed usage rejected reason=" },
+  ];
+  let attempts = 0;
+  let interrupted: ServerResponse | undefined;
+  const provider = createServer(async (req, res) => {
+    attempts++;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.headers.authorization !== `Bearer ${providerKey}` || !Buffer.concat(chunks).equals(requestBody)) {
+      res.writeHead(400).end();
+      return;
+    }
+    res.setHeader("ehbp-response-nonce", "a5".repeat(32));
+    if (attempts === 1) {
+      interrupted = res;
+      res.setHeader("content-type", "text/event-stream");
+      res.write(responseBody);
+    } else {
+      res.setHeader("x-tinfoil-usage-metrics", reportMarker);
+      res.end(responseBody);
+    }
+  });
+  let relay: ReturnType<typeof Bun.spawn> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => { provider.once("error", reject); provider.listen(0, "127.0.0.1", resolve); });
+    const address = provider.address();
+    if (!address || typeof address === "string") throw new Error("loopback provider did not bind");
+    const fd = openSync(join(work, "sealed-relay.log"), "w");
+    try {
+      relay = Bun.spawn([process.execPath, join(CORE_ROOT, "test/support/sealed-chaos-service.ts"), "relay",
+        socket, String(address.port), token, String(relayPort), providerKey], {
+        env: { PATH: process.env.PATH ?? "" }, stdout: fd, stderr: fd,
+      });
+    } finally {
+      closeSync(fd);
+    }
+    await waitForReady(relay, `http://127.0.0.1:${relayPort}/healthz`);
+    const send = () => fetch(publicBase + sealedChat, {
+      method: "POST", body: requestBody, signal: AbortSignal.timeout(5_000),
+      tls: { rejectUnauthorized: false }, // This disposable edge uses a local CA.
+      headers: { authorization: `Bearer ${token}`, "ehbp-encapsulated-key": "d7".repeat(32),
+        "x-tinfoil-enclave-url": "https://inference.tinfoil.sh" },
+    });
+    const first = await send();
+    const reader = first.body!.getReader();
+    const received = Buffer.alloc(responseBody.length);
+    let length = 0;
+    while (length < received.length) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (chunk.value.length > received.length - length) fail("sealed log privacy", "unexpected response bytes");
+      received.set(chunk.value, length);
+      length += chunk.value.length;
+    }
+    if (first.status !== 200 || !interrupted || length !== responseBody.length || !received.equals(responseBody)) {
+      fail("sealed log privacy", "the marked reply did not pass through both edges");
+    }
+    interrupted.destroy();
+    if (await reader.read().then(() => true, () => false)) fail("sealed log privacy", "reset stream ended normally");
+
+    const second = await send();
+    if (second.status !== 200 || !Buffer.from(await second.arrayBuffer()).equals(responseBody)) {
+      fail("sealed log privacy", "marked billing failure did not reach the relay");
+    }
+    const paused = await send();
+    await paused.arrayBuffer();
+    if (paused.status !== 503 || attempts !== 2) fail("sealed log privacy", "expected two dispatched calls and a paused relay");
+
+    const markers = [prompt, reply, token, providerKey, reportMarker];
+    for (const { name, offset, witness } of logs) {
+      const log = readFileSync(join(work, name + ".log")).subarray(offset).toString("utf8");
+      if (!log.includes(witness)) fail("sealed log privacy", `missing positive control in ${name}`);
+      if (markers.some(marker => log.includes(marker))) fail("sealed log privacy", `sensitive test marker in ${name}`);
+    }
+    console.log("sealed log privacy: interrupted reply and billing error observable; both edges and relay passed");
+  } finally {
+    if (relay) { relay.kill(); await relay.exited; }
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+  }
+}
+
 async function exerciseRuntimeBodies(): Promise<void> {
   // The old 64MiB body-consuming stub missed Bun's production 32MiB pre-handler rejection. Boot the real
   // composition root, with an in-memory ledger and local-only provider endpoints, behind both Caddy hops.
@@ -578,9 +680,9 @@ async function exerciseRuntimeBodies(): Promise<void> {
     if (!ready) fail("runtime startup", "proxy health check timed out");
     // Both hops import the production route policy. Peer/firewall restrictions have separate Ansible tests.
     privateProxy = startEdge(port, port, privateBase, "body-private");
-    await waitForEdge(privateProxy, privateBase);
+    await waitForReady(privateProxy, privateBase);
     publicProxy = startEdge(EDGE_PORT + 1, EDGE_PORT + 1, publicBase, "body-edge");
-    await waitForEdge(publicProxy, publicBase);
+    await waitForReady(publicProxy, publicBase);
     const sealed = await upload(publicBase, sealedChat, Buffer.from([0, 255]), true, "h2", token);
     expectStatus(sealed, 404, "sealed chat disabled by default over both hops");
     const limit = 32 * 1024 * 1024;
@@ -611,6 +713,12 @@ async function exerciseRuntimeBodies(): Promise<void> {
       fail("runtime body limit", "body rejection changed financial state");
     }
     console.log("caddy actual-runtime TLS: HTTP/1.1 + HTTP/2, no HTTP/3 advertisement; fixed + streamed, exact + over body limits: OK");
+    // Keep the same funded ledger, public TLS edge, and private edge. Replace the production process
+    // with the same sealed handler wired exclusively to the fault-injecting loopback provider.
+    proxy.kill();
+    await proxy.exited;
+    proxy = undefined;
+    await exerciseSealedLogPrivacy(publicBase, port, join(socketDir, "ledger.sock"), token);
   } catch (error) {
     for (const name of ["body-proxy", "body-private", "body-edge"]) {
       try { console.error(readFileSync(join(work, name + ".log"), "utf8")); } catch { /* not started */ }
@@ -640,7 +748,7 @@ try {
   const paymentsPort = paymentsStub.port;
   if (proxyPort === undefined || paymentsPort === undefined) fail("stub startup", "Bun did not assign loopback ports");
   edge = startEdge(proxyPort, paymentsPort);
-  await waitForEdge(edge);
+  await waitForReady(edge);
   await exerciseHealthyEdge();
   await exercisePrivateRuntimeLogs();
   await exerciseSealedDisconnect();

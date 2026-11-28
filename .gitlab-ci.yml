@@ -97,6 +97,33 @@ test:
     - bun --filter './core' build
     - bun run build:nsk
 
+# The Go client fault tests start the actual sealed handler with this pipeline's pinned Bun.
+sealed-client:
+  stage: test
+  script:
+    - apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+    - curl --fail --silent --show-error --location https://go.dev/dl/go1.27.3.linux-amd64.tar.gz -o /tmp/sealed-go.tar.gz
+    - echo '65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40  /tmp/sealed-go.tar.gz' | sha256sum --check
+    - tar -xzf /tmp/sealed-go.tar.gz -C /tmp
+    - cd examples/sealed-tinfoil && GOTOOLCHAIN=local /tmp/go/bin/go test -mod=readonly -count=1 ./...
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - examples/sealed-tinfoil/**/*
+        - core/src/sealed-*.ts
+        - core/test/support/sealed-chaos-service.ts
+        - .gitlab-ci.yml
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
 edge-web:
   stage: test
   image: python:3.14-slim
@@ -202,6 +229,10 @@ lint:
         - infra/**/*
         - core/deploy/**/*
         - core/scripts/**/*
+        # The two-Caddy privacy test exercises the sealed relay, its diagnostics, and its loopback fixture.
+        - core/src/sealed-*.ts
+        - core/src/log.ts
+        - core/test/support/sealed-chaos-service.ts
         - core/package.json
         - package.json
         - bun.lock

@@ -77,6 +77,15 @@ describe("CI validation routing", () => {
     return false;
   }
   const all = ["test", "e2e", "lint"];
+  test("changes to the sealed client, billing relay, or shared fault fixture run the Go checks", () => {
+    const mr = { CI_PIPELINE_SOURCE: "merge_request_event", CI_DEFAULT_BRANCH: "main", CI_MERGE_REQUEST_SOURCE_BRANCH_NAME: "feature" };
+    for (const path of ["examples/sealed-tinfoil/main.go", "core/src/sealed-tinfoil.ts",
+      "core/test/support/sealed-chaos-service.ts", ".gitlab-ci.yml"]) {
+      expect(runs("sealed-client", mr, [path])).toBe(true);
+    }
+    expect(runs("sealed-client", mr, ["site/README.md"])).toBe(false);
+    expect(runs("sealed-client", { ...mr, CI_MERGE_REQUEST_SOURCE_BRANCH_NAME: "release/main" }, [".gitlab-ci.yml"])).toBe(false);
+  });
   test.each([
     ["README.md", ["test"]],
     ["core/test/pricing.property.test.ts", ["test"]],
@@ -86,6 +95,10 @@ describe("CI validation routing", () => {
     ["core/src/cost/prices.json", ["test", "e2e"]],
     ["core/src/contracts/public-api.ts", ["test", "e2e"]],
     ["core/src/new-shared-module.ts", ["test", "e2e"]],
+    ["core/src/sealed-tinfoil.ts", all],
+    ["core/src/sealed-pricing.ts", all],
+    ["core/src/log.ts", all],
+    ["core/test/support/sealed-chaos-service.ts", ["test", "lint"]],
     ["core/deploy/setup.sh", ["test", "lint"]],
     ["core/deploy/Caddyfile", ["test", "lint"]],
     ["core/scripts/test-caddy-edge.ts", ["test", "lint"]],
