@@ -18,6 +18,8 @@ if (!Number.isInteger(EDGE_PORT) || EDGE_PORT < 1 || EDGE_PORT > 65_533) {
 if (!Bun.which("caddy")) throw new Error("test-caddy-edge: caddy is required on PATH");
 
 const BASE = `http://127.0.0.1:${EDGE_PORT}`;
+const sealedChat = "/sealed/v1/chat/completions";
+const sealedDisconnect = Promise.withResolvers<void>();
 const work = mkdtempSync(join(tmpdir(), "nullsink-caddy-edge-"));
 const logPath = join(work, "caddy.log");
 const sensitiveMarkers = [
@@ -125,6 +127,9 @@ function startStub(world: "proxy" | "payments") {
           // final byte, which would make a just-over-limit request an invalid test of request_body max_size.
           await req.arrayBuffer();
           if (req.headers.has("x-stub-quiet-stream")) {
+            if (new URL(req.url).pathname === sealedChat) {
+              req.signal.addEventListener("abort", () => sealedDisconnect.resolve(), { once: true });
+            }
             return new Response(new ReadableStream({
               start(controller) {
                 controller.enqueue(new TextEncoder().encode("data: synthetic-stream\n\n"));
@@ -236,17 +241,20 @@ async function exerciseHealthyEdge(): Promise<void> {
   expectResponse(got, 200, "canonical asset\n", "canonical fingerprinted asset");
   expectHeader(got, "cache-control", immutable, "canonical fingerprinted asset");
 
-  for (const path of ["/definitely-missing", "/_assets/missing.js", "/healthz"]) {
+  for (const path of ["/definitely-missing", "/_assets/missing.js", "/healthz", sealedChat]) {
     got = await request(path);
     expectResponse(got, 404, "not found\n", `${path} static 404 page`);
     expectHeader(got, "cache-control", revalidated, `${path} static 404 page`);
   }
+  got = await request(sealedChat + "/extra", { method: "POST" });
+  expectResponse(got, 404, "not found\n", "sealed chat subpath uses the static fallback");
 
   // Every route must reach its configured trust domain without forwarding a client identity, including
   // a client-supplied XFF value and the address Caddy would otherwise add itself.
   for (const [path, method, world] of [
     ["/v1/messages", "POST", "proxy"],
     ["/v1/chat/completions", "POST", "proxy"],
+    [sealedChat, "POST", "proxy"],
     ["/v1/responses", "POST", "proxy"],
     ["/v1/models", "GET", "proxy"],
     ["/balance", "GET", "proxy"],
@@ -356,8 +364,11 @@ async function exerciseHealthyEdge(): Promise<void> {
   expectHeaderAbsent(got, "nullsink-billing-outcome", "Anthropic edge body cap");
   expectJson(got, "Anthropic edge body cap");
 
-  for (const path of ["/v1/chat/completions", "/v1/responses"]) {
-    got = await request(path, { method: "POST", body: large });
+  for (const [path, body] of [
+    ["/v1/chat/completions", large], ["/v1/responses", large],
+    [sealedChat, large], [sealedChat, new Blob([large]).stream()],
+  ] as const) {
+    got = await request(path, { method: "POST", body });
     expectResponse(
       got,
       413,
@@ -397,7 +408,7 @@ async function exerciseRefusedUpstreams(): Promise<void> {
   expectHeaderAbsent(got, "nullsink-billing-outcome", "Anthropic edge outage");
   expectJson(got, "Anthropic edge outage");
 
-  for (const path of ["/v1/chat/completions", "/v1/responses"]) {
+  for (const path of ["/v1/chat/completions", "/v1/responses", sealedChat]) {
     got = await request(path, { method: "POST", body: smallBody });
     expectResponse(
       got,
@@ -405,7 +416,7 @@ async function exerciseRefusedUpstreams(): Promise<void> {
       '{"error":{"message":"service_unavailable","type":"server_error","code":"service_unavailable"}}',
       `${path} edge outage`,
     );
-    expectHeader(got, "x-should-retry", "true", `${path} edge outage`);
+    expectHeader(got, "x-should-retry", path === sealedChat ? "false" : "true", `${path} edge outage`);
     expectHeaderAbsent(got, "nullsink-billing-outcome", `${path} edge outage`);
     expectJson(got, `${path} edge outage`);
   }
@@ -428,6 +439,19 @@ async function exerciseRefusedUpstreams(): Promise<void> {
   got = await request("/rails");
   expectResponse(got, 503, '{"error":"payments_error"}', "/rails edge outage");
   expectJson(got, "/rails edge outage");
+}
+
+async function exerciseSealedDisconnect(): Promise<void> {
+  const response = await fetch(BASE + sealedChat, {
+    method: "POST", headers: { "x-stub-quiet-stream": "true" }, signal: AbortSignal.timeout(5_000),
+  });
+  const reader = response.body!.getReader();
+  if ((await reader.read()).done) fail("sealed disconnect", "expected an open stream");
+  await reader.cancel();
+  await Promise.race([
+    sealedDisconnect.promise,
+    Bun.sleep(5_000).then(() => fail("sealed disconnect", "proxy still has an open request")),
+  ]);
 }
 
 async function exercisePrivateRuntimeLogs(): Promise<void> {
@@ -557,6 +581,8 @@ async function exerciseRuntimeBodies(): Promise<void> {
     await waitForEdge(privateProxy, privateBase);
     publicProxy = startEdge(EDGE_PORT + 1, EDGE_PORT + 1, publicBase, "body-edge");
     await waitForEdge(publicProxy, publicBase);
+    const sealed = await upload(publicBase, sealedChat, Buffer.from([0, 255]), true, "h2", token);
+    expectStatus(sealed, 404, "sealed chat disabled by default over both hops");
     const limit = 32 * 1024 * 1024;
     for (const size of [limit, limit + 1, 2 * limit + 1]) {
       const body = Buffer.alloc(size, 0x20);
@@ -617,6 +643,7 @@ try {
   await waitForEdge(edge);
   await exerciseHealthyEdge();
   await exercisePrivateRuntimeLogs();
+  await exerciseSealedDisconnect();
 
   await proxyStub.stop(true);
   proxyStub = undefined;

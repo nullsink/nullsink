@@ -14,6 +14,7 @@ import { makeLedgerSocketClient, type FatalLedgerError } from "./ledger/client";
 import { byteBoundHold, makeCountTokensHold, ANTHROPIC_COUNT_OMIT, OPENAI_COUNT_OMIT } from "./hold";
 import { makeTokenBucket } from "./ratelimit";
 import { drainInflight } from "./shutdown";
+import { makeSealedChat } from "./sealed-tinfoil";
 import { numEnv } from "./env";
 import * as log from "./log";
 import * as metrics from "./metrics";
@@ -98,6 +99,13 @@ const openaiDeps = OPENAI_API_KEY
 // /v1/chat/completions with OpenAI (the handler routes by model). Its input-token endpoint accepts the Chat
 // body and selects the tokenization fields itself, so the shared estimator needs no omit list.
 const TINFOIL_API_KEY = process.env.TINFOIL_API_KEY;
+const sealedOperatorHash = process.env.TINFOIL_SEALED_OPERATOR_KEY_HASH;
+const sealedChat = sealedOperatorHash ? makeSealedChat({
+  operatorKeyHash: sealedOperatorHash,
+  apiKey: TINFOIL_API_KEY ?? "",
+  maxBodyBytes: MAX_MESSAGES_BODY_BYTES,
+  timeoutMs: UPSTREAM_TIMEOUT_MS,
+}) : undefined;
 const TINFOIL_BASE_URL = process.env.TINFOIL_BASE_URL ?? "https://inference.tinfoil.sh";
 const tinfoilDeps = TINFOIL_API_KEY
   ? {
@@ -151,6 +159,7 @@ const handler = createProxyHandler({
   anthropic: anthropicDeps,
   openai: openaiDeps,
   tinfoil: tinfoilDeps,
+  sealedChat,
   upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
   streamSettleDeadlineMs: STREAM_SETTLE_DEADLINE_MS,
   maxMessagesBodyBytes: MAX_MESSAGES_BODY_BYTES,
