@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.29.0](https://gitlab.com/c99e/nullsink/-/compare/v1.28.2...v1.29.0) (2026-11-28)
+
+### Features
+
+* **proxy:** add operator-only sealed Tinfoil transport ([dd56854](https://gitlab.com/c99e/nullsink/-/commit/dd56854ef453ef0b16b63a084ebc011128fbffbc))
+* **proxy:** settle sealed Tinfoil requests from provider usage ([2838fe4](https://gitlab.com/c99e/nullsink/-/commit/2838fe43113603a2fbd8d7acffc026ff8f48ab48))
+
 ## [1.28.2](https://gitlab.com/c99e/nullsink/-/compare/v1.28.1...v1.28.2) (2026-11-25)
 
 ### Bug Fixes
