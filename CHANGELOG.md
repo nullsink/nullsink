@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.30.0](https://gitlab.com/c99e/nullsink/-/compare/v1.29.0...v1.30.0) (2026-12-05)
+
+### Features
+
+* **proxy:** count sealed dispatches and confirmed debits ([84ec055](https://gitlab.com/c99e/nullsink/-/commit/84ec055a3c44262d87e5519ec60f6b99245c69a1))
+
 ## [1.29.0](https://gitlab.com/c99e/nullsink/-/compare/v1.28.2...v1.29.0) (2026-11-28)
 
 ### Features
