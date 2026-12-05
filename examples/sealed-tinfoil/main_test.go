@@ -33,9 +33,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestRejectedAttestationStopsBeforeInference(t *testing.T) {
-	// The pinned SDK uses http.DefaultClient to fetch its nonce-bound evidence. Keep all
-	// requests inside this test process and all cache-secret state outside the user's home.
-	t.Setenv("TINFOIL_USER_CACHE_SECRET", "synthetic-sdk-test-secret")
+	// Intercept nonce-bound evidence fetches so no request leaves the test process.
 	original := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = original })
 	var evidence, unexpected atomic.Int32
@@ -52,9 +50,8 @@ func TestRejectedAttestationStopsBeforeInference(t *testing.T) {
 	var dispatches atomic.Int32
 	relay := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dispatches.Add(1) }))
 	defer relay.Close()
-	client, err := newSealedHTTPClient(relay.URL + "/sealed/v1/")
-	var rejected *tinfoil.AttestationError
-	if client != nil || !errors.As(err, &rejected) || evidence.Load() == 0 || unexpected.Load() != 0 || dispatches.Load() != 0 {
+	client, err := newSealedHTTPClient(t.Context(), relay.URL+"/sealed")
+	if client != nil || !errors.Is(err, tinfoil.ErrAttestation) || evidence.Load() == 0 || unexpected.Load() != 0 || dispatches.Load() != 0 {
 		t.Fatalf("expected rejected evidence and zero dispatches: err=%v, evidence=%d, unexpected=%d, dispatches=%d",
 			err, evidence.Load(), unexpected.Load(), dispatches.Load())
 	}
