@@ -113,22 +113,6 @@
     "cache_write": 5,
     "cache_write_1h": 8
   },
-  "claude-sonnet-4-5": {
-    "provider": "anthropic",
-    "input": 3,
-    "output": 15,
-    "cache_read": 0.3,
-    "cache_write": 3.75,
-    "cache_write_1h": 6
-  },
-  "claude-sonnet-4-5-20250929": {
-    "provider": "anthropic",
-    "input": 3,
-    "output": 15,
-    "cache_read": 0.3,
-    "cache_write": 3.75,
-    "cache_write_1h": 6
-  },
   "claude-sonnet-4-6": {
     "provider": "anthropic",
     "input": 3,
@@ -379,19 +363,19 @@
   },
   "gpt-5.6": {
     "provider": "openai",
-    "input": 4,
-    "output": 20,
-    "cache_read": 0.4,
-    "cache_write": 5,
-    "cache_write_1h": 5,
+    "input": 5,
+    "output": 30,
+    "cache_read": 0.5,
+    "cache_write": 6.25,
+    "cache_write_1h": 6.25,
     "tiers": [
       {
         "min_total_input_tokens": 272001,
-        "input": 8,
-        "output": 30,
-        "cache_read": 0.8,
-        "cache_write": 10,
-        "cache_write_1h": 10
+        "input": 10,
+        "output": 45,
+        "cache_read": 1,
+        "cache_write": 12.5,
+        "cache_write_1h": 12.5
       }
     ]
   },
@@ -415,19 +399,19 @@
   },
   "gpt-5.6-sol": {
     "provider": "openai",
-    "input": 4,
-    "output": 20,
-    "cache_read": 0.4,
-    "cache_write": 5,
-    "cache_write_1h": 5,
+    "input": 5,
+    "output": 30,
+    "cache_read": 0.5,
+    "cache_write": 6.25,
+    "cache_write_1h": 6.25,
     "tiers": [
       {
         "min_total_input_tokens": 272001,
-        "input": 8,
-        "output": 30,
-        "cache_read": 0.8,
-        "cache_write": 10,
-        "cache_write_1h": 10
+        "input": 10,
+        "output": 45,
+        "cache_read": 1,
+        "cache_write": 12.5,
+        "cache_write_1h": 12.5
       }
     ]
   },
