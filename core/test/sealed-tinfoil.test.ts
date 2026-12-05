@@ -27,6 +27,15 @@ const report = "prompt=40,completion=10,total=50,model=gpt-oss-120b,cost_usd=0.0
 const actual = priceUsage("gpt-oss-120b", { input_tokens: 40, output_tokens: 10 });
 const config = { operatorKeyHash: hashToken(operatorKey), apiKey: "provider-test-only", maxBodyBytes: 64, timeoutMs: 5_000 };
 
+function sealedUsageSince(before: metrics.MetricsSnapshot) {
+  const current = metrics.snapshot().sealedUsage;
+  return {
+    dispatched: current.dispatched - before.sealedUsage.dispatched,
+    reports: current.reported.count - before.sealedUsage.reported.count,
+    micros: current.reported.micros - before.sealedUsage.reported.micros,
+  };
+}
+
 // Syntactically framed test bytes, deliberately invalid as UTF-8. The SDK, not the relay, authenticates frames.
 const frame = Uint8Array.from([0, 0, 0, 18, 0xff, 0x80, ...new Uint8Array(16)]);
 
@@ -149,6 +158,7 @@ test("sealed chat forwards binary data, injects the provider key and owns upstre
 });
 
 test("sealed admission rejects wrong credentials, destination or key before dialing", async () => {
+  const before = metrics.snapshot().sealedUsage;
   const { handle, destinations } = await fixture((_req, res) => res.end());
   const cases: Record<string, string | null>[] = [
     { authorization: null }, { authorization: "Bearer another-key" }, { "x-api-key": "conflicting-key" },
@@ -157,6 +167,7 @@ test("sealed admission rejects wrong credentials, destination or key before dial
   ];
   for (const headers of cases) expect((await handle(input({ headers }))).ok).toBe(false);
   expect(destinations).toEqual([]);
+  expect(metrics.snapshot().sealedUsage).toEqual(before);
 });
 
 test("size guard rejects both declared oversize and chunked oversize before dialing", async () => {
@@ -238,6 +249,7 @@ test("a sealed provider error forwards its status, response nonce and body bytes
 });
 
 test("operator cancellation before response headers closes the upstream connection", async () => {
+  const before = metrics.snapshot();
   const started = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const { handle, balance, hold, inflight } = await fixture((_req, res) => {
@@ -248,6 +260,7 @@ test("operator cancellation before response headers closes the upstream connecti
   const result = handle(input({ signal: controller.signal })).then(res => res.ok, () => false);
   await started.promise;
   expect(balance()).toBe(0);
+  expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 0, micros: 0 });
   controller.abort();
   await closed.promise;
   expect(await result).toBe(false);
@@ -295,13 +308,16 @@ test("one funded reservation admits one concurrent call and an HTTPS trailer set
 });
 
 test("a rejection at the prepaid gate cannot open an upstream connection", async () => {
+  const before = metrics.snapshot().sealedUsage;
   const { handle, balance, destinations } = await fixture((_req, res) => res.end(), { credit: 1 });
   expect((await handle(input())).status).toBe(402);
   expect(balance()).toBe(1);
   expect(destinations).toEqual([]);
+  expect(metrics.snapshot().sealedUsage).toEqual(before);
 });
 
 test("Stop during admission releases the successful reservation without dialing", async () => {
+  const before = metrics.snapshot().sealedUsage;
   const opened = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const { handle, hold, balance, destinations, inflight } = await fixture((_req, res) => res.end(), {
@@ -324,6 +340,7 @@ test("Stop during admission releases the successful reservation without dialing"
   expect(destinations).toEqual([]);
   expect(balance()).toBe(hold);
   expect(inflight.size).toBe(0);
+  expect(metrics.snapshot().sealedUsage).toEqual(before);
 });
 
 test("Stop and graceful drain preserve a received report and settle exactly once", async () => {
@@ -428,6 +445,7 @@ test("a backpressured stream without a report is released at the timeout", async
 });
 
 test("a rejected settlement retains the same amount for drain to retry", async () => {
+  const before = metrics.snapshot();
   const attempts: number[] = [];
   const { handle, balance, hold, inflight } = await fixture((_req, res) => {
     res.writeHead(200, { [nonceHeader]: nonce, trailer: usageHeader });
@@ -448,16 +466,19 @@ test("a rejected settlement retains the same amount for drain to retry", async (
   await expect(response.arrayBuffer()).rejects.toThrow();
   expect(inflight.size).toBe(1);
   expect(attempts).toEqual([actual]);
+  expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 0, micros: 0 });
   await [...inflight][0]!("drain");
   expect(attempts).toEqual([actual, actual]);
   expect(balance()).toBe(hold - actual);
   expect(inflight.size).toBe(0);
+  expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 1, micros: actual });
 });
 
 test("zero usage and unbilled rejections keep admission open, while missing or invalid success receipts pause it", async () => {
   const zero = "prompt=0,completion=0,total=0,model=gpt-oss-120b,cost_usd=0";
   const cases = [
     { status: 200, usage: zero, reason: null, paused: false },
+    { status: 400, usage: zero, reason: null, paused: false },
     { status: 200, usage: "", reason: "missing_report", paused: true },
     { status: 400, usage: "", reason: null, paused: false },
     { status: 200, usage: "malformed-report", reason: "invalid_report", paused: true },
@@ -476,11 +497,13 @@ test("zero usage and unbilled rejections keep admission open, while missing or i
     if (reason) expectedRefunds[reason] = (expectedRefunds[reason] ?? 0) + 1;
     expect(after.sealedRefunds).toEqual(expectedRefunds);
     expect(after.billingEvidence.reported.count - before.billingEvidence.reported.count).toBe(usage === zero ? 1 : 0);
+    expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: Number(usage === zero), micros: 0 });
     expect(f.balance()).toBe(f.hold);
     const next = await f.handle(input());
     expect(next.status).toBe(paused ? 503 : status);
     await next.arrayBuffer();
     expect(f.destinations.length).toBe(paused ? 1 : 2);
+    if (paused) expect(metrics.snapshot().sealedUsage).toEqual(after.sealedUsage);
   }
 });
 
@@ -661,7 +684,7 @@ const receiptCases: [string, string[], string[], number][] = [
 ];
 for (const [name, headers, trailers, debit] of receiptCases) {
   test(`sealed usage on the wire: ${name}`, async () => {
-    const before = metrics.snapshot().sealedDuplicateTrailerPairs;
+    const before = metrics.snapshot();
     const settlements: number[] = [];
     const f = await fixture((_req, res) => {
       res.writeHead(200, { [nonceHeader]: nonce, "content-type": "text/event-stream",
@@ -684,7 +707,8 @@ for (const [name, headers, trailers, debit] of receiptCases) {
     expect(settlements).toEqual([debit]);
     expect(f.balance()).toBe(f.hold - debit);
     expect(f.inflight.size).toBe(0);
-    expect(metrics.snapshot().sealedDuplicateTrailerPairs - before).toBe(debit === actual ? 1 : 0);
+    expect(metrics.snapshot().sealedDuplicateTrailerPairs - before.sealedDuplicateTrailerPairs).toBe(debit === actual ? 1 : 0);
+    expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: Number(debit === actual), micros: debit });
     // A malformed operator request checks whether admission paused without dispatching more work.
     expect((await f.handle(input({ headers: { [keyHeader]: null } }))).status).toBe(debit === actual ? 400 : 503);
     expect(f.destinations).toEqual([router + path]);
@@ -692,6 +716,7 @@ for (const [name, headers, trailers, debit] of receiptCases) {
 }
 
 test("valid usage beyond the full reservation caps the debit and pauses further paid work", async () => {
+  const before = metrics.snapshot();
   const excessive = "prompt=200000,completion=100,total=200100,model=gpt-oss-120b,cost_usd=0.03006";
   const credit = 2 * sealedHoldMicros();
   const f = await fixture((_req, res) => {
@@ -700,6 +725,7 @@ test("valid usage beyond the full reservation caps the debit and pauses further 
   }, { credit });
   await (await f.handle(input())).arrayBuffer();
   expect(f.balance()).toBe(credit - f.hold);
+  expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 1, micros: f.hold });
   expect((await f.handle(input())).status).toBe(503);
   expect(f.destinations.length).toBe(1);
 });
@@ -781,6 +807,7 @@ for (const { winner, ...tails } of terminalOrders) {
         expect(f.inflight.size).toBe(1);
         expect(metrics.snapshot().sealedRefunds).toEqual(before.sealedRefunds);
         expect(metrics.snapshot().billingEvidence.reported).toEqual(before.billingEvidence.reported);
+        expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 0, micros: 0 });
         acknowledge.resolve();
         await draining;
         const body = await delivered;
@@ -796,6 +823,7 @@ for (const { winner, ...tails } of terminalOrders) {
         expect(f.inflight.size).toBe(0);
         expect(f.balance()).toBe(f.hold - debit);
         expect(metrics.snapshot().sealedRefunds).toEqual(refunds);
+        expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: Number(reported), micros: debit });
         expect(metrics.snapshot().billingEvidence.reported).toEqual({
           count: before.billingEvidence.reported.count + Number(reported),
           micros: before.billingEvidence.reported.micros + debit,
