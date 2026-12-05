@@ -15,3 +15,17 @@ The client declines redirects and disables retries in the OpenAI SDK. Tinfoil’
 The relay reserves credit before sending the request. It prices reported tokens using its rate card, compares that amount with the provider’s total after rounding both down to whole microdollars, and releases unused credit. A zero-token report must show exactly zero cost.
 
 If a successful response finishes without a usage report, the relay releases the full hold and pauses further sealed requests. An interrupted response without a usable report also releases the hold and can still incur provider costs. A conflicting report, unexpected fee, price mismatch or breached token limit pauses sealed admission for this proxy process. Investigate before restarting the proxy to resume. Use one tool-free test call at a time because Tinfoil’s per-generation limits allow additional hosted work.
+
+## Checking sealed pilot totals
+
+On the staging relay, read the proxy journal after a metrics flush.
+
+```sh
+journalctl -u nullsink-proxy.service --since '2 hours ago' --no-pager --grep='^\[metrics\].*sealed[:-]'
+```
+
+- `sealed:dispatched=N` counts attempts to send a funded request to Tinfoil. A transport failure can count before the provider receives the request.
+- `sealed:reported=N` counts ledger-confirmed settlements with a valid provider report, including zero-cost reports. The accompanying `sealed:debited-microusd=N` sums the actual prepaid debits after the hold cap. One million microdollars is one US dollar.
+- `sealed-refund:<reason>=N` counts confirmed full refunds with unknown provider cost. `sealed-trailer:duplicate-pair=N` counts accepted identical trailer pairs. Each such pair contributes one reported settlement.
+
+The proxy aggregates these fields in memory across sealed traffic, without keys, request IDs or message content. It flushes active windows hourly by default (`METRICS_FLUSH_MS`) and on graceful shutdown. Dispatch and settlement can fall in different windows, and a crash can lose the unflushed counts. Sum each field across the pilot’s windows. Compare the debit total with the prepaid key’s balance change and check provider spend separately for the pilot’s dedicated Tinfoil key.

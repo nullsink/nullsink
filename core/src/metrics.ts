@@ -47,6 +47,8 @@
 //     are excluded. Microdollars are effective charges after the hold clamp, not provider cost or loss.
 //     This overlaps the partial/failure details above and never adds a primary request outcome. Like all
 //     counters here it is windowed and in-memory, not a durable financial reconciliation record.
+//   sealedUsage — upstream dispatch attempts and the sealed subset of confirmed reported settlements.
+//     Dispatch and settlement can land in different windows. Micros are the actual debit after the hold clamp.
 //   anthropic.* — confirmed Anthropic settlements (including refunds) and effective user debit totals.
 //     Upfront refusal counts are mutually exclusive billed/free/unclassified outcomes; policyWarnings
 //     counts missing/malformed or unfamiliar category metadata once per settled refusal. These details
@@ -146,6 +148,7 @@ const reject = { buy: 0, read: 0, orders: 0 };
 const bill = { refundedInFull: 0, holdExceeded: 0 };
 const gate = { auth: 0, request: 0, model: 0, premium: 0, funds: 0 }; // metered requests shed at a pre-forward gate (NOT in requests/served)
 let premium: Partial<Record<PremiumFeature, number>> = {};
+const sealedUsage = { dispatched: 0, reported: { count: 0, micros: 0 } };
 let sealedRefunds: Partial<Record<SealedRefundReason, number>> = {};
 let sealedDuplicateTrailerPairs = 0;
 const auth = { missing: 0, unknown: 0, conflict: 0 };
@@ -199,6 +202,17 @@ export function recordReject(kind: RejectKind): void {
 // stays the immediate pager; this is the trend.
 export function recordBill(kind: BillKind): void {
   bill[kind] += 1;
+}
+
+export function recordSealedDispatch(): void {
+  sealedUsage.dispatched++;
+}
+
+// A confirmed sealed receipt contributes to both the sealed subset and the shared billing total.
+export function recordSealedReported(debit: number): void {
+  sealedUsage.reported.count++;
+  sealedUsage.reported.micros += Math.max(0, debit);
+  recordBillingEvidence("reported", debit);
 }
 
 // A sealed hold was released without a usable report. Count only after the ledger confirms the release.
@@ -313,6 +327,7 @@ export type MetricsSnapshot = {
   bill: { refundedInFull: number; holdExceeded: number };
   gate: { auth: number; request: number; model: number; premium: number; funds: number };
   premium: Partial<Record<PremiumFeature, number>>;
+  sealedUsage: { dispatched: number; reported: ChargedUsage };
   sealedRefunds: Partial<Record<SealedRefundReason, number>>;
   sealedDuplicateTrailerPairs: number;
   auth: Record<AuthKind, number>;
@@ -339,6 +354,7 @@ export type MetricsSnapshot = {
 export function snapshot(): MetricsSnapshot {
   return {
     upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate }, premium: { ...premium },
+    sealedUsage: { dispatched: sealedUsage.dispatched, reported: { ...sealedUsage.reported } },
     sealedRefunds: { ...sealedRefunds },
     sealedDuplicateTrailerPairs,
     auth: { ...auth }, balance: { ...balance }, credit: { ...credit },
@@ -397,6 +413,11 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   // Routine heartbeat: any window that forwarded metered traffic emits `served=N req=M`, so a drop to
   // served=0 (the box up but serving nothing) is visible in the journal, not just inferable from silence.
   const routine: string[] = [];
+  if (m.sealedUsage.dispatched) routine.push(`sealed:dispatched=${m.sealedUsage.dispatched}`);
+  if (m.sealedUsage.reported.count) routine.push(
+    `sealed:reported=${m.sealedUsage.reported.count}`,
+    `sealed:debited-microusd=${m.sealedUsage.reported.micros}`,
+  );
   if (m.sealedDuplicateTrailerPairs) routine.push(`sealed-trailer:duplicate-pair=${m.sealedDuplicateTrailerPairs}`);
   for (const reason of sealedRefundReasons) {
     const count = m.sealedRefunds[reason];
@@ -495,6 +516,7 @@ export function reset(nowMs: number): void {
   bill.refundedInFull = bill.holdExceeded = 0;
   gate.auth = gate.request = gate.model = gate.premium = gate.funds = 0;
   premium = {};
+  sealedUsage.dispatched = sealedUsage.reported.count = sealedUsage.reported.micros = 0;
   sealedRefunds = {};
   sealedDuplicateTrailerPairs = 0;
   auth.missing = auth.unknown = auth.conflict = 0;

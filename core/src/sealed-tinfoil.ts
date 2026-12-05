@@ -176,7 +176,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, co
       failed = false;
       attempt = (async () => {
         if (!await config.balances.settleHold(hold.id, debit)) throw new Error("sealed hold settlement unconfirmed");
-        if (reported) metrics.recordBillingEvidence("reported", debit);
+        if (reported) metrics.recordSealedReported(debit);
         if (duplicateTrailer) metrics.recordSealedDuplicateTrailerPair();
         if (refund) metrics.recordSealedRefund(refund);
         if (diagnostic) log.warn("bill", `sealed usage rejected ${diagnostic}`);
@@ -244,6 +244,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, co
       outgoing.once("error", reject);
       outgoing.once("close", () => { if (!upstream) reject(new Error("upstream closed before headers")); });
       dispatched = true;
+      metrics.recordSealedDispatch();
       outgoing.end(body);
     });
   } catch {

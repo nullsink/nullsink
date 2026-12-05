@@ -27,6 +27,29 @@ test("sealed refunds and duplicate trailer pairs count within one metrics window
   expect(snapshot.sealedRefunds.missing_report).toBe(2);
 });
 
+test("sealed dispatch and confirmed receipt can land in different metrics windows", () => {
+  metrics.reset(0);
+  metrics.recordSealedDispatch();
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 60_000)).toEqual({
+    level: "info", line: "sealed:dispatched=1 (last 1m)",
+  });
+
+  metrics.reset(60_000);
+  metrics.recordSealedReported(0);
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 120_000)).toEqual({
+    level: "info", line: "sealed:reported=1 sealed:debited-microusd=0 bill:evidence-reported=1 bill:evidence-reported-microusd=0 (last 1m)",
+  });
+  metrics.recordSealedReported(12);
+  metrics.recordBillingEvidence("reported", 5);
+  const saved = metrics.snapshot();
+  expect(saved.sealedUsage).toEqual({ dispatched: 0, reported: { count: 2, micros: 12 } });
+  expect(saved.billingEvidence.reported).toEqual({ count: 3, micros: 17 });
+  expect(metrics.formatMetricsLine(saved, 120_000)?.line).toContain("sealed:reported=2 sealed:debited-microusd=12");
+  metrics.reset(120_000);
+  expect(metrics.formatMetricsLine(metrics.snapshot(), 180_000)).toBeNull();
+  expect(saved.sealedUsage.reported.micros).toBe(12);
+});
+
 test("record / observe / snapshot / reset track every counter and high-water mark", () => {
   metrics.reset(1000);
   expect(metrics.snapshot()).toEqual({
@@ -37,6 +60,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
+    sealedUsage: { dispatched: 0, reported: { count: 0, micros: 0 } },
     sealedRefunds: {},
     sealedDuplicateTrailerPairs: 0,
     auth: { missing: 0, unknown: 0, conflict: 0 },
@@ -129,6 +153,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     anthropic: { settled: { count: 4, micros: 200 }, upfrontRefusals: { billed: 1, free: 1, unclassified: 1 }, policyWarnings: 1 },
     gate: { auth: 1, request: 1, model: 1, premium: 1, funds: 1 },
     premium: { web_search: 1 },
+    sealedUsage: { dispatched: 0, reported: { count: 0, micros: 0 } },
     sealedRefunds: {},
     sealedDuplicateTrailerPairs: 0,
     auth: { missing: 1, unknown: 1, conflict: 1 },
@@ -167,6 +192,7 @@ test("record / observe / snapshot / reset track every counter and high-water mar
     anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
     gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
     premium: {},
+    sealedUsage: { dispatched: 0, reported: { count: 0, micros: 0 } },
     sealedRefunds: {},
     sealedDuplicateTrailerPairs: 0,
     auth: { missing: 0, unknown: 0, conflict: 0 },
@@ -581,6 +607,7 @@ const EMPTY = {
   anthropic: { settled: { count: 0, micros: 0 }, upfrontRefusals: { billed: 0, free: 0, unclassified: 0 }, policyWarnings: 0 },
   gate: { auth: 0, request: 0, model: 0, premium: 0, funds: 0 },
   premium: {},
+  sealedUsage: { dispatched: 0, reported: { count: 0, micros: 0 } },
   sealedRefunds: {},
   sealedDuplicateTrailerPairs: 0,
   auth: { missing: 0, unknown: 0, conflict: 0 },
