@@ -118,6 +118,8 @@ function unsupportedResponsesToolFeature(tools: unknown): PremiumFeature | null 
     if (type.startsWith("code_interpreter")) return "code_interpreter";
     if (type.startsWith("computer_use")) return "computer_use";
     if (type.startsWith("image_generation")) return "image_generation";
+    // Hosted reads add media after the hold. Client video calls lack partial-stream accounting.
+    if (type === "video_read") return "video_read";
     if (type === "mcp") return "mcp";
     if (type === "shell") return "shell";
     if (type === "local_shell") return "local_shell";

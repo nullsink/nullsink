@@ -41,6 +41,10 @@ function harness(reply: string = "", streaming = false) {
 }
 
 const rejected = [
+  ...["server", "client"].map((execution) => ({
+    name: `OpenAI native video read (${execution})`, path: "/v1/responses",
+    body: { ...responsesBody, model: "gpt-6.3-astra", tools: [{ type: "video_read", execution }] },
+  })),
   { name: "OpenAI hosted shell", path: "/v1/responses", body: { ...responsesBody, tools: [{ type: "shell", environment: { type: "container_auto" } }] } },
   { name: "OpenAI reused container", path: "/v1/responses", body: { ...responsesBody, tools: [{ type: "shell", environment: { type: "container_reference", container_id: "cntr_example" } }] } },
   { name: "OpenAI native local shell", path: "/v1/responses", body: { ...responsesBody, tools: [{ type: "shell", environment: { type: "local" } }] } },
@@ -77,6 +81,7 @@ for (const item of inputToolItems) {
     { type: "shell", environment: { type: "container_auto" } },
     { type: "local_shell" },
     { type: "web_search_preview" },
+    { type: "video_read", execution: "server" },
   ]) {
     for (const stream of [false, true]) {
       test(`OpenAI ${tool.type} in ${item.type} (${stream ? "streamed" : "buffered"}) is rejected before spending`, async () => {
@@ -168,6 +173,11 @@ for (const option of ["web_search_options", "code_execution_options"]) {
 }
 
 const allowed = [
+  {
+    name: "Astra client function named video_read", path: "/v1/responses", model: "gpt-6.3-astra",
+    body: { ...responsesBody, model: "gpt-6.3-astra", tools: [{ type: "function", name: "video_read", parameters: schema }] },
+    result: { model: "gpt-6.3-astra", output: [{ type: "function_call", call_id: "call_1", name: "video_read", arguments: "{}" }], usage: { input_tokens: 1, output_tokens: 1 } },
+  },
   {
     name: "Anthropic client tools", path: "/v1/messages", model: ANTHROPIC,
     body: { ...anthropicBody, mcp_servers: [], tools: [

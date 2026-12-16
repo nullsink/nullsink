@@ -39,10 +39,15 @@ const ANTHROPIC_RETIRED = new Set([
   "claude-sonnet-4-20250514",
 ]);
 
-// Exclude the retired May 2024 GPT-4o snapshot even if models.dev lists it again. The other
-// IDs returned model_not_found for our account on all OpenAI endpoints when probed on 2026-06-06.
+// Exclude retired IDs even if models.dev lists historical prices again.
 const OPENAI_RETIRED = new Set([
   RETIRED_GPT_4O_SNAPSHOT,
+  // Shut down 2026-12-11. https://developers.openai.com/api/docs/deprecations
+  "gpt-5", "gpt-5-2025-08-07",
+  "gpt-5-mini", "gpt-5-mini-2025-08-07",
+  "gpt-5-nano", "gpt-5-nano-2025-08-07",
+  "gpt-5-pro", "gpt-5-pro-2025-10-06",
+  // Returned model_not_found on all OpenAI endpoints for our account on 2026-06-06.
   "gpt-5.3-codex-spark",
   "o1-mini",
   "o1-preview",

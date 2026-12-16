@@ -4,6 +4,7 @@ import { byteBoundHold } from "../src/hold";
 import { hashToken, openDb } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { requiredPricedModel } from "./support/priced-model";
+import { OPENAI_MODEL } from "./support/openai-fixture";
 
 const INITIAL_BALANCE = 1_000_000_000;
 const TOKEN = "pr_retry_contract";
@@ -11,8 +12,8 @@ const ERROR_BODY = JSON.stringify({ error: { type: "api_error", message: "Synthe
 const RETRY_AFTER = "Wed, 16 Sep 2026 12:00:00 GMT";
 const apis = [
   { name: "Anthropic Messages", path: "/v1/messages", body: { model: "claude-opus-4-8", max_tokens: 16 } },
-  { name: "OpenAI Chat", path: "/v1/chat/completions", body: { model: "gpt-5", max_completion_tokens: 16 } },
-  { name: "OpenAI Responses", path: "/v1/responses", body: { model: "gpt-5", max_output_tokens: 16 } },
+  { name: "OpenAI Chat", path: "/v1/chat/completions", body: { model: OPENAI_MODEL, max_completion_tokens: 16 } },
+  { name: "OpenAI Responses", path: "/v1/responses", body: { model: OPENAI_MODEL, max_output_tokens: 16 } },
   { name: "Tinfoil Chat", path: "/v1/chat/completions", body: { model: requiredPricedModel("tinfoil"), max_completion_tokens: 16 } },
 ];
 

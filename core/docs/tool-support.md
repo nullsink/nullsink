@@ -11,6 +11,7 @@ counting, opening a hold, or forwarding the request:
 | --- | --- | --- |
 | OpenAI Responses | `tools[].type: "shell"`, in any environment | Hosted containers have separate fees; native command output is not covered by the partial-usage scanner, including local execution. |
 | OpenAI Responses | `tools[].type: "local_shell"` | Legacy native command output is not covered by the partial-usage scanner. |
+| OpenAI Responses | `tools[].type: "video_read"` | [Hosted reads](https://developers.openai.com/api/docs/guides/tools-video-understanding#estimate-cost) can add billable frames and audio after the initial reservation. The stream scanner cannot account for interrupted native client reads. |
 | OpenAI Responses | `tools[].type: "mcp"` | Server-side tool definitions, results, and additional model work are not covered by the initial reservation and partial-usage handling. |
 | Anthropic Messages | Nonempty `mcp_servers`, or `tools[].type: "mcp_toolset"` | Native connector work has no supported reservation/accounting path. Rejection does not depend on beta-header filtering. |
 | Anthropic Messages | `tools[].type: "web_fetch_*"`, including dynamic-filtering versions | Fetched content adds billed input beyond the initial reservation. There is no per-call surcharge, but caller-supplied fetch limits do not establish a supported reservation bound. |
