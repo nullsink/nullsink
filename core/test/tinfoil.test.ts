@@ -11,6 +11,7 @@ import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import { priceUsage, type Usage } from "../src/cost";
 import { requiredPricedModel } from "./support/priced-model";
+import { OPENAI_MODEL } from "./support/openai-fixture";
 
 type Upstream = (url: string, init: any) => Promise<Response>;
 const INITIAL = 10_000_000_000; // $10k — covers any hold here
@@ -114,11 +115,11 @@ test("a `tinfoil/<model>` prefix routes to Tinfoil and forwards the native (stri
 });
 
 test("on the shared path, a bare OpenAI model still routes to OpenAI (coexistence)", async () => {
-  const { fetchImpl, calls } = capturing("gpt-5", { prompt_tokens: 10, completion_tokens: 5 });
+  const { fetchImpl, calls } = capturing(OPENAI_MODEL, { prompt_tokens: 10, completion_tokens: 5 });
   const token = "pr_tf_coexist";
   const { handler, balances } = makeHandler(fetchImpl);
   fund(balances, token);
-  const res = await handler(chatReq(token, { model: "gpt-5", max_completion_tokens: 100, messages: [{ role: "user", content: "hi" }] }));
+  const res = await handler(chatReq(token, { model: OPENAI_MODEL, max_completion_tokens: 100, messages: [{ role: "user", content: "hi" }] }));
   expect(res.status).toBe(200);
   expect(calls[0]!.url).toBe("https://openai.example/v1/chat/completions");
 });

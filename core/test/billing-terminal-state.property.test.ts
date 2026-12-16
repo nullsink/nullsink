@@ -9,6 +9,7 @@ import { hashToken, openDb } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import * as metrics from "../src/metrics";
+import { OPENAI_MODEL, OPENAI_RATES } from "./support/openai-fixture";
 
 type Terminal = "cancel" | "drain" | "deadline";
 type Evidence = "frameless" | "none" | "estimated" | "reported";
@@ -24,9 +25,8 @@ const terminalOrders: Terminal[][] = [
   ["deadline", "drain", "cancel"],
 ];
 
-// Independent gpt-5 acceptance oracle: $1.25/M input and $10/M output become the same number of
-// microdollars per token. Deliberately does not call production pricing code.
-const gpt5Cost = (input: number, output: number) => Math.floor(input * 1.25 + output * 10);
+const openaiCost = (input: number, output: number) =>
+  Math.floor(input * OPENAI_RATES.input + output * OPENAI_RATES.output);
 
 function makeHandler(
   upstreamFetch: typeof fetch,
@@ -68,10 +68,10 @@ function makeHandler(
 
 function eventFor(evidence: Exclude<Evidence, "frameless">): string {
   const event = evidence === "none"
-    ? { model: "gpt-5", choices: [{ delta: { role: "assistant", content: "" } }] }
+    ? { model: OPENAI_MODEL, choices: [{ delta: { role: "assistant", content: "" } }] }
     : evidence === "estimated"
-      ? { model: "gpt-5", choices: [{ delta: { content: "12345678" } }] }
-      : { model: "gpt-5", choices: [], usage: { prompt_tokens: 37, completion_tokens: 11 } };
+      ? { model: OPENAI_MODEL, choices: [{ delta: { content: "12345678" } }] }
+      : { model: OPENAI_MODEL, choices: [], usage: { prompt_tokens: 37, completion_tokens: 11 } };
   return `data: ${JSON.stringify(event)}\n\n`;
 }
 
@@ -95,7 +95,7 @@ test("property · first terminal event wins across real handler cancel/drain/dea
         const { handler, balances } = makeHandler(upstreamFetch, inflight, (fire) => { fireDeadline = fire; });
         const token = `pr_terminal_${evidence}_${order.join("_")}`;
         const body = {
-          model: "gpt-5",
+          model: OPENAI_MODEL,
           max_completion_tokens: 40_000,
           stream: true,
           messages: [{ role: "user", content: "x".repeat(800) }],
@@ -118,10 +118,10 @@ test("property · first terminal event wins across real handler cancel/drain/dea
 
         const estimatedInput = Math.ceil(Buffer.byteLength(JSON.stringify(body), "utf8") / 4);
         const expected = evidence === "reported"
-          ? gpt5Cost(37, 11)
+          ? openaiCost(37, 11)
           : evidence === "estimated"
-            ? gpt5Cost(estimatedInput, 2)
-            : order[0] === "drain" ? 0 : gpt5Cost(estimatedInput, 0);
+            ? openaiCost(estimatedInput, 2)
+            : order[0] === "drain" ? 0 : openaiCost(estimatedInput, 0);
         const debit = INITIAL - balances.getBalance(hashToken(token))!;
         const snapshot = metrics.snapshot();
         const primaryOutcomes = snapshot.served + snapshot.servedPartial + snapshot.streamAborted

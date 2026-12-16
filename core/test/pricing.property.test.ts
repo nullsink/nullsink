@@ -240,36 +240,34 @@ test("missing cache-read prices fall back to the selected input rate, while expl
   // the usage adapter removes cached tokens from ordinary input, translating an omission to zero would
   // make fully cached prompts free. The scheduled price sync runs before this suite, so these assertions
   // guard the generated artifact rather than only the runtime math.
-  for (const id of ["gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"] as const) {
+  // Check every surviving GPT-5 Pro card without requiring retired releases to stay listed.
+  const proIds = IDS.filter((id) => /^gpt-5[.]\d+-pro$/.test(id));
+  expect(proIds.length).toBeGreaterThan(0);
+  for (const id of proIds) {
     const card = PRICES[id]!;
     expect(card.cache_read, `${id} base`).toBe(card.input);
     for (const tier of card.tiers ?? []) {
       expect(tier.cache_read, `${id} tier ${tier.min_total_input_tokens}`).toBe(tier.input);
+      // Cached input must switch to the selected tier's input rate at its inclusive minimum.
+      const below = { cache_read_input_tokens: tier.min_total_input_tokens - 1 };
+      const at = { cache_read_input_tokens: tier.min_total_input_tokens };
+      expect(priceUsage(id, below)).toBe(oracleCost(card, below));
+      expect(priceUsage(id, at)).toBe(oracleCostAtRate(tier, at));
     }
+    const million = 1_000_000;
+    expect(priceUsage(id, { cache_read_input_tokens: million })).toBe(priceUsage(id, { input_tokens: million }));
   }
 
   const source = { input: 2, output: 4 };
   expect(buildRate(source, "fixture").cache_read).toBe(2);
   expect(buildRate({ ...source, cache_read: 0 }, "fixture").cache_read).toBe(0);
-
-  const million = 1_000_000;
-  expect(priceUsage("gpt-5-pro", { cache_read_input_tokens: million })).toBe(
-    priceUsage("gpt-5-pro", { input_tokens: million }),
-  );
-
-  // The fallback is local to the selected card: above 272K, cached GPT-5.5 Pro input must use the
-  // long card's input price, not the base card's input price.
-  const card = PRICES["gpt-5.5-pro"]!;
-  const long = card.tiers![0]!;
-  const below: Usage = { cache_read_input_tokens: 272_000 };
-  const above: Usage = { cache_read_input_tokens: 272_001 };
-  expect(priceUsage("gpt-5.5-pro", below)).toBe(oracleCostAtRate(card, below));
-  expect(priceUsage("gpt-5.5-pro", above)).toBe(oracleCostAtRate(long, above));
 });
 
 test.each([
   "gpt-5.6-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
-  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare",
+  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
+  "gpt-6-luna-healthcare", "gpt-6.1-terra-healthcare", "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare",
+  "gpt-6.3-astra-healthcare",
 ])("%s uses base rates through 272K input and reprices the whole request above it", (model) => {
   const card = PRICES[model]!;
   expect(card.tiers).toHaveLength(1);
@@ -345,7 +343,8 @@ test("the synced Anthropic context tiers are exactly the provider-verified model
 });
 
 test.each([
-  "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare",
+  "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
+  "gpt-6.1-terra-healthcare", "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare", "gpt-6.3-astra-healthcare",
 ])("%s cache reads cost 5% of input and standard cache writes cost 1.25x on both context cards", (model) => {
   // These ratios apply to each card's input price, so ordinary dollar-price changes can still sync.
   // https://developers.openai.com/api/docs/models/gpt-6.1-sol#pricing-notes
@@ -385,6 +384,9 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     // Verified 2026-09-23: above 272K, full-request input/cache rates double and output is 1.5x.
     // https://developers.openai.com/api/docs/models/gpt-6-luna#pricing-notes
     ["gpt-6-luna", [272_001]],
+    // Healthcare configurations verified 2026-12-16 against the Standard short and long tables.
+    // https://developers.openai.com/api/docs/pricing#specialized-models
+    ["gpt-6-luna-healthcare", [272_001]],
     // https://developers.openai.com/api/docs/models/gpt-6-sol#pricing-notes
     ["gpt-6-sol", [272_001]],
     // Verified 2026-09-30: the same full-request multipliers start strictly above 272K input.
@@ -393,6 +395,7 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     // Verified 2026-10-27: above 272K, full-request input/cache rates double and output is 1.5x.
     // https://developers.openai.com/api/docs/models/gpt-6.1-terra#pricing-notes
     ["gpt-6.1-terra", [272_001]],
+    ["gpt-6.1-terra-healthcare", [272_001]],
     // Verified 2026-11-18: both models reprice the full request above 272K input tokens.
     // https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing
     ["gpt-6.2-astra", [272_001]],
@@ -402,6 +405,10 @@ test("the synced OpenAI context tiers are exactly the provider-verified model/th
     // https://developers.openai.com/api/docs/models/gpt-6.2-sol#pricing
     ["gpt-6.2-sol", [272_001]],
     ["gpt-6.2-sol-healthcare", [272_001]],
+    // Verified 2026-12-16. The full request switches rates strictly above 272K input.
+    // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    ["gpt-6.3-astra", [272_001]],
+    ["gpt-6.3-astra-healthcare", [272_001]],
   ]);
 });
 
@@ -414,7 +421,9 @@ test.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])("%s stays una
 
 // OpenAI can return the base ID for a healthcare request. Settlement looks up that response ID.
 // https://github.com/anomalyco/models.dev/pull/14581
-test.each(["gpt-6.2-astra", "gpt-6.2-sol"])("%s and its healthcare configuration bill identically when the response names the base model", (base) => {
+test.each([
+  "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
+])("%s and its healthcare configuration bill identically when the response names the base model", (base) => {
   expect(PRICES[`${base}-healthcare`]).toEqual(PRICES[base]);
 });
 
@@ -423,6 +432,14 @@ test.each(["gpt-6-astra", "gpt-6.1-sol"])("%s stays priced while its healthcare 
   expect(PRICES[healthcare]).toBeUndefined();
   expect(isPriced(healthcare)).toBe(false);
   expect(isPriced(base)).toBe(true);
+});
+
+test.each([
+  ["gpt-5", "2025-08-07"], ["gpt-5-mini", "2025-08-07"],
+  ["gpt-5-nano", "2025-08-07"], ["gpt-5-pro", "2025-10-06"],
+])("%s and its retired snapshot stay unavailable after sync", (model, date) => {
+  expect(isPriced(model)).toBe(false);
+  expect(isPriced(`${model}-${date}`)).toBe(false);
 });
 
 test("the retired May 2024 GPT-4o snapshot cannot inherit the base rate", () => {

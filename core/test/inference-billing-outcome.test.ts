@@ -3,17 +3,18 @@ import { createProxyHandler } from "../src/handler";
 import type { HoldResult } from "../src/hold";
 import { hashToken, openDb } from "../src/ledger/db";
 import { localMeteringLedger, type MeteringLedgerPort } from "../src/ledger/port";
+import { OPENAI_MODEL, OPENAI_RATES } from "./support/openai-fixture";
 
 const HEADER = "nullsink-billing-outcome";
 const TOKEN = "pr_billing_outcome_contract";
 const INITIAL = 1_000_000;
 const DEFAULT_HOLD: HoldResult = { micros: 1000, inputTokens: 8, inputTokensSource: "counted" };
-// Independent acceptance amounts: 8 input tokens at the public rates of $5/M (Opus) and $1.25/M (GPT-5).
+// Independent acceptance amounts: 8 input tokens at each model’s public rate.
 // Do not derive the expected debit from production pricing or the header-building code.
 const apis = [
   { name: "Anthropic Messages", path: "/v1/messages", body: { model: "claude-opus-4-8", max_tokens: 16 }, inputDebit: 40, anthropic: true },
-  { name: "OpenAI Chat", path: "/v1/chat/completions", body: { model: "gpt-5", max_completion_tokens: 16 }, inputDebit: 10, anthropic: false },
-  { name: "OpenAI Responses", path: "/v1/responses", body: { model: "gpt-5", max_output_tokens: 16 }, inputDebit: 10, anthropic: false },
+  { name: "OpenAI Chat", path: "/v1/chat/completions", body: { model: OPENAI_MODEL, max_completion_tokens: 16 }, inputDebit: 8 * OPENAI_RATES.input, anthropic: false },
+  { name: "OpenAI Responses", path: "/v1/responses", body: { model: OPENAI_MODEL, max_output_tokens: 16 }, inputDebit: 8 * OPENAI_RATES.input, anthropic: false },
 ];
 type Api = typeof apis[number];
 type Upstream = () => Promise<Response>;

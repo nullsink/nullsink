@@ -94,7 +94,7 @@ const cases: Array<{ route: Route; feature: PremiumFeature; body: object; error:
     route: "responses" as const, feature: feature as PremiumFeature,
     body: { tools: [{ type: `${feature}_private-version`, name: "private-tool-name" }] }, error: "unsupported_tool",
   })),
-  ...["mcp", "shell", "local_shell"].map((feature) => ({
+  ...["video_read", "mcp", "shell", "local_shell"].map((feature) => ({
     route: "responses" as const, feature: feature as PremiumFeature,
     body: { tools: [{ type: feature, server_url: "https://private.example", name: "private-tool-name" }] }, error: "unsupported_tool",
   })),

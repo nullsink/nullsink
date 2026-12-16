@@ -7,6 +7,7 @@ import { byteBoundHold } from "../src/hold";
 import { hashToken, openDb } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import * as metrics from "../src/metrics";
+import { OPENAI_MODEL, OPENAI_RATES } from "./support/openai-fixture";
 
 const INITIAL = 10_000_000;
 const TOKEN = "pr_refusal_contract";
@@ -250,19 +251,19 @@ for (const stopReason of ["end_turn", "max_tokens"]) {
 // Other providers' refusal/finish markers do not mean "unbilled". In particular, hidden reasoning is
 // already included in output_tokens, even when the output array or visible message is empty.
 const otherCases = [
-  { name: "OpenAI completed refusal", model: "gpt-5", path: "/v1/responses", input: 20, output: 7,
+  { name: "OpenAI completed refusal", model: OPENAI_MODEL, path: "/v1/responses", input: 20, output: 7,
     reply: { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "refusal", refusal: "Declined." }] }] } },
-  { name: "OpenAI reasoning-only max_output_tokens", model: "gpt-5", path: "/v1/responses", input: 20, output: 7,
+  { name: "OpenAI reasoning-only max_output_tokens", model: OPENAI_MODEL, path: "/v1/responses", input: 20, output: 7,
     reply: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output: [] } },
-  { name: "OpenAI empty completed response", model: "gpt-5", path: "/v1/responses", input: 20, output: 0,
+  { name: "OpenAI empty completed response", model: OPENAI_MODEL, path: "/v1/responses", input: 20, output: 0,
     reply: { status: "completed", output: [] } },
-  { name: "OpenAI empty chat", model: "gpt-5", path: "/v1/chat/completions", input: 20, output: 0,
+  { name: "OpenAI empty chat", model: OPENAI_MODEL, path: "/v1/chat/completions", input: 20, output: 0,
     reply: { choices: [{ finish_reason: "stop", message: { role: "assistant", content: "" } }] } },
-  { name: "OpenAI content-filtered chat", model: "gpt-5", path: "/v1/chat/completions", input: 20, output: 7,
+  { name: "OpenAI content-filtered chat", model: OPENAI_MODEL, path: "/v1/chat/completions", input: 20, output: 7,
     reply: { choices: [{ finish_reason: "content_filter", message: { role: "assistant", content: "", refusal: "Declined." } }] } },
   { name: "Tinfoil reasoning-only refusal", model: "gpt-oss-120b", path: "/v1/chat/completions", input: 20, output: 7,
     reply: { choices: [{ finish_reason: "stop", message: { role: "assistant", content: "", refusal: "Declined." } }] } },
-  { name: "OpenAI valid all-zero usage", model: "gpt-5", path: "/v1/responses", input: 0, output: 0,
+  { name: "OpenAI valid all-zero usage", model: OPENAI_MODEL, path: "/v1/responses", input: 0, output: 0,
     reply: { status: "completed", output: [] } },
 ];
 for (const example of otherCases) {
@@ -284,7 +285,7 @@ for (const example of otherCases) {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe(bytes);
       // Public USD/Mtoken = microdollars/token; reasoning is a subset and must never be added twice.
-      const rates = example.model === "gpt-5" ? { input: 1.25, output: 10 } : { input: 0.15, output: 0.6 };
+      const rates = example.model === OPENAI_MODEL ? OPENAI_RATES : { input: 0.15, output: 0.6 };
       f.assertDebit(Math.floor(example.input * rates.input + example.output * rates.output));
       expect(metrics.snapshot().bill.refundedInFull).toBe(0);
       expect(metrics.snapshot().anthropic.settled).toEqual({ count: 0, micros: 0 });

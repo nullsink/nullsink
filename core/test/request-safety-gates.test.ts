@@ -3,6 +3,7 @@ import { createProxyHandler, type ProxyHandlerDeps } from "../src/handler";
 import { byteBoundHold, type HoldEstimator } from "../src/hold";
 import type { MeteringLedgerPort } from "../src/ledger/port";
 import { requiredPricedModel } from "./support/priced-model";
+import { OPENAI_MODEL } from "./support/openai-fixture";
 
 const TOKEN = "pr_request_gate";
 const DEFAULT_OUTPUT_CAP = 64;
@@ -44,12 +45,12 @@ const apiCases: ApiCase[] = [
     label: "OpenAI Chat max_completion_tokens",
     provider: "openai",
     path: "/v1/chat/completions",
-    model: "gpt-5",
+    model: OPENAI_MODEL,
     capField: "max_completion_tokens",
     requestBody: (cap) =>
-      `{"model":"gpt-5","max_completion_tokens":${cap},"messages":[{"role":"user","content":"hello"}]}`,
+      `{"model":${JSON.stringify(OPENAI_MODEL)},"max_completion_tokens":${cap},"messages":[{"role":"user","content":"hello"}]}`,
     responseBody: {
-      model: "gpt-5",
+      model: OPENAI_MODEL,
       usage: { prompt_tokens: 1, completion_tokens: 1 },
       choices: [],
     },
@@ -58,12 +59,12 @@ const apiCases: ApiCase[] = [
     label: "OpenAI Chat max_tokens",
     provider: "openai",
     path: "/v1/chat/completions",
-    model: "gpt-5",
+    model: OPENAI_MODEL,
     capField: "max_tokens",
     requestBody: (cap) =>
-      `{"model":"gpt-5","max_tokens":${cap},"messages":[{"role":"user","content":"hello"}]}`,
+      `{"model":${JSON.stringify(OPENAI_MODEL)},"max_tokens":${cap},"messages":[{"role":"user","content":"hello"}]}`,
     responseBody: {
-      model: "gpt-5",
+      model: OPENAI_MODEL,
       usage: { prompt_tokens: 1, completion_tokens: 1 },
       choices: [],
     },
@@ -72,13 +73,13 @@ const apiCases: ApiCase[] = [
     label: "OpenAI Responses max_output_tokens",
     provider: "openai",
     path: "/v1/responses",
-    model: "gpt-5",
+    model: OPENAI_MODEL,
     capField: "max_output_tokens",
-    requestBody: (cap) => `{"model":"gpt-5","max_output_tokens":${cap},"input":"hello"}`,
+    requestBody: (cap) => `{"model":${JSON.stringify(OPENAI_MODEL)},"max_output_tokens":${cap},"input":"hello"}`,
     responseBody: {
       object: "response",
       status: "completed",
-      model: "gpt-5",
+      model: OPENAI_MODEL,
       usage: { input_tokens: 1, output_tokens: 1 },
       output: [],
     },
