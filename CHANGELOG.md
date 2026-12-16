@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.30.2](https://gitlab.com/c99e/nullsink/-/compare/v1.30.1...v1.30.2) (2026-12-16)
+
+### Bug Fixes
+
+* **pricing:** restore price sync and support GPT-6.3 Astra ([ff9fa75](https://gitlab.com/c99e/nullsink/-/commit/ff9fa75f8249e1b3cba88f3ed744f4d237583842))
+
 ## [1.30.1](https://gitlab.com/c99e/nullsink/-/compare/v1.30.0...v1.30.1) (2026-12-05)
 
 ### Bug Fixes
