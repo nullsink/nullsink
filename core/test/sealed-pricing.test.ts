@@ -81,3 +81,47 @@ test("multiple values remain unbillable even when a joined report would be valid
   expect(sealedCharge(report.split(","))).toEqual({ reason: "multiple_reports", shape: "split_fields" });
   expect(sealedCharge([report, "private-value"])).toEqual({ reason: "multiple_reports", shape: "distinct" });
 });
+
+// The model sidecar emits a count triple and, when present, both cache counts.
+// https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main_test.go#L20-L24
+const counts = "prompt=74,completion=53,total=127";
+const withCache = "prompt=11,completion=3,total=14,cached_prompt_tokens=5,uncached_prompt_tokens=6";
+
+test("only the gateway prices bare token counts, including split prompts, at ledger precision", () => {
+  expect(sealedCharge([counts], 200, "gateway")).toEqual({ micros: 42, exceedsLimits: false });
+  expect(sealedCharge([withCache], 200, "gateway")).toEqual({ micros: 3, exceedsLimits: false });
+  expect(sealedCharge(["total=14, uncached_prompt_tokens=6,completion=3,cached_prompt_tokens=5,prompt=11"], 200, "gateway"))
+    .toEqual({ micros: 3, exceedsLimits: false });
+  for (const value of [counts, withCache]) {
+    expect(sealedCharge([value])).toEqual({ reason: "missing_field", field: "model" });
+  }
+  expect(sealedCharge([report], 200, "gateway")).toEqual({ micros: 21, exceedsLimits: false });
+});
+
+test("gateway billing never falls back to token counts on a partial, conflicting or unpriced quote", () => {
+  for (const value of [
+    counts + ",model=gpt-oss-120b", counts + ",cost_usd=0.0000429", counts + ",other_cost_usd=0",
+    counts + ",web_search_calls=1", counts + ",another_fee=0", report.replace(SEALED_MODEL, "other"),
+    report.replace("0.000021", "0.000020"), report.replace("0.000021", "0.000022"),
+    report + ",web_search_calls=1", report + ",other_cost_usd=0.01",
+  ]) expect(sealedCharge([value], 200, "gateway")).toHaveProperty("reason");
+});
+
+test("gateway token counts must describe one bounded successful generation", () => {
+  for (const value of [
+    "prompt=74,completion=53", "prompt=74,total=127", "completion=53,total=127",
+    "prompt=0,completion=0,total=0", "prompt=1,completion=0,total=1", "prompt=0,completion=1,total=1",
+    "prompt=1,completion=1025,total=1026", "prompt=131072,completion=1,total=131073",
+    "prompt=9007199254740990,completion=1,total=9007199254740991",
+    counts + ",prompt=74", counts.replace("74", "074"), counts.replace("53", "-1"), counts.replace("127", "128"),
+    counts + ",cached_prompt_tokens=1", counts + ",uncached_prompt_tokens=73",
+    withCache.replace("=6", "=7"), withCache.replace("=5", "=5.0"),
+  ]) expect(sealedCharge([value], 200, "gateway")).toHaveProperty("reason");
+  for (const status of [201, 204, 302, 400, 412, 503]) {
+    expect(sealedCharge([counts], status, "gateway")).toHaveProperty("reason");
+  }
+  expect(sealedCharge([counts, counts], 200, "gateway")).toEqual({ reason: "multiple_reports", shape: "identical" });
+  expect(sealedCharge(counts.split(","), 200, "gateway")).toEqual({ reason: "multiple_reports", shape: "split_fields" });
+  expect(sealedCharge(["prompt=130048,completion=1024,total=131072"], 200, "gateway"))
+    .toEqual({ micros: 20121, exceedsLimits: false });
+});

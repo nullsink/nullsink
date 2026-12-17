@@ -25,7 +25,8 @@ const hybridKey = "c3".repeat(1120);
 const cachePrefix = "d4".repeat(32);
 const nonce = "b2".repeat(32);
 const usageHeader = "x-tinfoil-usage-metrics";
-const report = "prompt=40,completion=10,total=50,model=gpt-oss-120b,cost_usd=0.000012";
+const gatewayReport = "prompt=40,completion=10,total=50";
+const report = gatewayReport + ",model=gpt-oss-120b,cost_usd=0.000012";
 const actual = priceUsage("gpt-oss-120b", { input_tokens: 40, output_tokens: 10 });
 const config = { operatorKeyHash: hashToken(operatorKey), apiKey: "provider-test-only", maxBodyBytes: 64, timeoutMs: 5_000 };
 
@@ -190,8 +191,10 @@ test("gateway admission authenticates, binds both routing headers to the pilot c
   expect(f.destinations).toEqual([]);
 });
 
-for (const receipt of ["header", "trailer", "absent"] as const) {
-  test(`gateway settles the 412 with ${receipt} receipt before admitting a separately funded retry`, async () => {
+for (const [receipt, replyType] of [
+  ["header", "stream"], ["trailer", "stream"], ["absent", "stream"], ["absent", "buffered"],
+] as const) {
+  test(`gateway settles the 412 with ${receipt} receipt before a separately funded ${replyType} retry`, async () => {
     const zero = "prompt=0,completion=0,total=0,model=gpt-oss-120b,cost_usd=0";
     const before = metrics.snapshot();
     const attempts: string[] = [];
@@ -206,10 +209,13 @@ for (const receipt of ["header", "trailer", "absent"] as const) {
         });
         if (receipt === "trailer") res.addTrailers({ [usageHeader]: zero });
         res.end("private provider diagnostic");
+      } else if (replyType === "buffered") {
+        res.writeHead(200, { [nonceHeader]: nonce, "content-type": "application/json", [usageHeader]: gatewayReport });
+        res.end(frame);
       } else {
         res.writeHead(200, { [nonceHeader]: nonce, "content-type": "text/event-stream", trailer: usageHeader });
         res.write(frame);
-        res.addTrailers({ [usageHeader]: report });
+        res.addTrailers({ [usageHeader]: gatewayReport + ",cached_prompt_tokens=35,uncached_prompt_tokens=5" });
         res.end();
       }
     }, { isReplica, ledger: local => ({ ...local,
@@ -269,18 +275,90 @@ test("gateway masks oversized, same-host, off-catalog and conflicting-receipt re
 
 test("a buffered gateway reply settles its header receipt and strips provider headers", async () => {
   const before = metrics.snapshot();
-  const f = await fixture((_req, res) => {
-    res.writeHead(200, { [nonceHeader]: nonce, [usageHeader]: report, "x-tinfoil-seal": replicas[1], "set-cookie": "canary" });
+  const f = await fixture((req, res) => {
+    expect(req.headers[usageHeader]).toBeUndefined();
+    res.writeHead(200, {
+      [nonceHeader]: nonce, [usageHeader]: "prompt=74,completion=53,total=127", "content-type": "application/json; charset=utf-8",
+      "x-tinfoil-seal": replicas[1], "set-cookie": "canary",
+    });
     res.end(frame);
   }, { isReplica });
-  const reply = await f.handle(gatewayInput(replicas[0]));
+  const reply = await f.handle(gatewayInput(replicas[0], { [usageHeader]: report }));
   expect(reply.status).toBe(200);
   expect(reply.headers.get(nonceHeader)).toBe(nonce);
   for (const name of [usageHeader, "x-tinfoil-seal", "set-cookie"]) expect(reply.headers.has(name)).toBe(false);
   expect(Buffer.from(await reply.arrayBuffer())).toEqual(Buffer.from(frame));
   expect(f.openHolds()).toBe(0);
-  expect(f.balance()).toBe(f.hold - actual);
-  expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 1, micros: actual });
+  expect(f.balance()).toBe(f.hold - 42);
+  expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 1, micros: 42 });
+});
+
+test("gateway accepts a complete trailer pair once and rejects mixed or conflicting evidence", async () => {
+  for (const [type, header, trailers, debit] of [
+    ["Text/Event-Stream; charset=utf-8", undefined, [gatewayReport, gatewayReport], actual],
+    ["text/event-stream", undefined, [gatewayReport, "prompt=11,completion=3,total=14"], 0],
+    ["text/event-stream", report, [gatewayReport], 0],
+    ["text/event-stream", gatewayReport, [], 0],
+    ["application/json", undefined, [gatewayReport], 0],
+    ["text/plain", gatewayReport, [], 0],
+    [undefined, gatewayReport, [], 0],
+  ] as const) {
+    const settled: number[] = [];
+    const before = metrics.snapshot();
+    const f = await fixture((_req, res) => {
+      res.writeHead(200, { [nonceHeader]: nonce, ...(type ? { "content-type": type } : {}),
+        ...(header ? { [usageHeader]: header } : {}), ...(trailers.length ? { trailer: usageHeader } : {}) });
+      res.write(frame);
+      if (trailers.length) res.addTrailers({ [usageHeader]: [...trailers] });
+      res.end();
+    }, { isReplica, ledger: local => ({ ...local,
+      settleHold: (id, amount) => { settled.push(amount); return local.settleHold(id, amount); },
+    }) });
+    await (await f.handle(gatewayInput(replicas[0]))).arrayBuffer();
+    expect(settled).toEqual([debit]);
+    expect(f.balance()).toBe(f.hold - debit);
+    expect(f.openHolds()).toBe(0);
+    expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: Number(debit > 0), micros: debit });
+    if (!debit) expect((await f.handle(gatewayInput(replicas[1]))).status).toBe(503);
+  }
+});
+
+test("bare counts on the router, a missing nonce or a non-success response refund and pause", async () => {
+  for (const [route, status, responseNonce, encoding] of [
+    ["router", 200, nonce], ["gateway", 200, ""], ["gateway", 200, nonce, "gzip"],
+    ["gateway", 400, nonce], ["gateway", 412, ""],
+  ] as const) {
+    const before = metrics.snapshot();
+    const f = await fixture((_req, res) => {
+      res.writeHead(status, { [usageHeader]: gatewayReport, "content-type": "application/json", "x-tinfoil-seal": replicas[1],
+        ...(responseNonce ? { [nonceHeader]: responseNonce } : {}), ...(encoding ? { "content-encoding": encoding } : {}) });
+      res.end(frame);
+    }, { isReplica: route === "gateway" ? isReplica : undefined });
+    const request = () => route === "gateway" ? gatewayInput(replicas[0]) : input();
+    await (await f.handle(request())).arrayBuffer();
+    expect(f.balance()).toBe(f.hold);
+    expect(f.openHolds()).toBe(0);
+    expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 0, micros: 0 });
+    expect(metrics.snapshot().sealedRefunds.invalid_report).toBe((before.sealedRefunds.invalid_report ?? 0) + 1);
+    expect((await f.handle(request())).status).toBe(503);
+    expect(f.destinations).toHaveLength(1);
+  }
+});
+
+test("canceling a gateway response preserves a buffered receipt but cannot infer stream usage", async () => {
+  for (const streaming of [true, false]) {
+    const f = await fixture((_req, res) => {
+      res.writeHead(200, { [nonceHeader]: nonce, ...(streaming
+        ? { "content-type": "text/event-stream", trailer: usageHeader }
+        : { "content-type": "application/json", [usageHeader]: gatewayReport }) });
+      res.write(frame);
+    }, { isReplica });
+    const reader = (await f.handle(gatewayInput(replicas[0]))).body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    expect(f.openHolds()).toBe(0);
+    expect(f.balance()).toBe(f.hold - (streaming ? 0 : actual));
+  }
 });
 
 for (const reason of ["client_cancel", "timeout"] as const) {

@@ -40,21 +40,38 @@ function usageFields(fields: string[] = []): string[] {
   return values;
 }
 
-function priceReport(headers: string[], trailers: string[], status: number, hold: number, pause: () => void): Decision {
+function responseNonce(res: IncomingMessage): string | undefined {
+  const nonce = res.headers["ehbp-response-nonce"];
+  if (typeof nonce === "string" && HEX_32_BYTES.test(nonce) && (res.headers["content-encoding"] ?? "identity") === "identity") {
+    return nonce;
+  }
+}
+
+function mediaType(res: IncomingMessage): string | undefined {
+  return res.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+}
+
+function priceReport(headers: string[], trailers: string[], res: IncomingMessage, route: SealedChatConfig["route"],
+  hold: { amount: number; pause: () => void }): Decision {
   // A completed Tinfoil stream can repeat one receipt in two HTTP trailer fields.
   const duplicateTrailer = headers.length === 0 && trailers.length === 2 &&
     trailers[0] === trailers[1] && trailers[0].trim().length > 0;
-  const report = sealedCharge(duplicateTrailer ? [trailers[0]] : [...headers, ...trailers], status);
+  // The sidecar meters buffered JSON in a header and streams in the final trailer.
+  // Enable that format only for an encrypted response from the fixed gateway.
+  const expectedType = trailers.length ? "text/event-stream" : "application/json";
+  const gateway = route === "gateway" && responseNonce(res) !== undefined && mediaType(res) === expectedType;
+  const values = duplicateTrailer ? [trailers[0]] : [...headers, ...trailers];
+  const report = sealedCharge(values, res.statusCode ?? 502, gateway ? "gateway" : "quoted");
   if ("reason" in report) {
-    pause();
+    hold.pause();
     const field = "field" in report ? ` field=${report.field}` : "";
     const shape = "shape" in report ? ` shape=${report.shape}` : "";
     const diagnostic = `reason=${report.reason}${field}${shape} headers=${headers.length} trailers=${trailers.length}` +
       ` empty_headers=${headers.filter(value => !value.trim()).length} empty_trailers=${trailers.filter(value => !value.trim()).length}`;
     return { debit: 0, reported: false, refund: "invalid_report", diagnostic };
   }
-  if (report.exceedsLimits || report.micros > hold) pause();
-  return { debit: Math.min(hold, report.micros), reported: true, duplicateTrailer };
+  if (report.exceedsLimits || report.micros > hold.amount) hold.pause();
+  return { debit: Math.min(hold.amount, report.micros), reported: true, duplicateTrailer };
 }
 
 // EHBP prefixes each ciphertext chunk with a 4-byte length. Empty writes are allowed,
@@ -156,7 +173,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
       req.signal.removeEventListener("abort", onCancel);
       const trailers = upstream?.complete ? usageFields(upstream.rawTrailers) : [];
       if (trailers.length && upstream) {
-        decision = priceReport(usageFields(upstream.rawHeaders), trailers, upstream.statusCode ?? 502, hold.amount, hold.pause);
+        decision = priceReport(usageFields(upstream.rawHeaders), trailers, upstream, config.route, hold);
       } else {
         // Router rejections are free. The gateway's billing on error and reroute is unqualified.
         const uncertain = dispatched && (config.route === "gateway" || (upstream?.statusCode ?? 0) < 300);
@@ -235,7 +252,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
       }, res => {
         upstream = res;
         const headers = usageFields(res.rawHeaders);
-        if (headers.length) headerDecision = priceReport(headers, [], res.statusCode ?? 502, hold.amount, hold.pause);
+        if (headers.length) headerDecision = priceReport(headers, [], res, config.route, hold);
         resolve(res);
       });
       outgoing.once("error", reject);
@@ -274,10 +291,8 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
     if (stop.signal.aborted || req.signal.aborted || hold.unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
     return new Response(null, { status, headers: { "x-tinfoil-seal": next, "cache-control": "no-store", "x-should-retry": "false" } });
   }
-  const nonce = response.headers["ehbp-response-nonce"];
-  if (status < 200 || status > 599 || (status >= 300 && status < 400) || status === 204 || status === 205 ||
-      typeof nonce !== "string" || !HEX_32_BYTES.test(nonce) ||
-      (response.headers["content-encoding"] ?? "identity") !== "identity") {
+  const nonce = responseNonce(response);
+  if (status < 200 || status > 599 || (status >= 300 && status < 400) || status === 204 || status === 205 || !nonce) {
     await cancel("upstream_error");
     return denyApi(provider, 502, "invalid_sealed_response");
   }
@@ -301,7 +316,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
     },
     cancel: () => cancel("client_cancel"),
   });
-  const streaming = response.headers["content-type"]?.split(";")[0]?.trim() === "text/event-stream";
+  const streaming = mediaType(response) === "text/event-stream";
   return new Response(stream, {
     status,
     headers: {

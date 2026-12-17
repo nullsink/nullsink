@@ -52,6 +52,16 @@ Each gateway command reads one catalog snapshot and supplies the validated model
 
 For chat, the relay sends the ciphertext to Tinfoil’s fixed gateway with the provider key and selected replica. It sets the model, a maximum of 1,024 output tokens and one completion. Each forwarded POST has its own hold covering those limits and the full model context.
 
+### How the gateway pilot charges
+
+The [model sidecar](https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main.go#L732-L758) reports `prompt`, `completion` and `total` when it has usage. It can also supply `cached_prompt_tokens` and `uncached_prompt_tokens` together. A buffered reply carries these counts in a header. A stream can supply them in a trailer at EOF. Neither delivery nor a provider price is guaranteed.
+
+For an encrypted HTTP 200, nullsink accepts a counts-only header on a JSON response or a final trailer on an event stream. Both token counts must be positive, internally consistent and within the pilot limits. If the cache split is missing, every possible split must yield the same debit.
+
+The fixed route and validated catalog select `gpt-oss-120b`. [Tinfoil bills by the model header](https://github.com/tinfoilsh/inference/pull/7) that the relay sets. Nullsink trusts Tinfoil for the counts outside the encrypted body and applies its committed rate card. Compare the debit with the dedicated key’s actual spend to detect pricing drift.
+
+The router still requires a matching model and `cost_usd`. If the gateway supplies any model, price or fee field, the same checks apply. A partial quote, unknown field or conflicting report releases the hold and pauses the pilot.
+
 The streaming example displays the reply as it arrives, then waits for HTTP end-of-stream before reading the balance. A provider can send its billing trailer after the SSE `[DONE]` event. A client that closes at that event can interrupt settlement.
 
 On a valid HTTP 412 reroute, the relay settles the first attempt before returning the new replica name. The replacement must appear in the model’s current catalog. The SDK verifies that replica and reseals the request. An attempt without a receipt can still incur provider cost after its hold is refunded. The relay counts a receipt-free reroute as `sealed-refund:gateway_reroute`. Compare the isolated provider key’s spend with relay debits for the same window and check the ledger for open holds. To disable the gateway, remove its operator key hash and gracefully restart the staging relay.

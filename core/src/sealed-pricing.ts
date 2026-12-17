@@ -17,10 +17,12 @@ export function sealedHoldMicros(): number {
   return hold;
 }
 
-const usageKeys = [
-  "model", "prompt", "completion", "total", "cached_prompt_tokens", "uncached_prompt_tokens",
-  "web_search_calls", "other_cost_usd", "cost_usd",
-] as const;
+const counts = ["prompt", "completion", "total"] as const;
+const sidecarKeys = [...counts, "cached_prompt_tokens", "uncached_prompt_tokens"] as const;
+const sidecarFields: ReadonlySet<string> = new Set(sidecarKeys);
+const quotedFields = ["model", ...counts, "cost_usd"] as const;
+const usageKeys = [...sidecarKeys, "model", "cost_usd", "web_search_calls", "other_cost_usd"] as const;
+type ReceiptPolicy = "quoted" | "gateway";
 type UsageField = typeof usageKeys[number];
 const knownFields: ReadonlySet<string> = new Set(usageKeys);
 function isUsageField(name: string): name is UsageField {
@@ -30,7 +32,7 @@ function isUsageField(name: string): name is UsageField {
 type Charge = { micros: number; exceedsLimits: boolean };
 type Rejection =
   | { reason: "missing_report" | "empty_report" | "malformed_field" | "unknown_field" | "model_mismatch"
-      | "token_total_mismatch" | "tokens_on_error" | "cache_total_mismatch" | "cost_out_of_range"
+      | "token_total_mismatch" | "counts_out_of_bounds" | "tokens_on_error" | "cache_total_mismatch" | "cost_out_of_range"
       | "cost_below_rate_card" | "cost_above_rate_card" | "invalid_rate_card_amount" }
   | { reason: "missing_field" | "empty_field" | "duplicate_field" | "invalid_count" | "expected_zero" | "invalid_amount";
       field: UsageField }
@@ -53,7 +55,7 @@ function reportedMicros(raw: string | undefined): number | undefined {
 
 // Never print unrecognized field names or any values from a provider report.
 // https://github.com/tinfoilsh/confidential-model-router/blob/v0.0.179/manager/proxy.go#L583-L615
-function parseReport(value: string, status: number): Charge | Rejection {
+function parseReport(value: string, status: number, policy: ReceiptPolicy): Charge | Rejection {
   if (!value.trim()) return { reason: "empty_report" };
   const fields = new Map<UsageField, string>();
   for (const field of value.split(",")) {
@@ -65,10 +67,14 @@ function parseReport(value: string, status: number): Charge | Rejection {
     if (fields.has(name)) return { reason: "duplicate_field", field: name };
     fields.set(name, value);
   }
-  for (const key of ["model", "prompt", "completion", "total", "cost_usd"] as const) {
+  // Only the pinned model gateway can use the sidecar's exact count-only format.
+  // Any quote, model or fee field requires the complete, cross-checked receipt.
+  // https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main.go#L732-L758
+  const countsOnly = policy === "gateway" && status === 200 && [...fields.keys()].every(key => sidecarFields.has(key));
+  for (const key of countsOnly ? counts : quotedFields) {
     if (!fields.has(key)) return { reason: "missing_field", field: key };
   }
-  if (fields.get("model") !== SEALED_MODEL) return { reason: "model_mismatch" };
+  if (!countsOnly && fields.get("model") !== SEALED_MODEL) return { reason: "model_mismatch" };
   if ((fields.get("web_search_calls") ?? "0") !== "0") return { reason: "expected_zero", field: "web_search_calls" };
   if (!/^0(?:\.0{1,9})?$/.test(fields.get("other_cost_usd") ?? "0")) return { reason: "expected_zero", field: "other_cost_usd" };
 
@@ -81,6 +87,10 @@ function parseReport(value: string, status: number): Charge | Rejection {
   if (total - prompt !== completion) return { reason: "token_total_mismatch" };
   // Rejected requests have no billable tokens, including usage too small to reach one ledger microdollar.
   if (status >= 300 && total !== 0) return { reason: "tokens_on_error" };
+  const exceedsLimits = total > CONTEXT_TOKENS || completion > SEALED_MAX_OUTPUT;
+  // The sidecar uses zero for an unavailable count. Without a quote, accept
+  // only a bounded chat with both counts positive before doing any price math.
+  if (countsOnly && (prompt === 0 || completion === 0 || exceedsLimits)) return { reason: "counts_out_of_bounds" };
   let cached = 0;
   if (fields.has("cached_prompt_tokens") || fields.has("uncached_prompt_tokens")) {
     if (!fields.has("cached_prompt_tokens")) return { reason: "missing_field", field: "cached_prompt_tokens" };
@@ -93,6 +103,22 @@ function parseReport(value: string, status: number): Charge | Rejection {
     cached = cacheRead;
   }
 
+  const micros = priceUsage(SEALED_MODEL, {
+    input_tokens: prompt - cached,
+    cache_read_input_tokens: cached,
+    output_tokens: completion,
+  });
+  if (!Number.isSafeInteger(micros)) return { reason: "invalid_rate_card_amount" };
+  if (countsOnly) {
+    // An unsplit prompt is unambiguous only when every possible cache split
+    // produces the same debit at this context length.
+    if (!fields.has("cached_prompt_tokens") &&
+        priceUsage(SEALED_MODEL, { cache_read_input_tokens: prompt, output_tokens: completion }) !== micros) {
+      return { reason: "missing_field", field: "cached_prompt_tokens" };
+    }
+    return { micros, exceedsLimits };
+  }
+
   // cost_usd is absent if any component was unpriced. Use the committed rate card to
   // charge, checking the reported total for new fees or pricing drift before settlement.
   const rawCost = fields.get("cost_usd")!; // Required above.
@@ -103,24 +129,16 @@ function parseReport(value: string, status: number): Charge | Rejection {
   // priceUsage adds integer products before dividing by a million. At this size the
   // numerator could exceed MAX_SAFE_INTEGER, even when the USD amount itself fits.
   if (quoted >= Math.floor(Number.MAX_SAFE_INTEGER / 1_000_000)) return { reason: "cost_out_of_range" };
-  const micros = priceUsage(SEALED_MODEL, {
-    input_tokens: prompt - cached,
-    cache_read_input_tokens: cached,
-    output_tokens: completion,
-  });
-  if (quoted !== micros) {
-    if (!Number.isSafeInteger(micros)) return { reason: "invalid_rate_card_amount" };
-    return { reason: quoted < micros ? "cost_below_rate_card" : "cost_above_rate_card" };
-  }
-  return { micros, exceedsLimits: total > CONTEXT_TOKENS || completion > SEALED_MAX_OUTPUT };
+  if (quoted !== micros) return { reason: quoted < micros ? "cost_below_rate_card" : "cost_above_rate_card" };
+  return { micros, exceedsLimits };
 }
 
-export function sealedCharge(values: string[], status = 200): Charge | Rejection {
+export function sealedCharge(values: string[], status = 200, policy: ReceiptPolicy = "quoted"): Charge | Rejection {
   if (values.length === 0) return { reason: "missing_report" };
-  if (values.length === 1) return parseReport(values[0], status);
+  if (values.length === 1) return parseReport(values[0], status, policy);
   // Some HTTP implementations may split a list into individual field lines. Classify
   // that shape for diagnosis only. Multiple values reaching the parser are ambiguous.
   if (values.every(value => value === values[0])) return { reason: "multiple_reports", shape: "identical" };
-  const joined = parseReport(values.join(","), status);
+  const joined = parseReport(values.join(","), status, policy);
   return { reason: "multiple_reports", shape: "micros" in joined ? "split_fields" : "distinct" };
 }
