@@ -57,7 +57,7 @@ func TestGatewayChecksEvidenceAtStagingBeforeChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = writeChat(t.Context(), io.Discard, client, testMount+"/v1/", operatorToken, "test", false)
+	err = writeChat(t.Context(), io.Discard, client, testMount+"/v1/", operatorToken, "test", chatOptions{maxOutput: gatewayMaxOutput})
 	if !errors.Is(err, tinfoil.ErrAttestation) || catalogs != 1 || len(nonces) == 0 {
 		t.Fatalf("expected rejected evidence and zero chat POSTs, got %v", err)
 	}
@@ -135,7 +135,7 @@ func TestStreamWaitsForHTTPCompletion(t *testing.T) {
 				result := make(chan error, 1)
 				var output strings.Builder
 				go func() {
-					result <- writeChat(ctx, &output, client, "https://stage.example/v1/", operatorToken, "test", true)
+					result <- writeChat(ctx, &output, client, "https://stage.example/v1/", operatorToken, "test", chatOptions{stream: true, maxOutput: gatewayMaxOutput})
 				}()
 				if _, err := io.WriteString(writer, finishedStream); err != nil {
 					t.Fatal(err)
@@ -172,7 +172,7 @@ func TestStreamPreservesReadErrorBufferedWithDone(t *testing.T) {
 		body := iotest.DataErrReader(io.MultiReader(strings.NewReader(finishedStream), iotest.ErrReader(lateError)))
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(body)}, nil
 	})}
-	if err := writeChat(t.Context(), io.Discard, client, "https://stage.example/v1/", operatorToken, "test", true); !errors.Is(err, lateError) {
+	if err := writeChat(t.Context(), io.Discard, client, "https://stage.example/v1/", operatorToken, "test", chatOptions{stream: true, maxOutput: gatewayMaxOutput}); !errors.Is(err, lateError) {
 		t.Fatalf("got %v, want final frame error", err)
 	}
 }
@@ -191,7 +191,7 @@ func TestStreamClosesHTTPBodyOnOutputFailure(t *testing.T) {
 		defer output.Close()
 		result := make(chan error, 1)
 		go func() {
-			result <- writeChat(t.Context(), output, client, "https://stage.example/v1/", operatorToken, "test", true)
+			result <- writeChat(t.Context(), output, client, "https://stage.example/v1/", operatorToken, "test", chatOptions{stream: true, maxOutput: gatewayMaxOutput})
 		}()
 		if _, err := io.WriteString(upstream, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"); err != nil {
 			t.Fatal(err)
@@ -243,7 +243,7 @@ func TestGatewayMetadataAuthScope(t *testing.T) {
 }
 
 func TestGatewayBufferedAndStreamingReplies(t *testing.T) {
-	t.Setenv("OPENAI_CUSTOM_HEADERS", "X-Ambient: leak")
+	t.Setenv("OPENAI_CUSTOM_HEADERS", "X-Ambient: leak\nX-Nullsink-Max-Output-Tokens: 999")
 	const chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
 	const finish = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
 	for _, tt := range []struct {
@@ -253,16 +253,22 @@ func TestGatewayBufferedAndStreamingReplies(t *testing.T) {
 		{"buffered", `{"choices":[{"message":{"content":"hi"}}]}`, "hi\n", false, false},
 		{"stream", chunk + finish, "hi\n", true, false},
 		{"truncated", chunk, "hi", true, true},
+		{"reasoning only", strings.Replace(finish, "stop", "length", 1), "\n", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				defer r.Body.Close()
 				var params struct {
-					Model  string
-					Stream bool
+					Model               string
+					Stream              bool
+					MaxCompletionTokens int64           `json:"max_completion_tokens"`
+					MaxTokens           json.RawMessage `json:"max_tokens"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
 					t.Fatal(err)
+				}
+				if values := r.Header.Values("X-Nullsink-Max-Output-Tokens"); len(values) != 1 || values[0] != "256" || params.MaxCompletionTokens != 256 || params.MaxTokens != nil {
+					t.Error("expected a single matching gateway limit and no legacy max_tokens")
 				}
 				if r.Method != "POST" || r.URL.String() != "https://stage.example/sealed-gateway/v1/chat/completions" ||
 					r.Header.Get("Authorization") != "Bearer "+operatorToken || r.Header.Get("X-Ambient") != "" ||
@@ -276,7 +282,7 @@ func TestGatewayBufferedAndStreamingReplies(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(tt.body))}, nil
 			})}
 			var output strings.Builder
-			err := writeChat(t.Context(), &output, client, "https://stage.example/sealed-gateway/v1/", operatorToken, "test", tt.stream)
+			err := writeChat(t.Context(), &output, client, "https://stage.example/sealed-gateway/v1/", operatorToken, "test", chatOptions{stream: tt.stream, maxOutput: 256})
 			if (err != nil) != tt.truncated || (tt.truncated && !errors.Is(err, io.ErrUnexpectedEOF)) || output.String() != tt.text {
 				t.Errorf("got %q err=%v", output.String(), err)
 			}

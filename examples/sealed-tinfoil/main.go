@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	"example.com/nullsink/sealed-tinfoil/modelgateway"
@@ -40,16 +41,29 @@ func newSealedHTTPClient(ctx context.Context, proxyURL string) (*http.Client, er
 	return client.Client, nil
 }
 
-func writeChat(ctx context.Context, out io.Writer, client *http.Client, baseURL, key, prompt string, stream bool) error {
+const gatewayMaxOutput = 1024
+
+type chatOptions struct {
+	stream    bool
+	maxOutput int64 // Zero for the router, which has no client-selected limit.
+}
+
+func writeChat(ctx context.Context, out io.Writer, client *http.Client, baseURL, key, prompt string, opts chatOptions) error {
 	// Construct the chat service with explicit options. The SDK's top-level OpenAI client
 	// also imports credentials and arbitrary headers from the caller's environment.
-	chat := openai.NewChatCompletionService(option.WithHTTPClient(client), option.WithBaseURL(baseURL),
-		option.WithAPIKey(key), option.WithMaxRetries(0))
+	options := []option.RequestOption{option.WithHTTPClient(client), option.WithBaseURL(baseURL),
+		option.WithAPIKey(key), option.WithMaxRetries(0)}
 	params := openai.ChatCompletionNewParams{
 		Model:    modelgateway.Model,
 		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage(prompt)},
 	}
-	if !stream {
+	// The gateway enforces the visible limit in place of the encrypted field.
+	if opts.maxOutput > 0 {
+		params.MaxCompletionTokens = openai.Int(opts.maxOutput)
+		options = append(options, option.WithHeader("X-Nullsink-Max-Output-Tokens", strconv.FormatInt(opts.maxOutput, 10)))
+	}
+	chat := openai.NewChatCompletionService(options...)
+	if !opts.stream {
 		reply, err := chat.New(ctx, params)
 		if err != nil {
 			return err
@@ -124,10 +138,22 @@ func readBalance(ctx context.Context, client *http.Client, endpoint, key string)
 
 func main() {
 	gateway := flag.Bool("gateway", false, "use the operator-only direct-to-model gateway")
-	stream := flag.Bool("stream", false, "stream the gateway reply")
+	var opts chatOptions
+	flag.BoolVar(&opts.stream, "stream", false, "stream the gateway reply")
+	flag.Func("max-output-tokens", "gateway limit including reasoning (1–1024, default 1024)", func(value string) error {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n < 1 || n > gatewayMaxOutput || strconv.FormatInt(n, 10) != value || opts.maxOutput != 0 {
+			return fmt.Errorf("specify one integer from 1 through %d", gatewayMaxOutput)
+		}
+		opts.maxOutput = n
+		return nil
+	})
 	flag.Parse()
-	if flag.NArg() != 0 || (*stream && !*gateway) {
-		log.Fatal("use -gateway for a gateway request; add -stream for a streamed reply")
+	if flag.NArg() != 0 || (!*gateway && (opts.stream || opts.maxOutput != 0)) {
+		log.Fatal("use -gateway with -stream or -max-output-tokens")
+	}
+	if *gateway && opts.maxOutput == 0 {
+		opts.maxOutput = gatewayMaxOutput
 	}
 	origin, err := url.Parse(os.Getenv("NULLSINK_STAGING_ORIGIN"))
 	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
@@ -161,7 +187,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("opening balance: %v", err)
 	}
-	if err := writeChat(ctx, os.Stdout, client, proxyURL.JoinPath("v1/").String(), key, "Reply with the word hello.", *stream); err != nil {
+	if *gateway {
+		fmt.Fprintf(os.Stderr, "The gateway allows up to %d output tokens including reasoning. The full pilot hold still applies.\n", opts.maxOutput)
+	}
+	if err := writeChat(ctx, os.Stdout, client, proxyURL.JoinPath("v1/").String(), key, "Reply with the word hello.", opts); err != nil {
 		log.Fatalf("sealed chat: %v", err)
 	}
 	after, err := readBalance(ctx, balanceClient, balanceURL, key)

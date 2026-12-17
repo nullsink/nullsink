@@ -29,6 +29,7 @@ type SealedChatConfig = {
 } & ({ route?: "router"; isReplica?: never } | { route: "gateway"; isReplica: (host: string) => Promise<boolean> });
 type OpenRequest = (url: URL, options: RequestOptions, onResponse: (res: IncomingMessage) => void) => ClientRequest;
 type TerminalCause = Exclude<metrics.SealedRefundReason, "invalid_report">;
+type ChatHold = { id: string; amount: number; maxOutput: number; unavailable: () => boolean; pause: () => void };
 type Decision = { debit: number; reported: boolean; duplicateTrailer?: boolean; refund?: metrics.SealedRefundReason; diagnostic?: string };
 
 // Inspect individual HTTP fields. Joining repeated reports could turn conflicting evidence into one charge.
@@ -52,16 +53,19 @@ function mediaType(res: IncomingMessage): string | undefined {
 }
 
 function priceReport(headers: string[], trailers: string[], res: IncomingMessage, route: SealedChatConfig["route"],
-  hold: { amount: number; pause: () => void }): Decision {
+  hold: ChatHold): Decision {
   // A completed Tinfoil stream can repeat one receipt in two HTTP trailer fields.
   const duplicateTrailer = headers.length === 0 && trailers.length === 2 &&
     trailers[0] === trailers[1] && trailers[0].trim().length > 0;
   // The sidecar meters buffered JSON in a header and streams in the final trailer.
   // Enable that format only for an encrypted response from the fixed gateway.
   const expectedType = trailers.length ? "text/event-stream" : "application/json";
-  const gateway = route === "gateway" && responseNonce(res) !== undefined && mediaType(res) === expectedType;
+  const gateway = route === "gateway" ? {
+    maxOutput: hold.maxOutput,
+    allowCounts: responseNonce(res) !== undefined && mediaType(res) === expectedType,
+  } : undefined;
   const values = duplicateTrailer ? [trailers[0]] : [...headers, ...trailers];
-  const report = sealedCharge(values, res.statusCode ?? 502, gateway ? "gateway" : "quoted");
+  const report = sealedCharge(values, res.statusCode ?? 502, gateway);
   if ("reason" in report) {
     hold.pause();
     const field = "field" in report ? ` field=${report.field}` : "";
@@ -113,8 +117,18 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
       return denyApi(provider, 413, "payload_too_large");
     }
     const routing: Record<string, string> = {};
+    let maxOutput = SEALED_MAX_OUTPUT;
     const enclave = req.headers.get("x-tinfoil-enclave-url");
     if (config.route === "gateway") {
+      // Tinfoil replaces the encrypted body's limit with our header. Require an explicit
+      // choice on every POST so a missing or stripped control never increases the limit.
+      const raw = req.headers.get("x-nullsink-max-output-tokens") ?? "";
+      if (!/^[1-9][0-9]{0,3}$/.test(raw) || Number(raw) > SEALED_MAX_OUTPUT ||
+          req.headers.has("x-tinfoil-max-output-tokens") || req.headers.has("x-tinfoil-completion-count") ||
+          req.headers.has("x-tinfoil-request-usage-metrics") || req.headers.has("x-tinfoil-usage-metrics")) {
+        return denyApi(provider, 400, "invalid_sealed_request");
+      }
+      maxOutput = Number(raw);
       const replica = req.headers.get("x-tinfoil-seal");
       const prefix = req.headers.get("x-tinfoil-cache-prefix");
       if (!replica || enclave !== `https://${replica}` || req.headers.get("x-tinfoil-model") !== SEALED_MODEL ||
@@ -142,17 +156,18 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
 
     let amount: number;
     try {
+      // The visible limit never reduces the full-model reservation.
       amount = sealedHoldMicros();
     } catch {
       return denyApi(provider, 503, "sealed_pilot_unavailable");
     }
     if (unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
-    return reserveAndForwardChat(req, body, key, routing, config, openRequest, { id: crypto.randomUUID(), amount, unavailable, pause });
+    return reserveAndForwardChat(req, body, key, routing, config, openRequest, { id: crypto.randomUUID(), amount, maxOutput, unavailable, pause });
   };
 }
 
 async function reserveAndForwardChat(req: Request, body: Buffer, key: string, routing: Record<string, string>, config: SealedChatConfig,
-  openRequest: OpenRequest, hold: { id: string; amount: number; unavailable: () => boolean; pause: () => void }): Promise<Response> {
+  openRequest: OpenRequest, hold: ChatHold): Promise<Response> {
   const stop = new AbortController();
   let upstream: IncomingMessage | undefined;
   let headerDecision: Decision | undefined;
@@ -245,7 +260,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
           "accept-encoding": "identity",
           "ehbp-encapsulated-key": key,
           "x-tinfoil-model": SEALED_MODEL,
-          "x-tinfoil-max-output-tokens": String(SEALED_MAX_OUTPUT),
+          "x-tinfoil-max-output-tokens": String(hold.maxOutput),
           "x-tinfoil-completion-count": "1",
           "x-tinfoil-request-usage-metrics": "true",
         },

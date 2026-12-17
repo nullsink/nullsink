@@ -22,7 +22,7 @@ const sidecarKeys = [...counts, "cached_prompt_tokens", "uncached_prompt_tokens"
 const sidecarFields: ReadonlySet<string> = new Set(sidecarKeys);
 const quotedFields = ["model", ...counts, "cost_usd"] as const;
 const usageKeys = [...sidecarKeys, "model", "cost_usd", "web_search_calls", "other_cost_usd"] as const;
-type ReceiptPolicy = "quoted" | "gateway";
+type GatewayReceiptPolicy = { maxOutput: number; allowCounts: boolean };
 type UsageField = typeof usageKeys[number];
 const knownFields: ReadonlySet<string> = new Set(usageKeys);
 function isUsageField(name: string): name is UsageField {
@@ -32,7 +32,7 @@ function isUsageField(name: string): name is UsageField {
 type Charge = { micros: number; exceedsLimits: boolean };
 type Rejection =
   | { reason: "missing_report" | "empty_report" | "malformed_field" | "unknown_field" | "model_mismatch"
-      | "token_total_mismatch" | "counts_out_of_bounds" | "tokens_on_error" | "cache_total_mismatch" | "cost_out_of_range"
+      | "output_limit_exceeded" | "token_total_mismatch" | "counts_out_of_bounds" | "tokens_on_error" | "cache_total_mismatch" | "cost_out_of_range"
       | "cost_below_rate_card" | "cost_above_rate_card" | "invalid_rate_card_amount" }
   | { reason: "missing_field" | "empty_field" | "duplicate_field" | "invalid_count" | "expected_zero" | "invalid_amount";
       field: UsageField }
@@ -55,7 +55,7 @@ function reportedMicros(raw: string | undefined): number | undefined {
 
 // Never print unrecognized field names or any values from a provider report.
 // https://github.com/tinfoilsh/confidential-model-router/blob/v0.0.179/manager/proxy.go#L583-L615
-function parseReport(value: string, status: number, policy: ReceiptPolicy): Charge | Rejection {
+function parseReport(value: string, status: number, gateway?: GatewayReceiptPolicy): Charge | Rejection {
   if (!value.trim()) return { reason: "empty_report" };
   const fields = new Map<UsageField, string>();
   for (const field of value.split(",")) {
@@ -70,7 +70,7 @@ function parseReport(value: string, status: number, policy: ReceiptPolicy): Char
   // Only the pinned model gateway can use the sidecar's exact count-only format.
   // Any quote, model or fee field requires the complete, cross-checked receipt.
   // https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main.go#L732-L758
-  const countsOnly = policy === "gateway" && status === 200 && [...fields.keys()].every(key => sidecarFields.has(key));
+  const countsOnly = gateway?.allowCounts && status === 200 && [...fields.keys()].every(key => sidecarFields.has(key));
   for (const key of countsOnly ? counts : quotedFields) {
     if (!fields.has(key)) return { reason: "missing_field", field: key };
   }
@@ -87,6 +87,8 @@ function parseReport(value: string, status: number, policy: ReceiptPolicy): Char
   if (total - prompt !== completion) return { reason: "token_total_mismatch" };
   // Rejected requests have no billable tokens, including usage too small to reach one ledger microdollar.
   if (status >= 300 && total !== 0) return { reason: "tokens_on_error" };
+  // The selected gateway ceiling applies even when the provider supplied a full quote.
+  if (gateway && completion > gateway.maxOutput) return { reason: "output_limit_exceeded" };
   const exceedsLimits = total > CONTEXT_TOKENS || completion > SEALED_MAX_OUTPUT;
   // The sidecar uses zero for an unavailable count. Without a quote, accept
   // only a bounded chat with both counts positive before doing any price math.
@@ -133,12 +135,12 @@ function parseReport(value: string, status: number, policy: ReceiptPolicy): Char
   return { micros, exceedsLimits };
 }
 
-export function sealedCharge(values: string[], status = 200, policy: ReceiptPolicy = "quoted"): Charge | Rejection {
+export function sealedCharge(values: string[], status = 200, gateway?: GatewayReceiptPolicy): Charge | Rejection {
   if (values.length === 0) return { reason: "missing_report" };
-  if (values.length === 1) return parseReport(values[0], status, policy);
+  if (values.length === 1) return parseReport(values[0], status, gateway);
   // Some HTTP implementations may split a list into individual field lines. Classify
   // that shape for diagnosis only. Multiple values reaching the parser are ambiguous.
   if (values.every(value => value === values[0])) return { reason: "multiple_reports", shape: "identical" };
-  const joined = parseReport(values.join(","), status, policy);
+  const joined = parseReport(values.join(","), status, gateway);
   return { reason: "multiple_reports", shape: "micros" in joined ? "split_fields" : "distinct" };
 }

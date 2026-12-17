@@ -44,15 +44,23 @@ Give the isolated staging relay its own capped `TINFOIL_API_KEY` and funded oper
 Set `NULLSINK_STAGING_ORIGIN` to the private HTTPS origin and `NULLSINK_API_KEY` to the operator’s raw nullsink key on the client. Each command below submits a billable chat. Run one at a time when checking provider spend.
 
 ```sh
-go run . -gateway          # buffered
-go run . -gateway -stream  # streamed
+go run . -gateway                                 # buffered, default limit of 1,024
+go run . -gateway -stream -max-output-tokens 256  # streamed, limit of 256
 ```
 
 Each gateway command reads one catalog snapshot and supplies the validated model entry to the SDK. This keeps discovery on the two GET paths above. The SDK challenges each candidate with a fresh nonce and verifies its evidence before sending the prompt. The relay authenticates both discovery requests locally and sends no credentials upstream for either read.
 
-For chat, the relay sends the ciphertext to Tinfoil’s fixed gateway with the provider key and selected replica. It sets the model, a maximum of 1,024 output tokens and one completion. Each forwarded POST has its own hold covering those limits and the full model context.
+### Choose a gateway output limit
+
+The limit includes reasoning. A small limit can leave no visible answer. The Go client defaults to 1,024 and sends the same limit in the encrypted `max_completion_tokens` field and the `X-Nullsink-Max-Output-Tokens` header, including on a resealed retry. TLS protects the header in transit. The relay sees the limit and cannot compare it with the encrypted field.
+
+Each gateway chat POST requires exactly one such header with a decimal integer from 1 through 1,024, without leading zeros. Missing or invalid limits and caller-supplied Tinfoil output, completion count or usage controls return HTTP 400 before a hold. The relay sends the ciphertext to the fixed gateway with the selected replica, pinned model, one completion and `X-Tinfoil-Max-Output-Tokens` set to the visible limit. [Tinfoil’s sidecar](https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/headers.go#L95-L105) applies that limit in place of the encrypted one.
+
+Close private ingress before upgrading or rolling back the relay and client together. Older clients omit the required header. Older relays ignore it and can allow more output than requested. The router keeps its fixed limit.
 
 ### How the gateway pilot charges
+
+Every forwarded POST reserves the same **$0.020275** for the full pilot limits, even at one output token. Actual usage determines the debit. If a receipt reports more output than requested, the relay refunds the entire hold and pauses gateway requests in that process. A restart clears this pause.
 
 The [model sidecar](https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main.go#L732-L758) reports `prompt`, `completion` and `total` when it has usage. It can also supply `cached_prompt_tokens` and `uncached_prompt_tokens` together. A buffered reply carries these counts in a header. A stream can supply them in a trailer at EOF. Neither delivery nor a provider price is guaranteed.
 
