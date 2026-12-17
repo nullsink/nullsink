@@ -100,7 +100,7 @@ test.each(["router", "gateway"])("killing the %s relay refunds once without rest
   const gateway = route === "gateway";
   if (gateway) {
     const { db } = openDb(join(dir, "balances.db"));
-    db.run("INSERT INTO gateway_allowance (singleton, ceiling) VALUES (1, 1)");
+    db.run("INSERT INTO gateway_allowance (singleton, ceiling) VALUES (1, 2)");
     db.close();
   }
   const upstream = provider();
@@ -132,8 +132,8 @@ test.each(["router", "gateway"])("killing the %s relay refunds once without rest
     expect(denied.headers.get("x-should-retry")).toBe("false");
     const db = new Database(join(dir, "balances.db"), { readonly: true });
     try {
-      expect(db.query("SELECT active, unresolved, remaining, rejected FROM gateway_allowance_status").get())
-        .toEqual({ active: 0, unresolved: 1, remaining: 0, rejected: 1 });
+      expect(db.query("SELECT active, unresolved, remaining, fault, rejected FROM gateway_allowance_status").get())
+        .toEqual({ active: 0, unresolved: 1, remaining: 1, fault: 1, rejected: 1 });
     } finally {
       db.close();
     }

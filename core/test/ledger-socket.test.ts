@@ -354,6 +354,8 @@ test("one concurrent open wins the last gateway unit and recovery keeps both uni
   const outcomes = await Promise.all(ids.map(id => c.openGatewayHold(HASH, 400, id)));
   expect(outcomes).toContain(true);
   expect(outcomes).toContain("blocked");
+  // Balance is checked first when both funds and units are exhausted.
+  expect(await c.openGatewayHold(HASH, 700, crypto.randomUUID())).toBe(false);
   expect(await c.getBalance(HASH)).toBe(600);
 
   const next = client(f.socket, S2, { gateway: true });
@@ -362,7 +364,7 @@ test("one concurrent open wins the last gateway unit and recovery keeps both uni
   expect(await next.openGatewayHold(HASH, 400, crypto.randomUUID())).toBe("blocked");
   expect(await next.getBalance(HASH)).toBe(1_000);
   expect(f.ledger.db.query("SELECT used, fault, rejected FROM gateway_allowance").get())
-    .toEqual({ used: 2, fault: 0, rejected: 2 });
+    .toEqual({ used: 2, fault: 1, rejected: 2 });
   expect(await next.openHold(HASH, 400, H1)).toBe(true);
   expect(await next.settleHold(H1, 125)).toBe(true);
   expect(await next.getBalance(HASH)).toBe(875);

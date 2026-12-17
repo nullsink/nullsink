@@ -114,8 +114,8 @@ export function openDb(path: string) {
     db.run("ALTER TABLE settled_holds ADD COLUMN gateway_disposition TEXT");
 
   // Only an operator can initialize a dedicated ledger, offline. Never seed a fresh allowance on boot.
-  // used includes active holds. Recovery refunds money without releasing units, converting abandoned
-  // attempts to unresolved ones with no extra write, per-request history or session cleanup dependency.
+  // used includes active and unresolved attempts. Recovery preserves used and pauses the
+  // gateway if a hold was abandoned before its final disposition was committed.
   db.run(`CREATE TABLE IF NOT EXISTS gateway_allowance (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     ceiling   INTEGER NOT NULL CHECK (ceiling BETWEEN 1 AND 9007199254740991),
@@ -169,8 +169,8 @@ export function openDb(path: string) {
     "SELECT hash, micros, session_id, gateway FROM holds WHERE hold_id = ?",
   );
   const deleteHoldStmt = db.query("DELETE FROM holds WHERE hold_id = ?");
-  const listHoldsStmt = db.query<{ hash: string; micros: number }, []>(
-    "SELECT hash, micros FROM holds",
+  const listHoldsStmt = db.query<{ hash: string; micros: number; gateway: number }, []>(
+    "SELECT hash, micros, gateway FROM holds",
   );
   const clearHoldsStmt = db.query("DELETE FROM holds");
   const getSessionStmt = db.query<{
@@ -226,17 +226,11 @@ export function openDb(path: string) {
           recoveredMicros: current.recovered_micros,
         } as const;
       if (getRetiredSessionStmt.get(sessionId)) return { outcome: "stale_session" } as const;
-      const rows = listHoldsStmt.all();
-      let recoveredMicros = 0;
-      for (const row of rows) {
-        creditStmt.run(row.hash, row.micros);
-        recoveredMicros += row.micros;
-      }
-      clearHoldsStmt.run();
+      const { count: recoveredHolds, micros: recoveredMicros } = refundAbandonedHolds();
       clearSettledHoldsStmt.run();
       if (current) retireSessionStmt.run(current.session_id, atMs);
-      setSessionStmt.run(sessionId, atMs, rows.length, recoveredMicros);
-      return { outcome: "started", recoveredHolds: rows.length, recoveredMicros } as const;
+      setSessionStmt.run(sessionId, atMs, recoveredHolds, recoveredMicros);
+      return { outcome: "started", recoveredHolds, recoveredMicros } as const;
     });
     return apply();
   }
@@ -376,23 +370,24 @@ export function openDb(path: string) {
     return apply();
   }
 
-  // Boot recovery: refund every open hold IN FULL and clear the journal, in one transaction; returns
-  // {count, micros} for a one-line startup log. Call ONCE at startup, before serving — on a fresh boot there
-  // are no live requests, so any surviving row is a hold stranded by an ungraceful death (SIGKILL / OOM /
-  // power loss) between openHold() and settleHold(). Refund abandoned credit even if the upstream did work.
-  // Idempotent: a second call finds an empty table and returns {count: 0, micros: 0}.
-  function recoverHolds(): { count: number; micros: number } {
-    const apply = db.transaction(() => {
-      const rows = listHoldsStmt.all();
-      let micros = 0;
-      for (const row of rows) {
-        creditStmt.run(row.hash, row.micros);
-        micros += row.micros;
-      }
-      clearHoldsStmt.run();
-      return { count: rows.length, micros };
-    });
-    return apply();
+  // Run inside the session takeover or standalone recovery transaction. An abandoned
+  // gateway hold can hide a failed fault write. Pause admission until offline review.
+  function refundAbandonedHolds() {
+    const rows = listHoldsStmt.all();
+    let micros = 0;
+    for (const row of rows) {
+      creditStmt.run(row.hash, row.micros);
+      micros += row.micros;
+    }
+    if (rows.some(row => row.gateway) && faultGateway.run().changes !== 1)
+      throw new Error("missing gateway allowance");
+    clearHoldsStmt.run();
+    return { count: rows.length, micros };
+  }
+
+  // Standalone recovery is safe only when there are no live requests.
+  function recoverHolds() {
+    return db.transaction(refundAbandonedHolds)();
   }
 
   // Outstanding prepaid credit across all tokens = the deferred-revenue liability (money owed in service).
