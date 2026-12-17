@@ -31,7 +31,7 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 default:
-  image: oven/bun:1.4.2-debian
+  image: oven/bun:1.4.4-debian
   interruptible: true
 
 variables:
