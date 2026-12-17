@@ -20,7 +20,9 @@ const router = "https://inference.tinfoil.sh";
 const path = "/v1/chat/completions";
 const keyHeader = "ehbp-encapsulated-key";
 const nonceHeader = "ehbp-response-nonce";
-const publicKey = "a1".repeat(32);
+const x25519Key = "a1".repeat(32);
+const hybridKey = "c3".repeat(1120);
+const cachePrefix = "d4".repeat(32);
 const nonce = "b2".repeat(32);
 const usageHeader = "x-tinfoil-usage-metrics";
 const report = "prompt=40,completion=10,total=50,model=gpt-oss-120b,cost_usd=0.000012";
@@ -38,13 +40,14 @@ function sealedUsageSince(before: metrics.MetricsSnapshot) {
 
 // Syntactically framed test bytes, deliberately invalid as UTF-8. The SDK, not the relay, authenticates frames.
 const frame = Uint8Array.from([0, 0, 0, 18, 0xff, 0x80, ...new Uint8Array(16)]);
+const tagOnly = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.alloc(16)]);
 
 function input(overrides: { headers?: Record<string, string | null>; body?: RequestInit["body"]; signal?: AbortSignal } = {}) {
   const headers = new Headers({
     authorization: `Bearer ${operatorKey}`,
     "content-type": "application/json",
     "x-tinfoil-enclave-url": router,
-    [keyHeader]: publicKey,
+    [keyHeader]: x25519Key,
   });
   for (const [name, value] of Object.entries(overrides.headers ?? {})) {
     if (value === null) headers.delete(name);
@@ -130,6 +133,38 @@ function gatewayInput(replica: string, headers: Record<string, string | null> = 
   } });
 }
 
+for (const route of ["router", "gateway"] as const) {
+  test(`${route} admits only X25519 and MLKEM768-X25519 encapsulations before reserving credit`, async () => {
+    let holds = 0;
+    const received: (string | string[] | undefined)[] = [];
+    const f = await fixture((req, res) => {
+      received.push(req.headers[keyHeader]);
+      res.writeHead(200, { [nonceHeader]: nonce, [usageHeader]: report });
+      res.end(frame);
+    }, {
+      credit: 2 * sealedHoldMicros(), isReplica: route === "gateway" ? isReplica : undefined,
+      ledger: local => ({ ...local, openHold: (...args) => { holds++; return local.openHold(...args); } }),
+    });
+    const send = (key: string) => f.handle(route === "gateway"
+      ? gatewayInput(replicas[0], { [keyHeader]: key }) : input({ headers: { [keyHeader]: key } }));
+    for (const key of [
+      x25519Key.slice(1), x25519Key + "0", x25519Key.toUpperCase(), x25519Key + ", " + x25519Key,
+      hybridKey.slice(1), hybridKey + "0", hybridKey.toUpperCase(), hybridKey.slice(1) + "g",
+      "ab".repeat(1216), // The hybrid public key is longer than the request encapsulation.
+    ]) expect((await send(key)).status).toBe(400);
+    expect(holds).toBe(0);
+    expect(f.destinations).toEqual([]);
+    for (const key of [x25519Key, hybridKey]) {
+      const res = await send(key);
+      expect(res.status).toBe(200);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(frame);
+    }
+    expect(received).toEqual([x25519Key, hybridKey]);
+    expect(holds).toBe(2);
+    expect(f.balance()).toBe(2 * (f.hold - actual));
+  });
+}
+
 test("gateway admission authenticates, binds both routing headers to the pilot catalog, and fails closed before a hold", async () => {
   let lookups = 0;
   let holds = 0;
@@ -146,6 +181,7 @@ test("gateway admission authenticates, binds both routing headers to the pilot c
   const invalidHeaders: Record<string, string | null>[] = [
     { "x-tinfoil-model": "another-model" }, { "x-tinfoil-model": null }, { "x-tinfoil-seal": null },
     { "x-tinfoil-enclave-url": `https://${replicas[1]}` }, { "x-tinfoil-cache-prefix": "plain-text" },
+    { "x-tinfoil-cache-prefix": hybridKey },
   ];
   for (const headers of invalidHeaders) expect((await f.handle(gatewayInput(replicas[0], headers))).status).toBe(400);
   expect((await f.handle(gatewayInput("off-catalog.example"))).status).toBe(400);
@@ -182,7 +218,7 @@ for (const receipt of ["header", "trailer", "absent"] as const) {
     }) });
     const reroute = await f.handle(gatewayInput(replicas[0], {
       "x-tinfoil-max-output-tokens": "9999999", "x-tinfoil-completion-count": "5", "x-tinfoil-request-usage-metrics": "false",
-      "x-tinfoil-cache-prefix": publicKey, cookie: "caller-cookie", "x-forwarded-host": "unused.example",
+      "x-tinfoil-cache-prefix": cachePrefix, cookie: "caller-cookie", "x-forwarded-host": "unused.example",
     }));
     expect(reroute.status).toBe(412);
     expect(reroute.headers.get("x-tinfoil-seal")).toBe(replicas[1]);
@@ -193,7 +229,7 @@ for (const receipt of ["header", "trailer", "absent"] as const) {
     expect(settled).toEqual([[attempts[0], 0]]);
     expect(received[0]).toMatchObject({
       authorization: `Bearer ${config.apiKey}`, "x-tinfoil-model": "gpt-oss-120b", "x-tinfoil-completion-count": "1",
-      "x-tinfoil-max-output-tokens": "1024", "x-tinfoil-request-usage-metrics": "true", "x-tinfoil-cache-prefix": publicKey,
+      "x-tinfoil-max-output-tokens": "1024", "x-tinfoil-request-usage-metrics": "true", "x-tinfoil-cache-prefix": cachePrefix,
       "x-tinfoil-enclave-url": `https://${replicas[0]}`, "x-tinfoil-seal": replicas[0],
     });
     expect(received[0].cookie).toBeUndefined();
@@ -291,7 +327,7 @@ test("sealed chat forwards binary data, injects the provider key and owns upstre
   } }));
   expect(destinations).toEqual([router + path]);
   expect(received.authorization).toBe("Bearer " + config.apiKey);
-  expect(received[keyHeader]).toBe(publicKey);
+  expect(received[keyHeader]).toBe(x25519Key);
   expect(received["content-type"]).toStartWith("application/json");
   expect(received["x-tinfoil-model"]).toBe("gpt-oss-120b");
   expect(received["x-tinfoil-max-output-tokens"]).toBe("1024");
@@ -344,7 +380,7 @@ test("size guard rejects both declared oversize and chunked oversize before dial
 test("empty, plaintext and malformed framed uploads are rejected before dialing", async () => {
   const { handle, destinations } = await fixture((_req, res) => res.end());
   const cases = [
-    new Uint8Array(), new Uint8Array(8), '{"messages":[]}',
+    new Uint8Array(), new Uint8Array(8), '{"messages":[]}', tagOnly, Buffer.concat([tagOnly, Buffer.alloc(4), tagOnly]),
     frame.subarray(0, 3), frame.subarray(0, -1),
     Buffer.concat([frame, Buffer.from([0])]), // truncated next length
     Buffer.concat([frame, Buffer.from([0, 0, 0, 15]), Buffer.alloc(15)]), // too small for an AEAD tag
@@ -359,7 +395,6 @@ test("multiple ciphertext frames and empty writes pass through unchanged", async
     req.pipe(res);
   });
   const empty = Buffer.alloc(4);
-  const tagOnly = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.alloc(16)]);
   const body = Buffer.concat([empty, frame, empty, tagOnly, empty]);
   const res = await handle(input({ body }));
   expect(res.status).toBe(200);
@@ -376,7 +411,7 @@ test("plaintext successes and errors are masked, and redirects are never followe
     res.writeHead(status, headers);
     res.end("provider-diagnostic-canary");
   });
-  const cases: [number, string][] = [[200, ""], [200, "bad"], [422, ""], [500, ""], [302, nonce]];
+  const cases: [number, string][] = [[200, ""], [200, "bad"], [200, hybridKey], [422, ""], [500, ""], [302, nonce]];
   for ([status, responseNonce] of cases) {
     const res = await handle(input());
     expect(res.status).toBeGreaterThanOrEqual(400);

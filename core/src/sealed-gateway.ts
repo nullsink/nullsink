@@ -65,7 +65,7 @@ export function makeSealedGateway(config: { operatorKeyHash: string }, fetchPubl
 
   function catalog(): Promise<Set<string>> {
     if (snapshot && Date.now() < snapshot.expires) return Promise.resolve(snapshot.hosts);
-    // Freshness and maximum bytes match the Go SDK. Concurrent callers share the refresh.
+    // The relay caches the pilot catalog for ten seconds. Concurrent callers share the refresh.
     return refresh ??= loadHosts().finally(() => { refresh = undefined; });
   }
 

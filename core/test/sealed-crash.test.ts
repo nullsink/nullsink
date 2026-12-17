@@ -11,7 +11,7 @@ import { sealedHoldMicros } from "../src/sealed-pricing";
 const worker = fileURLToPath(new URL("./support/sealed-chaos-service.ts", import.meta.url));
 const token = "crash-test-operator";
 const startingBalance = 1_000_000;
-const frame = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.alloc(16, 0xab)]);
+const frame = Buffer.concat([Buffer.from([0, 0, 0, 17]), Buffer.alloc(17, 0xab)]);
 const report = "prompt=40,completion=10,total=50,model=gpt-oss-120b,cost_usd=0.000012";
 const debit = 12;
 

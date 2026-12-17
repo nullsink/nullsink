@@ -4,7 +4,7 @@ This Go client makes one buffered chat request through `/sealed/v1/chat/completi
 
 1. Use a dedicated staging relay, ledger and ingress route for this example. The relay shares `TINFOIL_API_KEY` across ordinary and sealed Tinfoil requests. Give this relay its own provider key and send only the example’s traffic through it so provider usage is attributable to the test. Fund a dedicated operator key on its ledger and set `TINFOIL_SEALED_OPERATOR_KEY_HASH` to the lowercase SHA-256 hex digest of that key.
 2. On the client, set `NULLSINK_STAGING_ORIGIN` to the relay’s HTTPS origin and `NULLSINK_API_KEY` to the funded operator key. Keep the key idle during the test so the balance change measures this single call.
-3. From this directory, run the example with Go 1.27.4 or newer. The client needs network access to the staging relay and Tinfoil’s verification infrastructure.
+3. From this directory, run the example with Go 1.27.5 or newer. The client needs network access to the staging relay and Tinfoil’s verification infrastructure.
 
 ```sh
 go run .
@@ -26,7 +26,9 @@ To check the separate gateway path from your device, run:
 go run ./cmd/verify-gateway
 ```
 
-The command reads [Tinfoil’s catalog](https://inference-gateway.tinfoil.sh/catalog) and asks the SDK to verify one replica for `gpt-oss-120b`. It checks that the attested configuration belongs to `tinfoil-inference/gpt-oss-120b` and prints the verified encryption key’s SHA-256 fingerprint. This check needs network access only. It sends no prompt, requires no API key and places no hold. The buffered chat example above continues to use the router.
+The command reads [Tinfoil’s catalog](https://inference-gateway.tinfoil.sh/catalog) and asks the SDK to verify one replica for `gpt-oss-120b`. It pins the project to `tinfoil-inference/gpt-oss-120b` and checks the attested configuration against that exact project. This check needs network access only. It sends no prompt, requires no API key and places no hold. The buffered chat example above continues to use the router.
+
+The fingerprint is the SHA-256 digest of the verified public key that EHBP would use to seal a request. The SDK requires an `hpke` key and prefers the hybrid MLKEM768-X25519 `hpke-pq` key when present. The check fails if the selected key is invalid.
 
 ## Run a gateway chat on private staging
 
@@ -46,7 +48,9 @@ go run . -gateway          # buffered
 go run . -gateway -stream  # streamed
 ```
 
-The client verifies the replica before sending the prompt. The relay authenticates both discovery requests locally and sends no credentials upstream for either read. For chat, it sends the ciphertext to Tinfoil’s fixed gateway with the provider key and selected replica. The relay sets the model, a maximum of 1,024 output tokens and one completion. Each forwarded POST has its own hold covering those limits and the full model context.
+Each gateway command reads one catalog snapshot and supplies the validated model entry to the SDK. This keeps discovery on the two GET paths above. The SDK challenges each candidate with a fresh nonce and verifies its evidence before sending the prompt. The relay authenticates both discovery requests locally and sends no credentials upstream for either read.
+
+For chat, the relay sends the ciphertext to Tinfoil’s fixed gateway with the provider key and selected replica. It sets the model, a maximum of 1,024 output tokens and one completion. Each forwarded POST has its own hold covering those limits and the full model context.
 
 The streaming example displays the reply as it arrives, then waits for HTTP end-of-stream before reading the balance. A provider can send its billing trailer after the SSE `[DONE]` event. A client that closes at that event can interrupt settlement.
 

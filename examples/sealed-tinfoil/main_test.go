@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -134,7 +136,8 @@ func TestSealedRelayWithRotatedKeyAndCorruptedReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := identity.NewIdentity()
+	// Exercise both wire formats through the real relay during rotation.
+	old, err := identity.NewIdentityForKEM(hpke.DHKEM(ecdh.X25519()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +156,11 @@ func TestSealedRelayWithRotatedKeyAndCorruptedReply(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	}))
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		attempts.Add(1)
-		if req.Method != "POST" || req.URL.Path != "/v1/chat/completions" || req.Header.Get("Ehbp-Encapsulated-Key") == "" {
+		wantHex := 2 * 1120 // MLKEM768-X25519
+		if attempts.Add(1) == 1 {
+			wantHex = 2 * 32 // stale X25519
+		}
+		if req.Method != "POST" || req.URL.Path != "/v1/chat/completions" || len(req.Header.Get("Ehbp-Encapsulated-Key")) != wantHex {
 			t.Error("provider expected an encrypted chat POST")
 			w.WriteHeader(http.StatusBadRequest)
 			return

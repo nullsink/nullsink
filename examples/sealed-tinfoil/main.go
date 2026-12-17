@@ -145,7 +145,7 @@ func main() {
 	var client *http.Client
 	if *gateway {
 		proxyURL = origin.JoinPath(gatewayMount)
-		// Install once for this CLI process before the SDK starts any catalog refresh.
+		// Install once for this CLI process before catalog and evidence fetches.
 		http.DefaultTransport = gatewayMetadataAuth{host: origin.Host, key: key, next: http.DefaultTransport}
 		client, err = newGatewayHTTPClient(ctx, proxyURL.String())
 	} else {

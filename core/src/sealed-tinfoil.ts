@@ -13,6 +13,9 @@ const CHAT = new URL("/v1/chat/completions", ROUTER);
 const GATEWAY_CHAT = new URL("/v1/chat/completions", GATEWAY_ORIGIN);
 const MAX_REROUTE_BODY_BYTES = 64 * 1024;
 const HEX_32_BYTES = /^[0-9a-f]{64}$/;
+// EHBP v0.8 §§3.2, 4.1. Only the request encapsulation varies by KEM
+// (X25519 or MLKEM768-X25519). The nonce and cache prefix stay 32 bytes.
+const EHBP_ENCAPSULATED_KEY = /^(?:[0-9a-f]{64}|[0-9a-f]{2240})$/;
 const provider = { id: "tinfoil" };
 
 type SealedChatConfig = {
@@ -54,19 +57,21 @@ function priceReport(headers: string[], trailers: string[], status: number, hold
   return { debit: Math.min(hold, report.micros), reported: true, duplicateTrailer };
 }
 
-// EHBP prefixes each ciphertext chunk with a 4-byte length. Empty writes are allowed.
+// EHBP prefixes each ciphertext chunk with a 4-byte length. Empty writes are allowed,
+// but at least one frame must contain a payload beyond the AES-GCM tag (§5.2).
 // This catches accidental plaintext or truncated uploads. The enclave authenticates the ciphertext.
 function hasChatFrames(body: Buffer): boolean {
-  let hasCiphertext = false;
+  const tagBytes = 16;
+  let hasPayload = false;
   for (let offset = 0; offset < body.length;) {
     if (body.length - offset < 4) return false;
     const length = body.readUInt32BE(offset);
     offset += 4;
-    if (length > body.length - offset || (length > 0 && length < 16)) return false;
-    if (length > 0) hasCiphertext = true;
+    if (length > body.length - offset || (length > 0 && length < tagBytes)) return false;
+    if (length > tagBytes) hasPayload = true;
     offset += length;
   }
-  return hasCiphertext;
+  return hasPayload;
 }
 
 // The operator's own prepaid key is the only admitted caller until the provider enforces a whole-call ceiling.
@@ -84,7 +89,7 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
     if (denied) return denied;
     if (unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
     const key = req.headers.get("ehbp-encapsulated-key") ?? "";
-    if (!HEX_32_BYTES.test(key) || (req.headers.get("content-encoding") ?? "identity") !== "identity") {
+    if (!EHBP_ENCAPSULATED_KEY.test(key) || (req.headers.get("content-encoding") ?? "identity") !== "identity") {
       return denyApi(provider, 400, "invalid_sealed_request");
     }
     if (Number(req.headers.get("content-length")) > config.maxBodyBytes) {
