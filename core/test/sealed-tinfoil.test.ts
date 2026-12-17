@@ -24,6 +24,7 @@ const x25519Key = "a1".repeat(32);
 const hybridKey = "c3".repeat(1120);
 const cachePrefix = "d4".repeat(32);
 const nonce = "b2".repeat(32);
+const outputHeader = "x-nullsink-max-output-tokens";
 const usageHeader = "x-tinfoil-usage-metrics";
 const gatewayReport = "prompt=40,completion=10,total=50";
 const report = gatewayReport + ",model=gpt-oss-120b,cost_usd=0.000012";
@@ -130,7 +131,7 @@ const replicas = ["gpt-oss-120b-0.tinfoil.containers.tinfoil.dev", "gpt-oss-120b
 const isReplica = async (host: string) => replicas.includes(host);
 function gatewayInput(replica: string, headers: Record<string, string | null> = {}, signal?: AbortSignal) {
   return input({ signal, headers: {
-    "x-tinfoil-seal": replica, "x-tinfoil-enclave-url": `https://${replica}`, "x-tinfoil-model": "gpt-oss-120b", ...headers,
+    [outputHeader]: "1024", "x-tinfoil-seal": replica, "x-tinfoil-enclave-url": `https://${replica}`, "x-tinfoil-model": "gpt-oss-120b", ...headers,
   } });
 }
 
@@ -183,8 +184,12 @@ test("gateway admission authenticates, binds both routing headers to the pilot c
     { "x-tinfoil-model": "another-model" }, { "x-tinfoil-model": null }, { "x-tinfoil-seal": null },
     { "x-tinfoil-enclave-url": `https://${replicas[1]}` }, { "x-tinfoil-cache-prefix": "plain-text" },
     { "x-tinfoil-cache-prefix": hybridKey },
+    ...[null, "", "0", "01", "-1", "+1", "1.0", "1e2", "1025", "9999999", "2, 2", "2, 3"].map(value => ({ [outputHeader]: value })),
+    { "x-tinfoil-max-output-tokens": "10" }, { "x-tinfoil-completion-count": "5" },
+    { "x-tinfoil-request-usage-metrics": "false" }, { [usageHeader]: report }, { [usageHeader]: "" },
   ];
   for (const headers of invalidHeaders) expect((await f.handle(gatewayInput(replicas[0], headers))).status).toBe(400);
+  expect(lookups).toBe(0);
   expect((await f.handle(gatewayInput("off-catalog.example"))).status).toBe(400);
   expect((await f.handle(gatewayInput("catalog-down.example"))).status).toBe(503);
   expect(holds).toBe(0);
@@ -223,7 +228,7 @@ for (const [receipt, replyType] of [
       settleHold: (id, debit) => { settled.push([id, debit]); return local.settleHold(id, debit); },
     }) });
     const reroute = await f.handle(gatewayInput(replicas[0], {
-      "x-tinfoil-max-output-tokens": "9999999", "x-tinfoil-completion-count": "5", "x-tinfoil-request-usage-metrics": "false",
+      [outputHeader]: "256",
       "x-tinfoil-cache-prefix": cachePrefix, cookie: "caller-cookie", "x-forwarded-host": "unused.example",
     }));
     expect(reroute.status).toBe(412);
@@ -235,12 +240,14 @@ for (const [receipt, replyType] of [
     expect(settled).toEqual([[attempts[0], 0]]);
     expect(received[0]).toMatchObject({
       authorization: `Bearer ${config.apiKey}`, "x-tinfoil-model": "gpt-oss-120b", "x-tinfoil-completion-count": "1",
-      "x-tinfoil-max-output-tokens": "1024", "x-tinfoil-request-usage-metrics": "true", "x-tinfoil-cache-prefix": cachePrefix,
+      "x-tinfoil-max-output-tokens": "256", "x-tinfoil-request-usage-metrics": "true", "x-tinfoil-cache-prefix": cachePrefix,
       "x-tinfoil-enclave-url": `https://${replicas[0]}`, "x-tinfoil-seal": replicas[0],
     });
     expect(received[0].cookie).toBeUndefined();
     expect(received[0]["x-forwarded-host"]).toBeUndefined();
-    const reply = await f.handle(gatewayInput(replicas[1]));
+    const reply = await f.handle(gatewayInput(replicas[1], { [outputHeader]: "256" }));
+    expect(received[1]["x-tinfoil-max-output-tokens"]).toBe("256");
+    for (const headers of received) expect(headers[outputHeader]).toBeUndefined();
     expect(reply.status).toBe(200);
     expect(Buffer.from(await reply.arrayBuffer())).toEqual(Buffer.from(frame));
     expect(new Set(attempts).size).toBe(2);
@@ -252,6 +259,34 @@ for (const [receipt, replyType] of [
     expect((metrics.snapshot().sealedRefunds.gateway_reroute ?? 0) - (before.sealedRefunds.gateway_reroute ?? 0)).toBe(Number(receipt === "absent"));
   });
 }
+
+test("concurrent gateway calls keep independent limits and reserve the full hold even at one token", async () => {
+  const before = metrics.snapshot();
+  const seen: string[] = [];
+  const holds: number[] = [];
+  const f = await fixture((req, res) => {
+    const limit = String(req.headers["x-tinfoil-max-output-tokens"]);
+    seen.push(limit);
+    // A one-token prompt and one-token reply round to zero, still a valid report.
+    const prompt = limit === "1" ? 1 : 40;
+    res.writeHead(200, { [nonceHeader]: nonce, "content-type": "application/json",
+      [usageHeader]: `prompt=${prompt},completion=${limit},total=${prompt + Number(limit)}` });
+    res.end(frame);
+  }, { isReplica, credit: 2 * sealedHoldMicros(), ledger: local => ({ ...local,
+    openHold: (hash, amount, id) => { holds.push(amount); return local.openHold(hash, amount, id); },
+  }) });
+  await Promise.all(["1", "1024"].map(async limit => {
+    const reply = await f.handle(gatewayInput(replicas[0], { [outputHeader]: limit }));
+    expect(reply.status).toBe(200);
+    await reply.arrayBuffer();
+  }));
+  expect(seen.sort()).toEqual(["1", "1024"]);
+  expect(holds).toEqual([20_275, 20_275]);
+  expect(f.openHolds()).toBe(0);
+  expect(f.balance()).toBe(2 * f.hold - 620);
+  expect(sealedUsageSince(before)).toEqual({ dispatched: 2, reports: 2, micros: 620 });
+  expect(metrics.snapshot().sealedRefunds).toEqual(before.sealedRefunds);
+});
 
 test("gateway masks oversized, same-host, off-catalog and conflicting-receipt reroutes", async () => {
   const zero = "prompt=0,completion=0,total=0,model=gpt-oss-120b,cost_usd=0";
@@ -283,7 +318,7 @@ test("a buffered gateway reply settles its header receipt and strips provider he
     });
     res.end(frame);
   }, { isReplica });
-  const reply = await f.handle(gatewayInput(replicas[0], { [usageHeader]: report }));
+  const reply = await f.handle(gatewayInput(replicas[0], { [outputHeader]: "53" }));
   expect(reply.status).toBe(200);
   expect(reply.headers.get(nonceHeader)).toBe(nonce);
   for (const name of [usageHeader, "x-tinfoil-seal", "set-cookie"]) expect(reply.headers.has(name)).toBe(false);
@@ -293,8 +328,15 @@ test("a buffered gateway reply settles its header receipt and strips provider he
   expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 1, micros: 42 });
 });
 
-test("gateway accepts a complete trailer pair once and rejects mixed or conflicting evidence", async () => {
-  for (const [type, header, trailers, debit] of [
+test("gateway settles once and pauses on conflicting, misplaced or over-limit receipts", async () => {
+  for (const [type, header, trailers, debit, limit = "10"] of [
+    // All these receipts report 10 output tokens. A full quote must obey the cap
+    // even where a counts-only report would be ineligible (e.g. an SSE header).
+    ["application/json", gatewayReport, [], 0, "9"],
+    ["application/json", report, [], 0, "9"],
+    ["text/event-stream", report, [], 0, "9"],
+    ["text/event-stream", undefined, [gatewayReport, gatewayReport], 0, "9"],
+    ["text/event-stream", undefined, [report], 0, "9"],
     ["Text/Event-Stream; charset=utf-8", undefined, [gatewayReport, gatewayReport], actual],
     ["text/event-stream", undefined, [gatewayReport, "prompt=11,completion=3,total=14"], 0],
     ["text/event-stream", report, [gatewayReport], 0],
@@ -314,12 +356,16 @@ test("gateway accepts a complete trailer pair once and rejects mixed or conflict
     }, { isReplica, ledger: local => ({ ...local,
       settleHold: (id, amount) => { settled.push(amount); return local.settleHold(id, amount); },
     }) });
-    await (await f.handle(gatewayInput(replicas[0]))).arrayBuffer();
+    await (await f.handle(gatewayInput(replicas[0], { [outputHeader]: limit }))).arrayBuffer();
     expect(settled).toEqual([debit]);
     expect(f.balance()).toBe(f.hold - debit);
     expect(f.openHolds()).toBe(0);
     expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: Number(debit > 0), micros: debit });
-    if (!debit) expect((await f.handle(gatewayInput(replicas[1]))).status).toBe(503);
+    if (!debit) {
+      expect(metrics.snapshot().sealedRefunds.invalid_report).toBe((before.sealedRefunds.invalid_report ?? 0) + 1);
+      expect((await f.handle(gatewayInput(replicas[1]))).status).toBe(503);
+      expect(f.destinations).toHaveLength(1);
+    }
   }
 });
 
@@ -345,19 +391,19 @@ test("bare counts on the router, a missing nonce or a non-success response refun
   }
 });
 
-test("canceling a gateway response preserves a buffered receipt but cannot infer stream usage", async () => {
-  for (const streaming of [true, false]) {
+test("canceling a gateway response charges only a valid buffered receipt within the selected limit", async () => {
+  for (const [streaming, limit, debit] of [[true, "10", 0], [false, "10", actual], [false, "9", 0]] as const) {
     const f = await fixture((_req, res) => {
       res.writeHead(200, { [nonceHeader]: nonce, ...(streaming
         ? { "content-type": "text/event-stream", trailer: usageHeader }
         : { "content-type": "application/json", [usageHeader]: gatewayReport }) });
       res.write(frame);
     }, { isReplica });
-    const reader = (await f.handle(gatewayInput(replicas[0]))).body!.getReader();
+    const reader = (await f.handle(gatewayInput(replicas[0], { [outputHeader]: limit }))).body!.getReader();
     await reader.read();
     await reader.cancel();
     expect(f.openHolds()).toBe(0);
-    expect(f.balance()).toBe(f.hold - (streaming ? 0 : actual));
+    expect(f.balance()).toBe(f.hold - debit);
   }
 });
 
@@ -400,7 +446,7 @@ test("sealed chat forwards binary data, injects the provider key and owns upstre
   });
   const res = await handle(input({ headers: {
     "x-api-key": operatorKey, cookie: "private=1", "x-debug": "private", "x-forwarded-for": "192.0.2.10",
-    "x-tinfoil-model": "untrusted-model", "x-tinfoil-max-output-tokens": "10", "x-tinfoil-completion-count": "2",
+    [outputHeader]: "1", "x-tinfoil-model": "untrusted-model", "x-tinfoil-max-output-tokens": "10", "x-tinfoil-completion-count": "2",
     "x-tinfoil-request-usage-metrics": "false", [usageHeader]: "untrusted-provider-report",
   } }));
   expect(destinations).toEqual([router + path]);
@@ -411,7 +457,7 @@ test("sealed chat forwards binary data, injects the provider key and owns upstre
   expect(received["x-tinfoil-max-output-tokens"]).toBe("1024");
   expect(received["x-tinfoil-completion-count"]).toBe("1");
   expect(received["x-tinfoil-request-usage-metrics"]).toBe("true");
-  for (const h of ["x-api-key", "cookie", "x-debug", "x-forwarded-for", usageHeader]) expect(received[h]).toBeUndefined();
+  for (const h of ["x-api-key", "cookie", "x-debug", "x-forwarded-for", usageHeader, outputHeader]) expect(received[h]).toBeUndefined();
   expect(Buffer.concat(chunks)).toEqual(Buffer.from(frame));
   expect(res.status).toBe(200);
   expect(res.headers.get(nonceHeader)).toBe(nonce);

@@ -70,7 +70,11 @@ func TestSealedChatExcludesAmbientOpenAISettings(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/sealed/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+operatorToken {
 			t.Error("expected an authorized staging chat request")
 		}
-		for _, name := range []string{"X-Unrelated", "Cookie", "OpenAI-Organization", "OpenAI-Project"} {
+		var params map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&params); err != nil || params["max_completion_tokens"] != nil || params["max_tokens"] != nil {
+			t.Error("unexpected router request body")
+		}
+		for _, name := range []string{"X-Nullsink-Max-Output-Tokens", "X-Unrelated", "Cookie", "OpenAI-Organization", "OpenAI-Project"} {
 			if r.Header.Values(name) != nil {
 				t.Errorf("staging relay received the ambient header %s", name)
 			}
@@ -85,7 +89,7 @@ func TestSealedChatExcludesAmbientOpenAISettings(t *testing.T) {
 	}))
 	defer relay.Close()
 
-	if err := writeChat(t.Context(), io.Discard, relay.Client(), relay.URL+"/sealed/v1/", operatorToken, "test", false); err != nil {
+	if err := writeChat(t.Context(), io.Discard, relay.Client(), relay.URL+"/sealed/v1/", operatorToken, "test", chatOptions{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -231,7 +235,7 @@ func TestSealedRelayWithRotatedKeyAndCorruptedReply(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		var reply strings.Builder
-		err = writeChat(ctx, &reply, client, origin+"/sealed/v1/", operatorToken, prompt, false)
+		err = writeChat(ctx, &reply, client, origin+"/sealed/v1/", operatorToken, prompt, chatOptions{})
 		return reply.String(), err
 	}
 
