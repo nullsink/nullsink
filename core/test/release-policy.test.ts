@@ -30,6 +30,17 @@ describe("release policy", () => {
     expect(releaseBump([commit(type)], 1)).toBe(bump);
   });
 
+  test.each(["pricing", "deps"])("chore(%s) ships a patch under Maintenance", (scope) => {
+    const update = commit("chore", scope);
+    expect(isChangelogCommit(update)).toBe(true);
+    expect(releaseBump([update], 1)).toBe("patch");
+    expect(releaseBump([commit("feat"), update], 1)).toBe("minor");
+  });
+
+  test("other scoped chores still wait for a release", () => {
+    expect(releaseBump([commit("chore", "deploy"), commit("chore", "main")], 1)).toBeNull();
+  });
+
   test("the largest artifact bump wins, including version-aware breaking changes", () => {
     expect(releaseBump([commit("fix"), commit("feat")], 1)).toBe("minor");
     expect(releaseBump([commit("fix", "", true)], 1)).toBe("major");

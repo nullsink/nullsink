@@ -23,6 +23,12 @@ bun run build
 Use a Conventional Commit merge-request title and squash merge. Match the surrounding
 code and keep comments focused on invariants or non-obvious constraints.
 
+The squash title determines the changelog section and release bump. Use
+`chore(pricing)` for routine price syncs and `chore(deps)` for version-only updates.
+Both appear under **Maintenance** and can trigger a patch release on their own.
+Existing `deps` titles work the same way. Other chores do not trigger a release.
+Use `fix` for a defect, such as correcting a rate calculation, and `feat` for new functionality.
+
 ## Operations
 
 See the [operations guide](core/deploy/README.md) for host setup, application deployment,

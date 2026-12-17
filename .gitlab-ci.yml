@@ -320,7 +320,7 @@ sync-prices:
     - bun install --frozen-lockfile
     # Keep pricing verification before a bot push; the resulting MR runs the complete application suite.
     - bun test core/test/pricing.property.test.ts core/test/catalog-projection.test.ts core/test/models-endpoint.test.ts site/tests/models-contract.test.ts
-    - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "fix(pricing): sync prices from models.dev" core/src/cost/prices.json site/src/data/models.json'
+    - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "chore(pricing): sync prices from models.dev" core/src/cost/prices.json site/src/data/models.json'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
     - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
