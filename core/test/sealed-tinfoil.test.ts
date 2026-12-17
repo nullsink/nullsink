@@ -81,6 +81,7 @@ async function fixture(serve: http.RequestListener, options: {
   ledger?: (local: MeteringLedgerPort) => MeteringLedgerPort;
   timeoutMs?: number;
   shutdownSignal?: AbortSignal;
+  isReplica?: (host: string) => Promise<boolean>;
   observeResponse?: (res: http.IncomingMessage) => void;
   tls?: ReturnType<typeof loopbackCert>;
 } = {}) {
@@ -114,10 +115,161 @@ async function fixture(serve: http.RequestListener, options: {
   const inflight = new Set<(reason?: "drain") => Promise<void>>();
   return {
     handle: makeSealedChat({ ...config, timeoutMs: options.timeoutMs ?? config.timeoutMs, balances, inflight,
+      ...(options.isReplica ? { route: "gateway" as const, isReplica: options.isReplica } : { route: "router" as const }),
       shutdownSignal: options.shutdownSignal }, dial),
     destinations, hold, inflight, balance: () => store.getBalance(config.operatorKeyHash),
     openHolds: () => store.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM holds").get()?.count,
   };
+}
+
+const replicas = ["gpt-oss-120b-0.tinfoil.containers.tinfoil.dev", "gpt-oss-120b-1.tinfoil.containers.tinfoil.dev"];
+const isReplica = async (host: string) => replicas.includes(host);
+function gatewayInput(replica: string, headers: Record<string, string | null> = {}, signal?: AbortSignal) {
+  return input({ signal, headers: {
+    "x-tinfoil-seal": replica, "x-tinfoil-enclave-url": `https://${replica}`, "x-tinfoil-model": "gpt-oss-120b", ...headers,
+  } });
+}
+
+test("gateway admission authenticates, binds both routing headers to the pilot catalog, and fails closed before a hold", async () => {
+  let lookups = 0;
+  let holds = 0;
+  const f = await fixture((_req, res) => res.end(), {
+    isReplica: async host => {
+      lookups++;
+      if (host === "catalog-down.example") throw new Error("unavailable");
+      return isReplica(host);
+    },
+    ledger: local => ({ ...local, openHold: (...args) => { holds++; return local.openHold(...args); } }),
+  });
+  expect((await f.handle(gatewayInput(replicas[0], { authorization: null }))).status).toBe(401);
+  expect(lookups).toBe(0);
+  const invalidHeaders: Record<string, string | null>[] = [
+    { "x-tinfoil-model": "another-model" }, { "x-tinfoil-model": null }, { "x-tinfoil-seal": null },
+    { "x-tinfoil-enclave-url": `https://${replicas[1]}` }, { "x-tinfoil-cache-prefix": "plain-text" },
+  ];
+  for (const headers of invalidHeaders) expect((await f.handle(gatewayInput(replicas[0], headers))).status).toBe(400);
+  expect((await f.handle(gatewayInput("off-catalog.example"))).status).toBe(400);
+  expect((await f.handle(gatewayInput("catalog-down.example"))).status).toBe(503);
+  expect(holds).toBe(0);
+  expect(f.destinations).toEqual([]);
+});
+
+for (const receipt of ["header", "trailer", "absent"] as const) {
+  test(`gateway settles the 412 with ${receipt} receipt before admitting a separately funded retry`, async () => {
+    const zero = "prompt=0,completion=0,total=0,model=gpt-oss-120b,cost_usd=0";
+    const before = metrics.snapshot();
+    const attempts: string[] = [];
+    const settled: [string, number][] = [];
+    const received: http.IncomingHttpHeaders[] = [];
+    const f = await fixture((req, res) => {
+      received.push(req.headers);
+      if (req.headers["x-tinfoil-seal"] === replicas[0]) {
+        res.writeHead(412, {
+          "x-tinfoil-seal": replicas[1], "location": "https://ignored.example", "set-cookie": "canary",
+          ...(receipt === "header" ? { [usageHeader]: zero } : receipt === "trailer" ? { trailer: usageHeader } : {}),
+        });
+        if (receipt === "trailer") res.addTrailers({ [usageHeader]: zero });
+        res.end("private provider diagnostic");
+      } else {
+        res.writeHead(200, { [nonceHeader]: nonce, "content-type": "text/event-stream", trailer: usageHeader });
+        res.write(frame);
+        res.addTrailers({ [usageHeader]: report });
+        res.end();
+      }
+    }, { isReplica, ledger: local => ({ ...local,
+      openHold: (hash, amount, id) => { attempts.push(id); expect(amount).toBe(sealedHoldMicros()); return local.openHold(hash, amount, id); },
+      settleHold: (id, debit) => { settled.push([id, debit]); return local.settleHold(id, debit); },
+    }) });
+    const reroute = await f.handle(gatewayInput(replicas[0], {
+      "x-tinfoil-max-output-tokens": "9999999", "x-tinfoil-completion-count": "5", "x-tinfoil-request-usage-metrics": "false",
+      "x-tinfoil-cache-prefix": publicKey, cookie: "caller-cookie", "x-forwarded-host": "unused.example",
+    }));
+    expect(reroute.status).toBe(412);
+    expect(reroute.headers.get("x-tinfoil-seal")).toBe(replicas[1]);
+    for (const h of [usageHeader, nonceHeader, "location", "set-cookie"]) expect(reroute.headers.get(h)).toBeNull();
+    expect(await reroute.text()).toBe("");
+    expect(f.openHolds()).toBe(0);
+    expect(f.balance()).toEqual(f.hold);
+    expect(settled).toEqual([[attempts[0], 0]]);
+    expect(received[0]).toMatchObject({
+      authorization: `Bearer ${config.apiKey}`, "x-tinfoil-model": "gpt-oss-120b", "x-tinfoil-completion-count": "1",
+      "x-tinfoil-max-output-tokens": "1024", "x-tinfoil-request-usage-metrics": "true", "x-tinfoil-cache-prefix": publicKey,
+      "x-tinfoil-enclave-url": `https://${replicas[0]}`, "x-tinfoil-seal": replicas[0],
+    });
+    expect(received[0].cookie).toBeUndefined();
+    expect(received[0]["x-forwarded-host"]).toBeUndefined();
+    const reply = await f.handle(gatewayInput(replicas[1]));
+    expect(reply.status).toBe(200);
+    expect(Buffer.from(await reply.arrayBuffer())).toEqual(Buffer.from(frame));
+    expect(new Set(attempts).size).toBe(2);
+    expect(settled).toEqual([[attempts[0], 0], [attempts[1], actual]]);
+    expect(f.balance()).toBe(f.hold - actual);
+    expect(f.openHolds()).toEqual(0);
+    expect(f.destinations).toEqual(Array(2).fill("https://inference-gateway.tinfoil.sh" + path));
+    expect(sealedUsageSince(before)).toEqual({ dispatched: 2, reports: receipt === "absent" ? 1 : 2, micros: actual });
+    expect((metrics.snapshot().sealedRefunds.gateway_reroute ?? 0) - (before.sealedRefunds.gateway_reroute ?? 0)).toBe(Number(receipt === "absent"));
+  });
+}
+
+test("gateway masks oversized, same-host, off-catalog and conflicting-receipt reroutes", async () => {
+  const zero = "prompt=0,completion=0,total=0,model=gpt-oss-120b,cost_usd=0";
+  for (const [next, size, conflicting] of [
+    [replicas[1], 65_537, false], [replicas[0], 0, false], ["off-catalog.example", 0, false], [replicas[1], 0, true],
+  ] as const) {
+    const f = await fixture((_req, res) => {
+      res.writeHead(412, { "x-tinfoil-seal": next, ...(conflicting ? { [usageHeader]: zero, trailer: usageHeader } : {}) });
+      if (conflicting) res.addTrailers({ [usageHeader]: report });
+      res.end(Buffer.alloc(size));
+    }, { isReplica });
+    const reply = await f.handle(gatewayInput(replicas[0]));
+    expect(reply.status).toBe(conflicting ? 503 : 502);
+    expect(reply.headers.has("x-tinfoil-seal")).toBe(false);
+    expect(f.balance()).toBe(f.hold);
+    expect(f.openHolds()).toBe(0);
+    if (conflicting) expect((await f.handle(gatewayInput(replicas[1]))).status).toBe(503);
+    expect(f.destinations).toHaveLength(1);
+  }
+});
+
+test("a buffered gateway reply settles its header receipt and strips provider headers", async () => {
+  const before = metrics.snapshot();
+  const f = await fixture((_req, res) => {
+    res.writeHead(200, { [nonceHeader]: nonce, [usageHeader]: report, "x-tinfoil-seal": replicas[1], "set-cookie": "canary" });
+    res.end(frame);
+  }, { isReplica });
+  const reply = await f.handle(gatewayInput(replicas[0]));
+  expect(reply.status).toBe(200);
+  expect(reply.headers.get(nonceHeader)).toBe(nonce);
+  for (const name of [usageHeader, "x-tinfoil-seal", "set-cookie"]) expect(reply.headers.has(name)).toBe(false);
+  expect(Buffer.from(await reply.arrayBuffer())).toEqual(Buffer.from(frame));
+  expect(f.openHolds()).toBe(0);
+  expect(f.balance()).toBe(f.hold - actual);
+  expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: 1, micros: actual });
+});
+
+for (const reason of ["client_cancel", "timeout"] as const) {
+  test(`an interrupted gateway reroute refunds once on ${reason} without exposing a retry target`, async () => {
+    const gotHeaders = Promise.withResolvers<void>();
+    const before = metrics.snapshot().sealedRefunds;
+    const caller = new AbortController();
+    const settlements: number[] = [];
+    const f = await fixture((_req, res) => {
+      res.writeHead(412, { "x-tinfoil-seal": replicas[1], trailer: usageHeader });
+      res.write("still waiting for the receipt");
+    }, { isReplica, timeoutMs: reason === "timeout" ? 150 : 5_000, observeResponse: () => gotHeaders.resolve(),
+      ledger: local => ({ ...local, settleHold: (id, debit) => { settlements.push(debit); return local.settleHold(id, debit); } }),
+    });
+    const pending = f.handle(gatewayInput(replicas[0], {}, caller.signal));
+    await gotHeaders.promise;
+    if (reason === "client_cancel") caller.abort();
+    const reply = await pending;
+    expect(reply.status).toBeGreaterThanOrEqual(500);
+    expect(reply.headers.has("x-tinfoil-seal")).toBe(false);
+    expect(settlements).toEqual([0]);
+    expect(f.openHolds()).toBe(0);
+    expect(f.balance()).toBe(f.hold);
+    expect(metrics.snapshot().sealedRefunds[reason]).toBe((before[reason] ?? 0) + 1);
+  });
 }
 
 test("sealed chat forwards binary data, injects the provider key and owns upstream controls", async () => {

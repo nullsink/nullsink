@@ -28,6 +28,30 @@ go run ./cmd/verify-gateway
 
 The command reads [Tinfoil’s catalog](https://inference-gateway.tinfoil.sh/catalog) and asks the SDK to verify one replica for `gpt-oss-120b`. It checks that the attested configuration belongs to `tinfoil-inference/gpt-oss-120b` and prints the verified encryption key’s SHA-256 fingerprint. This check needs network access only. It sends no prompt, requires no API key and places no hold. The buffered chat example above continues to use the router.
 
+## Run a gateway chat on private staging
+
+Give the isolated staging relay its own capped `TINFOIL_API_KEY` and funded operator account. Set `TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH` to the lowercase SHA-256 digest of the operator’s nullsink key. This enables the gateway independently of the router pilot. Point the private HTTPS ingress at that relay for the following paths. Keep Caddy’s default disconnect propagation and the 32 MiB chat upload limit. The standard public ingress omits all three gateway paths.
+
+| Method | Private ingress path | Purpose |
+| --- | --- | --- |
+| GET | `/sealed-gateway/catalog` | Discover replicas for the pinned project |
+| GET | `/sealed-gateway/.well-known/tinfoil-attestation` | Fetch nonce-bound evidence for a listed replica |
+| POST | `/sealed-gateway/v1/chat/completions` | Reserve credit and forward sealed chat |
+| GET | `/balance` | Read the operator’s prepaid balance |
+
+Set `NULLSINK_STAGING_ORIGIN` to the private HTTPS origin and `NULLSINK_API_KEY` to the operator’s raw nullsink key on the client. Each command below submits a billable chat. Run one at a time when checking provider spend.
+
+```sh
+go run . -gateway          # buffered
+go run . -gateway -stream  # streamed
+```
+
+The client verifies the replica before sending the prompt. The relay authenticates both discovery requests locally and sends no credentials upstream for either read. For chat, it sends the ciphertext to Tinfoil’s fixed gateway with the provider key and selected replica. The relay sets the model, a maximum of 1,024 output tokens and one completion. Each forwarded POST has its own hold covering those limits and the full model context.
+
+The streaming example displays the reply as it arrives, then waits for HTTP end-of-stream before reading the balance. A provider can send its billing trailer after the SSE `[DONE]` event. A client that closes at that event can interrupt settlement.
+
+On a valid HTTP 412 reroute, the relay settles the first attempt before returning the new replica name. The replacement must appear in the model’s current catalog. The SDK verifies that replica and reseals the request. An attempt without a receipt can still incur provider cost after its hold is refunded. The relay counts a receipt-free reroute as `sealed-refund:gateway_reroute`. Compare the isolated provider key’s spend with relay debits for the same window and check the ledger for open holds. To disable the gateway, remove its operator key hash and gracefully restart the staging relay.
+
 ## Checking sealed pilot totals
 
 On the staging relay, read the proxy journal after a metrics flush.

@@ -79,11 +79,11 @@ func TestSealedChatExcludesAmbientOpenAISettings(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"choices":[]}`)
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 	}))
 	defer relay.Close()
 
-	if _, err := sealedChat(t.Context(), relay.Client(), relay.URL+"/sealed/v1/", operatorToken, "test"); err != nil {
+	if err := writeChat(t.Context(), io.Discard, relay.Client(), relay.URL+"/sealed/v1/", operatorToken, "test", false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -206,7 +206,7 @@ func TestSealedRelayWithRotatedKeyAndCorruptedReply(t *testing.T) {
 
 	// Positive hardware attestation needs a real enclave. Supply only the synthetic
 	// public key here and exercise the same real EHBP and OpenAI implementations.
-	chat := func(id *identity.Identity) (*openai.ChatCompletion, error) {
+	chat := func(id *identity.Identity) (string, error) {
 		t.Helper()
 		config, err := id.MarshalConfig()
 		if err != nil {
@@ -224,18 +224,20 @@ func TestSealedRelayWithRotatedKeyAndCorruptedReply(t *testing.T) {
 		})}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		return sealedChat(ctx, client, origin+"/sealed/v1/", operatorToken, prompt)
+		var reply strings.Builder
+		err = writeChat(ctx, &reply, client, origin+"/sealed/v1/", operatorToken, prompt, false)
+		return reply.String(), err
 	}
 
 	reply, err := chat(old)
 	var masked *openai.Error
-	if reply != nil || !errors.As(err, &masked) || masked.StatusCode != http.StatusBadGateway ||
+	if reply != "" || !errors.As(err, &masked) || masked.StatusCode != http.StatusBadGateway ||
 		providerStatus.Load() != http.StatusUnprocessableEntity || attempts.Load() != 1 || generations.Load() != 0 {
 		t.Fatalf("stale key: err=%v, provider status=%d, attempts=%d, generations=%d", err, providerStatus.Load(), attempts.Load(), generations.Load())
 	}
 	checkLedger(0, 1)
 	reply, err = chat(current) // Deliberate fresh-key attempt by the caller.
-	if err != nil || reply == nil || len(reply.Choices) != 1 || reply.Choices[0].Message.Content != answer ||
+	if err != nil || reply != answer+"\n" ||
 		attempts.Load() != 2 || generations.Load() != 1 {
 		t.Fatalf("fresh key: err=%v, attempts=%d, generations=%d", err, attempts.Load(), generations.Load())
 	}
@@ -243,7 +245,7 @@ func TestSealedRelayWithRotatedKeyAndCorruptedReply(t *testing.T) {
 
 	corrupt.Store(true)
 	reply, err = chat(current)
-	if reply != nil || !errors.Is(err, &protocol.Error{Code: protocol.AEADDecryptFailed}) ||
+	if reply != "" || !errors.Is(err, &protocol.Error{Code: protocol.AEADDecryptFailed}) ||
 		strings.Contains(err.Error(), answer) || attempts.Load() != 3 || generations.Load() != 2 {
 		t.Fatalf("corrupted reply: err=%v, attempts=%d, generations=%d", err, attempts.Load(), generations.Load())
 	}

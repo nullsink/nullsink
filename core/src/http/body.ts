@@ -6,6 +6,28 @@
 //
 import { deny } from "./errors";
 
+// Keep EHBP frames and signed evidence bytes intact. null means the upload or response exceeded the limit.
+export async function readBoundedBytes(input: Pick<Request, "body">, maxBytes: number): Promise<Buffer | null> {
+  if (!input.body) return Buffer.alloc(0);
+  const reader = input.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, bytes);
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // Count raw bytes, not decoded characters. Stop on the first over-limit chunk without retaining/decoding
 // it, and cancel the remaining upload. null means too large; read failures still propagate as failures.
 export async function readBoundedText(req: Request, maxBytes: number): Promise<string | null> {

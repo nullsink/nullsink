@@ -249,6 +249,10 @@ async function exerciseHealthyEdge(): Promise<void> {
   }
   got = await request(sealedChat + "/extra", { method: "POST" });
   expectResponse(got, 404, "not found\n", "sealed chat subpath uses the static fallback");
+  for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"], ["POST", "v1/chat/completions"]] as const) {
+    got = await request("/sealed-gateway/" + path, { method });
+    expectResponse(got, 404, "not found\n", `private gateway ${method} ${path} stays off the public edge`);
+  }
 
   // Every route must reach its configured trust domain without forwarding a client identity, including
   // a client-supplied XFF value and the address Caddy would otherwise add itself.
