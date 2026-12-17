@@ -12,7 +12,7 @@ function fixture(run: (context: {
   git: (...args: string[]) => string;
   edit: (path: string, transform: (text: string) => string) => void;
   amend: () => string;
-}) => void) {
+}) => void, subjects = ["fix: correct a price"]) {
   const dir = mkdtempSync(join(tmpdir(), "nullsink-release-gate-test-"));
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(["git", ...args], { cwd: dir,
@@ -38,7 +38,7 @@ function fixture(run: (context: {
     git("add", ".");
     git("commit", "-m", "chore: initial");
     git("tag", "v1.0.0");
-    git("commit", "--allow-empty", "-m", "fix: correct a price");
+    for (const subject of subjects) git("commit", "--allow-empty", "-m", subject);
     const base = git("rev-parse", "HEAD");
     git("switch", "-c", "release/main");
     const generation = Bun.spawnSync([process.execPath, ".gitlab/scripts/prepare-release.ts"], {
@@ -58,6 +58,26 @@ function fixture(run: (context: {
 }
 
 describe("generated release gate", () => {
+  test("a standalone price sync produces a patch under Maintenance", () => {
+    fixture(({ dir, base, head }) => {
+      const notes = readFileSync(join(dir, "CHANGELOG.md"), "utf8");
+      expect(notes).toContain("### Maintenance\n\n* **pricing:** sync prices from models.dev");
+      expect(notes).not.toContain("### Bug Fixes");
+      expect(verifyReleaseMetadata(dir, base, head, projectUrl)).toBe("1.0.1");
+    }, ["chore(pricing): sync prices from models.dev"]);
+  });
+
+  test("version bumps and price syncs stay separate from pricing fixes", () => {
+    fixture(({ dir, base, head }) => {
+      const notes = readFileSync(join(dir, "CHANGELOG.md"), "utf8");
+      expect(notes).toContain("### Bug Fixes\n\n* **pricing:** correct a rate");
+      const maintenance = notes.split("### Maintenance\n\n")[1];
+      expect(maintenance).toContain("**deps:** bump runtime");
+      expect(maintenance).toContain("**pricing:** sync prices");
+      expect(verifyReleaseMetadata(dir, base, head, projectUrl)).toBe("1.0.1");
+    }, ["chore(deps): bump runtime", "fix(pricing): correct a rate", "chore(pricing): sync prices"]);
+  });
+
   test("the CI entrypoint handles both new MRs and downstream bot refreshes, rejecting wrong context", () => {
     fixture(({ dir, head, git }) => {
       git("remote", "add", "origin", dir);

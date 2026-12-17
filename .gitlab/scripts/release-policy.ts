@@ -24,7 +24,10 @@ export function isChangelogCommit(commit: ReleaseCommit): boolean {
 export function releaseBump(commits: ReleaseCommit[], currentMajor: number): Bump | null {
   let bump: Bump | null = null;
   for (const commit of commits) {
-    if (!isChangelogCommit(commit) || !releaseTypes.has(commit.type)) continue;
+    // Price syncs and version bumps change what ships, even when they are the only maintenance.
+    const ships = releaseTypes.has(commit.type)
+      || (commit.type === "chore" && (commit.scope === "pricing" || commit.scope === "deps"));
+    if (!isChangelogCommit(commit) || !ships) continue;
     if (commit.breaking) bump = maxBump(bump, currentMajor === 0 ? "minor" : "major");
     else if (commit.type === "feat") bump = maxBump(bump, "minor");
     else bump = maxBump(bump, "patch");

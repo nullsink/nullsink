@@ -79,6 +79,7 @@ describe("GitLab release pipeline", () => {
     expect(syncPricesEnd).toBeGreaterThan(syncPricesStart);
     const syncPricesJob = workflow.slice(syncPricesStart, syncPricesEnd);
     expect(syncPricesJob).not.toContain("openssh-client python3 sqlite3");
+    expect(syncPricesJob).toContain('"bot/sync-prices" "chore(pricing): sync prices from models.dev"');
     expect(syncPricesJob).toContain("core/test/pricing.property.test.ts");
     expect(syncPricesJob).toContain("site/tests/models-contract.test.ts");
     expect(syncPricesJob).toContain("cd ../site");
