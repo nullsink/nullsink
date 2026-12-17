@@ -9,7 +9,9 @@ import { join } from "node:path";
 import { priceUsage } from "../src/cost";
 import { openDb } from "../src/ledger/db";
 import { hashToken } from "../src/ledger/hash";
-import { localMeteringLedger, type MeteringLedgerPort } from "../src/ledger/port";
+import { makeLedgerSocketClient } from "../src/ledger/client";
+import type { GatewayLedgerPort, MeteringLedgerPort } from "../src/ledger/port";
+import { createLedgerHandler } from "../src/ledger/server";
 import * as metrics from "../src/metrics";
 import { sealedHoldMicros } from "../src/sealed-pricing";
 import { makeSealedChat } from "../src/sealed-tinfoil";
@@ -81,9 +83,11 @@ function loopbackCert() {
   }
 }
 
+type FixtureLedger = MeteringLedgerPort & GatewayLedgerPort;
 async function fixture(serve: http.RequestListener, options: {
   credit?: number;
-  ledger?: (local: MeteringLedgerPort) => MeteringLedgerPort;
+  ledger?: (local: FixtureLedger) => FixtureLedger;
+  ceiling?: number;
   timeoutMs?: number;
   shutdownSignal?: AbortSignal;
   isReplica?: (host: string) => Promise<boolean>;
@@ -115,7 +119,13 @@ async function fixture(serve: http.RequestListener, options: {
   stores.push(store);
   const hold = sealedHoldMicros();
   store.credit(config.operatorKeyHash, options.credit ?? hold);
-  const local = localMeteringLedger(store);
+  if (options.isReplica) store.db.run("INSERT INTO gateway_allowance (singleton, ceiling) VALUES (1, ?)", [options.ceiling ?? 2]);
+  const handleLedger = createLedgerHandler(store);
+  const local = makeLedgerSocketClient({
+    path: "/unused", sessionId: crypto.randomUUID(), gateway: Boolean(options.isReplica),
+    fetch: (url, init) => handleLedger(new Request(url, init)),
+  });
+  await local.startSession();
   const balances = options.ledger?.(local) ?? local;
   const inflight = new Set<(reason?: "drain") => Promise<void>>();
   return {
@@ -123,6 +133,7 @@ async function fixture(serve: http.RequestListener, options: {
       ...(options.isReplica ? { route: "gateway" as const, isReplica: options.isReplica } : { route: "router" as const }),
       shutdownSignal: options.shutdownSignal }, dial),
     destinations, hold, inflight, balance: () => store.getBalance(config.operatorKeyHash),
+    allowance: () => store.db.query("SELECT * FROM gateway_allowance_status").get(),
     openHolds: () => store.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM holds").get()?.count,
   };
 }
@@ -145,7 +156,10 @@ for (const route of ["router", "gateway"] as const) {
       res.end(frame);
     }, {
       credit: 2 * sealedHoldMicros(), isReplica: route === "gateway" ? isReplica : undefined,
-      ledger: local => ({ ...local, openHold: (...args) => { holds++; return local.openHold(...args); } }),
+      ledger: local => ({ ...local,
+        openHold: (...args) => { holds++; return local.openHold(...args); },
+        openGatewayHold: (...args) => { holds++; return local.openGatewayHold(...args); },
+      }),
     });
     const send = (key: string) => f.handle(route === "gateway"
       ? gatewayInput(replicas[0], { [keyHeader]: key }) : input({ headers: { [keyHeader]: key } }));
@@ -176,7 +190,9 @@ test("gateway admission authenticates, binds both routing headers to the pilot c
       if (host === "catalog-down.example") throw new Error("unavailable");
       return isReplica(host);
     },
-    ledger: local => ({ ...local, openHold: (...args) => { holds++; return local.openHold(...args); } }),
+    ledger: local => ({ ...local,
+      openGatewayHold: (...args) => { holds++; return local.openGatewayHold(...args); },
+    }),
   });
   expect((await f.handle(gatewayInput(replicas[0], { authorization: null }))).status).toBe(401);
   expect(lookups).toBe(0);
@@ -224,8 +240,8 @@ for (const [receipt, replyType] of [
         res.end();
       }
     }, { isReplica, ledger: local => ({ ...local,
-      openHold: (hash, amount, id) => { attempts.push(id); expect(amount).toBe(sealedHoldMicros()); return local.openHold(hash, amount, id); },
-      settleHold: (id, debit) => { settled.push([id, debit]); return local.settleHold(id, debit); },
+      openGatewayHold: (hash, amount, id) => { attempts.push(id); expect(amount).toBe(sealedHoldMicros()); return local.openGatewayHold(hash, amount, id); },
+      settleGatewayHold: (id, debit, outcome) => { settled.push([id, debit]); return local.settleGatewayHold(id, debit, outcome); },
     }) });
     const reroute = await f.handle(gatewayInput(replicas[0], {
       [outputHeader]: "256",
@@ -252,6 +268,7 @@ for (const [receipt, replyType] of [
     expect(Buffer.from(await reply.arrayBuffer())).toEqual(Buffer.from(frame));
     expect(new Set(attempts).size).toBe(2);
     expect(settled).toEqual([[attempts[0], 0], [attempts[1], actual]]);
+    expect(f.allowance()).toMatchObject({ active: 0, unresolved: Number(receipt === "absent"), fault: 0 });
     expect(f.balance()).toBe(f.hold - actual);
     expect(f.openHolds()).toEqual(0);
     expect(f.destinations).toEqual(Array(2).fill("https://inference-gateway.tinfoil.sh" + path));
@@ -259,6 +276,63 @@ for (const [receipt, replyType] of [
     expect((metrics.snapshot().sealedRefunds.gateway_reroute ?? 0) - (before.sealedRefunds.gateway_reroute ?? 0)).toBe(Number(receipt === "absent"));
   });
 }
+
+test("two receipt-free reroutes consume both units even with enough credit for the next attempt", async () => {
+  const f = await fixture((req, res) => {
+    const next = req.headers["x-tinfoil-seal"] === replicas[0] ? replicas[1] : replicas[0];
+    res.writeHead(412, { "x-tinfoil-seal": next });
+    res.end();
+  }, { isReplica, ceiling: 2 });
+  for (const replica of replicas) {
+    expect((await f.handle(gatewayInput(replica))).status).toBe(412);
+    expect(f.balance()).toBe(f.hold);
+    expect(f.openHolds()).toBe(0);
+  }
+  const denied = await f.handle(gatewayInput(replicas[0]));
+  expect(denied.status).toBe(503);
+  expect(denied.headers.get("x-should-retry")).toBe("false");
+  expect(denied.headers.has("x-tinfoil-seal")).toBe(false);
+  expect(f.allowance()).toEqual({ ceiling: 2, remaining: 0, active: 0, unresolved: 2, fault: 0, rejected: 1 });
+  expect(f.balance()).toBe(f.hold);
+  expect(f.inflight.size).toBe(0);
+  expect(f.destinations).toHaveLength(2);
+});
+
+test("drain during admission settles only a confirmed hold and returns an unsent unit", async () => {
+  for (const blocked of [false, true]) {
+    const pending = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const shutdown = new AbortController();
+    const settlements: string[] = [];
+    const f = await fixture((_req, res) => res.end(), {
+      isReplica, shutdownSignal: shutdown.signal,
+      ledger: local => ({ ...local,
+        async openGatewayHold(...args) {
+          const result = blocked ? "blocked" : await local.openGatewayHold(...args);
+          pending.resolve();
+          await release.promise;
+          return result;
+        },
+        settleGatewayHold(id, amount, disposition) {
+          settlements.push(disposition);
+          return local.settleGatewayHold(id, amount, disposition);
+        },
+      }),
+    });
+    const result = f.handle(gatewayInput(replicas[0]));
+    await pending.promise;
+    shutdown.abort();
+    const drain = Promise.all([...f.inflight].map(fn => fn()));
+    release.resolve();
+    expect((await result).status).toBe(503);
+    await drain;
+    expect(settlements).toEqual(blocked ? [] : ["unsent"]);
+    expect(f.allowance()).toMatchObject({ remaining: 2, active: 0, unresolved: 0, fault: 0 });
+    expect(f.inflight.size).toBe(0);
+    expect(f.balance()).toBe(f.hold);
+    expect(f.destinations).toHaveLength(0);
+  }
+});
 
 test("concurrent gateway calls keep independent limits and reserve the full hold even at one token", async () => {
   const before = metrics.snapshot();
@@ -273,7 +347,7 @@ test("concurrent gateway calls keep independent limits and reserve the full hold
       [usageHeader]: `prompt=${prompt},completion=${limit},total=${prompt + Number(limit)}` });
     res.end(frame);
   }, { isReplica, credit: 2 * sealedHoldMicros(), ledger: local => ({ ...local,
-    openHold: (hash, amount, id) => { holds.push(amount); return local.openHold(hash, amount, id); },
+    openGatewayHold: (hash, amount, id) => { holds.push(amount); return local.openGatewayHold(hash, amount, id); },
   }) });
   await Promise.all(["1", "1024"].map(async limit => {
     const reply = await f.handle(gatewayInput(replicas[0], { [outputHeader]: limit }));
@@ -284,6 +358,7 @@ test("concurrent gateway calls keep independent limits and reserve the full hold
   expect(holds).toEqual([20_275, 20_275]);
   expect(f.openHolds()).toBe(0);
   expect(f.balance()).toBe(2 * f.hold - 620);
+  expect(f.allowance()).toMatchObject({ remaining: 2, active: 0, unresolved: 0 });
   expect(sealedUsageSince(before)).toEqual({ dispatched: 2, reports: 2, micros: 620 });
   expect(metrics.snapshot().sealedRefunds).toEqual(before.sealedRefunds);
 });
@@ -337,6 +412,7 @@ test("gateway settles once and pauses on conflicting, misplaced or over-limit re
     ["text/event-stream", report, [], 0, "9"],
     ["text/event-stream", undefined, [gatewayReport, gatewayReport], 0, "9"],
     ["text/event-stream", undefined, [report], 0, "9"],
+    ["application/json", "prompt=131072,completion=1,total=131073,model=gpt-oss-120b,cost_usd=0.0196614", [], 0],
     ["Text/Event-Stream; charset=utf-8", undefined, [gatewayReport, gatewayReport], actual],
     ["text/event-stream", undefined, [gatewayReport, "prompt=11,completion=3,total=14"], 0],
     ["text/event-stream", report, [gatewayReport], 0],
@@ -354,7 +430,7 @@ test("gateway settles once and pauses on conflicting, misplaced or over-limit re
       if (trailers.length) res.addTrailers({ [usageHeader]: [...trailers] });
       res.end();
     }, { isReplica, ledger: local => ({ ...local,
-      settleHold: (id, amount) => { settled.push(amount); return local.settleHold(id, amount); },
+      settleGatewayHold: (id, amount, outcome) => { settled.push(amount); return local.settleGatewayHold(id, amount, outcome); },
     }) });
     await (await f.handle(gatewayInput(replicas[0], { [outputHeader]: limit }))).arrayBuffer();
     expect(settled).toEqual([debit]);
@@ -362,6 +438,7 @@ test("gateway settles once and pauses on conflicting, misplaced or over-limit re
     expect(f.openHolds()).toBe(0);
     expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: Number(debit > 0), micros: debit });
     if (!debit) {
+      expect(f.allowance()).toMatchObject({ active: 0, unresolved: 1, fault: 1 });
       expect(metrics.snapshot().sealedRefunds.invalid_report).toBe((before.sealedRefunds.invalid_report ?? 0) + 1);
       expect((await f.handle(gatewayInput(replicas[1]))).status).toBe(503);
       expect(f.destinations).toHaveLength(1);
@@ -403,6 +480,7 @@ test("canceling a gateway response charges only a valid buffered receipt within 
     await reader.read();
     await reader.cancel();
     expect(f.openHolds()).toBe(0);
+    expect(f.allowance()).toMatchObject({ unresolved: Number(debit === 0), fault: Number(limit === "9") });
     expect(f.balance()).toBe(f.hold - debit);
   }
 });
@@ -417,7 +495,7 @@ for (const reason of ["client_cancel", "timeout"] as const) {
       res.writeHead(412, { "x-tinfoil-seal": replicas[1], trailer: usageHeader });
       res.write("still waiting for the receipt");
     }, { isReplica, timeoutMs: reason === "timeout" ? 150 : 5_000, observeResponse: () => gotHeaders.resolve(),
-      ledger: local => ({ ...local, settleHold: (id, debit) => { settlements.push(debit); return local.settleHold(id, debit); } }),
+      ledger: local => ({ ...local, settleGatewayHold: (id, debit, outcome) => { settlements.push(debit); return local.settleGatewayHold(id, debit, outcome); } }),
     });
     const pending = f.handle(gatewayInput(replicas[0], {}, caller.signal));
     await gotHeaders.promise;
@@ -839,7 +917,8 @@ test("a socket reset before the final trailer releases the hold once", async () 
 
 for (const parsedTrailer of [true, false]) {
   const scenario = parsedTrailer ? "with a parsed receipt trailer" : "after a partial frame stream without a receipt";
-  test(`downstream cancellation before EOF ${scenario} settles once`, async () => {
+  test.each(["router", "gateway"])(`%s cancellation before EOF ${scenario} settles once`, async route => {
+    const gateway = route === "gateway";
     const before = metrics.snapshot();
     const closed = Promise.withResolvers<void>();
     const settlements: { debit: number; confirmed: boolean }[] = [];
@@ -851,9 +930,15 @@ for (const parsedTrailer of [true, false]) {
       res.writeHead(200, { [nonceHeader]: nonce, "content-type": "text/event-stream", trailer: usageHeader });
       res.write(frame);
     }, {
+      isReplica: gateway ? isReplica : undefined,
       observeResponse: res => { incoming = res; },
       ledger: local => ({
         ...local,
+        async settleGatewayHold(id, debit, disposition) {
+          const confirmed = await local.settleGatewayHold(id, debit, disposition);
+          settlements.push({ debit, confirmed });
+          return confirmed;
+        },
         async settleHold(id, debit) {
           const confirmed = await local.settleHold(id, debit);
           settlements.push({ debit, confirmed });
@@ -861,7 +946,7 @@ for (const parsedTrailer of [true, false]) {
         },
       }),
     });
-    const response = await f.handle(input());
+    const response = await f.handle(gateway ? gatewayInput(replicas[0]) : input());
     expect(response.status).toBe(200);
     const reader = response.body!.getReader();
     if (parsedTrailer) {
@@ -887,7 +972,9 @@ for (const parsedTrailer of [true, false]) {
     expect(f.balance()).toBe(f.hold - debit);
     expect(f.openHolds()).toBe(0);
     expect(f.inflight.size).toBe(0);
-    expect(f.destinations).toEqual([router + path]);
+    expect(f.destinations).toHaveLength(1);
+    if (gateway) expect(f.allowance()).toMatchObject({ active: 0, unresolved: Number(!parsedTrailer), fault: 0 });
+    else expect(f.destinations).toEqual([router + path]);
     const after = metrics.snapshot();
     expect(after.billingEvidence.reported).toEqual({
       count: before.billingEvidence.reported.count + Number(parsedTrailer),
@@ -899,16 +986,18 @@ for (const parsedTrailer of [true, false]) {
   });
 }
 
-test("cancelling a slow reader after a receipt-free success is fully received pauses admission", async () => {
+test.each(["router", "gateway"])("a slow %s reader cancelling after a receipt-free success pauses admission", async route => {
+  const gateway = route === "gateway";
+  const request = () => gateway ? gatewayInput(replicas[0]) : input();
   let provider!: http.ServerResponse;
   let incoming!: http.IncomingMessage;
   const f = await fixture((_req, res) => {
     provider = res;
     res.writeHead(200, { [nonceHeader]: nonce });
     res.write(frame);
-  }, { observeResponse: res => { incoming = res; } });
+  }, { isReplica: gateway ? isReplica : undefined, observeResponse: res => { incoming = res; } });
   const before = metrics.snapshot().sealedRefunds;
-  const response = await f.handle(input());
+  const response = await f.handle(request());
   const received = Promise.withResolvers<void>();
   incoming.on("readable", () => { if (incoming.complete) received.resolve(); });
   provider.end(frame);
@@ -919,8 +1008,30 @@ test("cancelling a slow reader after a receipt-free success is fully received pa
   expect(metrics.snapshot().sealedRefunds).toEqual({ ...before, missing_report: (before.missing_report ?? 0) + 1 });
   expect(f.balance()).toBe(f.hold);
   expect(f.inflight.size).toBe(0);
-  expect((await f.handle(input())).status).toBe(503);
-  expect(f.destinations).toEqual([router + path]);
+  expect((await f.handle(request())).status).toBe(503);
+  expect(f.destinations).toHaveLength(1);
+  if (gateway) expect(f.allowance()).toMatchObject({ active: 0, unresolved: 1, fault: 1 });
+  else expect(f.destinations).toEqual([router + path]);
+});
+
+test("cancellation between a complete gateway response and the awaiting handler still records a fault", async () => {
+  const caller = new AbortController();
+  const f = await fixture((_req, res) => {
+    res.writeHead(200, { [nonceHeader]: nonce, "content-length": "0" });
+    res.end();
+  }, {
+    isReplica,
+    observeResponse: incoming => {
+      // Model the parser completing in this turn, then abort ahead of the response promise continuation.
+      incoming.complete = true;
+      queueMicrotask(() => caller.abort());
+    },
+  });
+  const response = await f.handle(gatewayInput(replicas[0], {}, caller.signal));
+  await response.arrayBuffer().catch(() => {});
+  await Promise.all([...f.inflight].map(fn => fn()));
+  expect(f.balance()).toBe(f.hold);
+  expect(f.allowance()).toMatchObject({ active: 0, unresolved: 1, fault: 1 });
 });
 
 test("a failed drain refund stays registered until a confirmed retry; counters record it once", async () => {

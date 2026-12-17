@@ -40,12 +40,17 @@ if (role === "state") {
     } },
   });
   console.log(JSON.stringify({ ready: true }));
-} else if (role === "relay") {
+} else if (role === "relay" || role === "gateway") {
+  const gateway = role === "gateway";
+  const mount = gateway ? "/sealed-gateway" : "/sealed";
   const [providerPort, operatorKey, listenPort = "0", providerKey = "sealed-chaos-provider"] = args;
   if (!operatorKey) throw new Error("expected funded operator key");
-  const balances = makeLedgerSocketClient({ path, sessionId: crypto.randomUUID() });
+  const balances = makeLedgerSocketClient({ path, sessionId: crypto.randomUUID(), gateway });
   const { recoveredHolds, recoveredMicros } = await balances.startSession();
   const chat = makeSealedChat({
+    ...(gateway
+      ? { route: "gateway" as const, isReplica: async (host: string) => host === "replica.test" }
+      : { route: "router" as const }),
     apiKey: providerKey, operatorKeyHash: hashToken(operatorKey), balances, inflight: new Set(),
     maxBodyBytes: 32 * 1024 * 1024, timeoutMs: 30_000,
   }, (url, options, callback) => http.request({
@@ -55,7 +60,7 @@ if (role === "state") {
     hostname: "127.0.0.1", port: Number(listenPort),
     fetch(req) {
       const path = new URL(req.url).pathname;
-      if (req.method === "POST" && path === "/sealed/v1/chat/completions") return chat(req);
+      if (req.method === "POST" && path === mount + "/v1/chat/completions") return chat(req);
       if (req.method === "GET" && path === "/healthz") return new Response("ok");
       return new Response(null, { status: 404 });
     },

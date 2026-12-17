@@ -90,6 +90,10 @@ test("sealed startup validates before ledger takeover and ordinary Tinfoil can b
       expect(await new Response(candidate.stderr).text()).toContain("Sealed chat requires");
       expect(await serving.getBalance(hash)).toBe(600);
     }
+    // Valid credentials alone do not authorize taking over a ledger without an allowance.
+    const uninitialized = spawn(PROXY, { ...env, TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: hash });
+    expect(await uninitialized.exited).toBe(1);
+    expect(await serving.getBalance(hash)).toBe(600);
     expect(await serving.settleHold(holdId, 125)).toBe(true);
     expect(await serving.getBalance(hash)).toBe(875);
 
@@ -163,6 +167,11 @@ test("a credited token completes one metered request across all three processes"
   expect(seed.tryAddOrder({ rail: "monero", order_index: 1, address: "8waiting", hash: hashToken("waiting-order"),
     expected_atomic: 1_000_000, credit_micros: 2_000_000, received_atomic: 0, created_at: Date.now(), rate_usd: 150 }, 1_000)).toBe(true);
   seed.db.close();
+
+  // Even a fully consumed gateway allowance must leave ordinary metering and payments available.
+  const pilot = openDb(balancesDb);
+  pilot.db.run("INSERT INTO gateway_allowance (singleton, ceiling, used) VALUES (1, 2, 2)");
+  pilot.db.close();
 
   const [proxyPort, paymentsPort] = freePortPair();
 
@@ -256,6 +265,7 @@ test("a credited token completes one metered request across all three processes"
       ledger.query<{ balance: number }, [string]>("SELECT balance FROM tokens WHERE hash = ?").get(hashToken(token)),
     ).toEqual({ balance: expectedBalance });
     expect(ledger.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM holds").get()).toEqual({ n: 0 });
+    expect(ledger.query("SELECT used, rejected FROM gateway_allowance").get()).toEqual({ used: 2, rejected: 0 });
   } finally {
     ledger.close();
   }

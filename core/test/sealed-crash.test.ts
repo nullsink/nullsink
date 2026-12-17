@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { openDb } from "../src/ledger/db";
 import { hashToken } from "../src/ledger/hash";
 import { sealedHoldMicros } from "../src/sealed-pricing";
 
@@ -54,8 +55,8 @@ async function ledger(seed = "", fault = "") {
   return service;
 }
 
-async function relay(providerPort: number) {
-  const service = child("relay", String(providerPort), token);
+async function relay(providerPort: number, gateway = false) {
+  const service = child(gateway ? "gateway" : "relay", String(providerPort), token);
   const ready = await service.message();
   return { ...service, ...ready as { port: number; recoveredHolds: number; recoveredMicros: number } };
 }
@@ -85,34 +86,58 @@ function provider() {
   return { port: server.port!, arrived: arrived.promise, reply: reply.resolve, calls: () => calls };
 }
 
-function chat(port: number) {
-  return fetch(`http://127.0.0.1:${port}/sealed/v1/chat/completions`, {
+function chat(port: number, gateway = false) {
+  const mount = gateway ? "/sealed-gateway" : "/sealed";
+  return fetch(`http://127.0.0.1:${port}${mount}/v1/chat/completions`, {
     method: "POST", body: frame, signal: AbortSignal.timeout(10_000),
     headers: { authorization: `Bearer ${token}`, "ehbp-encapsulated-key": "ab".repeat(32),
-      "x-tinfoil-enclave-url": "https://inference.tinfoil.sh" },
+      "x-tinfoil-enclave-url": gateway ? "https://replica.test" : "https://inference.tinfoil.sh",
+      ...(gateway ? { "x-tinfoil-seal": "replica.test", "x-tinfoil-model": "gpt-oss-120b", "x-nullsink-max-output-tokens": "32" } : {}) },
   });
 }
 
-test("killing a sealed relay with an open hold restores the credit once on the next boot", async () => {
+test.each(["router", "gateway"])("killing the %s relay refunds once without restoring uncertain capacity", async route => {
+  const gateway = route === "gateway";
+  if (gateway) {
+    const { db } = openDb(join(dir, "balances.db"));
+    db.run("INSERT INTO gateway_allowance (singleton, ceiling) VALUES (1, 1)");
+    db.close();
+  }
   const upstream = provider();
   const firstLedger = await ledger(token);
-  const firstRelay = await relay(upstream.port);
-  const status = chat(firstRelay.port).then(res => res.status, () => 0);
+  const firstRelay = await relay(upstream.port, gateway);
+  const status = chat(firstRelay.port, gateway).then(res => res.status, () => 0);
   await upstream.arrived;
   const reserved = { balance: startingBalance - sealedHoldMicros(), holds: 1, settled: 0 };
   expect(state()).toEqual(reserved);
 
   await firstRelay.kill();
+  expect(await firstRelay.exited).toBe("SIGKILL");
   await firstLedger.kill();
+  expect(await firstLedger.exited).toBe("SIGKILL");
   expect(await status).toBe(0);
   expect(state()).toEqual(reserved);
   await ledger();
-  const secondRelay = await relay(upstream.port);
+  const secondRelay = await relay(upstream.port, gateway);
   expect([secondRelay.recoveredHolds, secondRelay.recoveredMicros]).toEqual([1, sealedHoldMicros()]);
   expect(state()).toEqual({ balance: startingBalance, holds: 0, settled: 0 });
 
   await secondRelay.kill();
-  expect((await relay(upstream.port)).recoveredHolds).toBe(0);
+  const thirdRelay = await relay(upstream.port, gateway);
+  expect(thirdRelay.recoveredHolds).toBe(0);
+  if (gateway) {
+    upstream.reply(); // A mistaken second dispatch should fail the assertion without waiting for timeout.
+    const denied = await chat(thirdRelay.port, gateway);
+    expect(denied.status).toBe(503);
+    expect(denied.headers.get("x-should-retry")).toBe("false");
+    const db = new Database(join(dir, "balances.db"), { readonly: true });
+    try {
+      expect(db.query("SELECT active, unresolved, remaining, rejected FROM gateway_allowance_status").get())
+        .toEqual({ active: 0, unresolved: 1, remaining: 0, rejected: 1 });
+    } finally {
+      db.close();
+    }
+  }
   expect(state()).toEqual({ balance: startingBalance, holds: 0, settled: 0 });
   expect(upstream.calls()).toBe(1);
 }, 15_000);

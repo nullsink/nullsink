@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openDb } from "../src/ledger/db";
 
 const RESTORE = fileURLToPath(new URL("../deploy/restore.sh", import.meta.url));
 const HASH = "a".repeat(64);
@@ -32,7 +33,7 @@ type OutboxRow = {
   ackedAt: number | null;
 };
 
-function artifact(rows: OutboxRow[]): string {
+function artifact(rows: OutboxRow[], withGateway = false): string {
   const dir = mkdtempSync(join(tmpdir(), "nullsink-restore-test-"));
   workdirs.push(dir);
 
@@ -50,12 +51,17 @@ function artifact(rows: OutboxRow[]): string {
   for (const row of rows) insert.run(row.key, row.hash, row.micros, row.ackedAt);
   pending.close();
 
-  const balances = new Database(join(dir, "balances.db"));
-  balances.run(`CREATE TABLE applied_orders (
-    order_id   TEXT PRIMARY KEY,
-    applied_at INTEGER NOT NULL
-  )`);
-  balances.close();
+  const ledgerPath = join(dir, "balances.db");
+  if (withGateway) {
+    const ledger = openDb(ledgerPath);
+    ledger.db.run("INSERT INTO gateway_allowance (singleton, ceiling, used, rejected) VALUES (1, 6, 4, 3)");
+    ledger.credit(HASH, 20_275);
+    ledger.db.close();
+  } else {
+    const balances = new Database(ledgerPath);
+    balances.run("CREATE TABLE applied_orders (order_id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)");
+    balances.close();
+  }
 
   const tar = join(dir, "backup.tar");
   const packed = Bun.spawnSync({
@@ -147,7 +153,7 @@ test("restore rejects links and archive members over the configured size ceiling
   expect(oversizedResult.stderr.toString()).toContain("exceeds RESTORE_MAX_MEMBER_BYTES");
 });
 
-test("restore applies a matched pair to explicit, separate state directories", () => {
+function applyArtifact(backup: string) {
   const root = mkdtempSync(join(tmpdir(), "nullsink-restore-apply-test-"));
   workdirs.push(root);
   const balancesDir = join(root, "proxy-state");
@@ -180,7 +186,7 @@ test("restore applies a matched pair to explicit, separate state directories", (
   const user = Bun.spawnSync(["id", "-un"]).stdout.toString().trim();
   const group = Bun.spawnSync(["id", "-gn"]).stdout.toString().trim();
   const result = Bun.spawnSync({
-    cmd: ["bash", RESTORE, "--apply", artifact([])],
+    cmd: ["bash", RESTORE, "--apply", backup],
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
@@ -194,7 +200,11 @@ test("restore applies a matched pair to explicit, separate state directories", (
   });
   const output = result.stdout.toString() + result.stderr.toString();
   expect(result.exitCode, output).toBe(0);
+  return { balancesPath, pendingPath, systemctlLog };
+}
 
+test("restore applies a matched pair to explicit, separate state directories", () => {
+  const { balancesPath, pendingPath, systemctlLog } = applyArtifact(artifact([]));
   expect(existsSync(`${balancesPath}.prerestore`)).toBe(true);
   expect(existsSync(`${pendingPath}.prerestore`)).toBe(true);
   expect(new Database(`${balancesPath}.prerestore`, { readonly: true }).query("SELECT value FROM sentinel").get()).toEqual({
@@ -214,4 +224,21 @@ test("restore applies a matched pair to explicit, separate state directories", (
   expect(readFileSync(systemctlLog, "utf8")).toBe(
     "stop nullsink-payments nullsink-proxy nullsink-ledger\nstart nullsink-ledger nullsink-proxy nullsink-payments\n",
   );
+});
+
+test("restoring a WAL ledger pauses the gateway and preserves its allowance totals", () => {
+  const backup = artifact([], true);
+  const dry = dryRunArtifact(backup);
+  expect(dry.exitCode, dry.stderr.toString()).toBe(0);
+
+  const { balancesPath } = applyArtifact(backup);
+  const ledger = openDb(balancesPath);
+  expect(ledger.db.query("SELECT * FROM gateway_allowance").all()).toEqual([
+    { singleton: 1, ceiling: 6, used: 4, fault: 1, rejected: 3 },
+  ]);
+  const session = crypto.randomUUID();
+  expect(ledger.beginSession(session, 1, true).outcome).toBe("started");
+  expect(ledger.openSessionHold(session, HASH, 20_275, crypto.randomUUID(), 2, true)).toBe("gateway_blocked");
+  expect(ledger.getBalance(HASH)).toBe(20_275);
+  ledger.db.close();
 });

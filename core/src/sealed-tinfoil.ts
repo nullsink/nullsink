@@ -2,7 +2,8 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { readBoundedBytes } from "./http/body";
 import { denyApi } from "./http/errors";
-import type { MeteringLedgerPort } from "./ledger/port";
+import type { GatewayLedgerPort, MeteringLedgerPort } from "./ledger/port";
+import type { GatewayDisposition } from "./ledger/wire";
 import * as log from "./log";
 import * as metrics from "./metrics";
 import { GATEWAY_ORIGIN, makeSealedOperatorAuth } from "./sealed-gateway";
@@ -23,14 +24,16 @@ type SealedChatConfig = {
   apiKey: string;
   maxBodyBytes: number;
   timeoutMs: number;
-  balances: MeteringLedgerPort;
   inflight: Set<(reason?: "drain") => Promise<void>>;
   shutdownSignal?: AbortSignal;
-} & ({ route?: "router"; isReplica?: never } | { route: "gateway"; isReplica: (host: string) => Promise<boolean> });
+} & (
+  | { route?: "router"; balances: MeteringLedgerPort; isReplica?: never }
+  | { route: "gateway"; balances: GatewayLedgerPort; isReplica: (host: string) => Promise<boolean> }
+);
 type OpenRequest = (url: URL, options: RequestOptions, onResponse: (res: IncomingMessage) => void) => ClientRequest;
 type TerminalCause = Exclude<metrics.SealedRefundReason, "invalid_report">;
 type ChatHold = { id: string; amount: number; maxOutput: number; unavailable: () => boolean; pause: () => void };
-type Decision = { debit: number; reported: boolean; duplicateTrailer?: boolean; refund?: metrics.SealedRefundReason; diagnostic?: string };
+type Decision = { debit: number; disposition: GatewayDisposition; duplicateTrailer?: boolean; refund?: metrics.SealedRefundReason; diagnostic?: string };
 
 // Inspect individual HTTP fields. Joining repeated reports could turn conflicting evidence into one charge.
 function usageFields(fields: string[] = []): string[] {
@@ -42,6 +45,8 @@ function usageFields(fields: string[] = []): string[] {
 }
 
 function responseNonce(res: IncomingMessage): string | undefined {
+  const status = res.statusCode ?? 0;
+  if (status < 200 || status > 599 || (status >= 300 && status < 400) || status === 204 || status === 205) return;
   const nonce = res.headers["ehbp-response-nonce"];
   if (typeof nonce === "string" && HEX_32_BYTES.test(nonce) && (res.headers["content-encoding"] ?? "identity") === "identity") {
     return nonce;
@@ -72,10 +77,13 @@ function priceReport(headers: string[], trailers: string[], res: IncomingMessage
     const shape = "shape" in report ? ` shape=${report.shape}` : "";
     const diagnostic = `reason=${report.reason}${field}${shape} headers=${headers.length} trailers=${trailers.length}` +
       ` empty_headers=${headers.filter(value => !value.trim()).length} empty_trailers=${trailers.filter(value => !value.trim()).length}`;
-    return { debit: 0, reported: false, refund: "invalid_report", diagnostic };
+    return { debit: 0, disposition: "fault", refund: "invalid_report", diagnostic };
   }
-  if (report.exceedsLimits || report.micros > hold.amount) hold.pause();
-  return { debit: Math.min(hold.amount, report.micros), reported: true, duplicateTrailer };
+  if (report.exceedsLimits || report.micros > hold.amount) {
+    hold.pause();
+    if (gateway) return { debit: 0, disposition: "fault", refund: "invalid_report", diagnostic: "reason=outside_limits" };
+  }
+  return { debit: Math.min(hold.amount, report.micros), disposition: "reported", duplicateTrailer };
 }
 
 // EHBP prefixes each ciphertext chunk with a 4-byte length. Empty writes are allowed,
@@ -172,13 +180,14 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
   let upstream: IncomingMessage | undefined;
   let headerDecision: Decision | undefined;
   let dispatched = false;
-  let acceptedSuccess = false;
   let decision: Decision | undefined;
   let attempt: Promise<void> | undefined;
   let failed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const reservation = config.balances.openHold(config.operatorKeyHash, hold.amount, hold.id);
-  let opened = false;
+  const reservation = config.route === "gateway"
+    ? config.balances.openGatewayHold(config.operatorKeyHash, hold.amount, hold.id)
+    : config.balances.openHold(config.operatorKeyHash, hold.amount, hold.id);
+  let opened: boolean | "blocked" = false;
 
   // Freeze the decision before any await. EOF, disconnect and shutdown can all race the ledger reply.
   // A later drain retries an uncertain mutation with exactly the same hold ID and debit.
@@ -192,19 +201,26 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
       } else {
         // Router rejections are free. The gateway's billing on error and reroute is unqualified.
         const uncertain = dispatched && (config.route === "gateway" || (upstream?.statusCode ?? 0) < 300);
-        // A slow downstream can cancel after the HTTP parser received the entire accepted response.
-        // Its missing receipt is conclusive even when the reader hasn't pulled EOF.
-        const reason = acceptedSuccess && upstream?.complete ? "missing_report" : cause;
-        decision = headerDecision ?? { debit: 0, reported: false, refund: uncertain ? reason : undefined };
+        // Cancellation can run between the parser completing a reply and the awaiting handler resuming.
+        // Use the parser's current state even if the downstream reader never pulled EOF.
+        const completeSuccess = upstream?.complete && (upstream.statusCode ?? 0) < 300 && responseNonce(upstream);
+        const reason = completeSuccess ? "missing_report" : cause;
+        decision = headerDecision ?? {
+          debit: 0, refund: uncertain ? reason : undefined,
+          disposition: !dispatched ? "unsent" : reason === "missing_report" ? "fault" : "unresolved",
+        };
         if (decision.refund === "missing_report") hold.pause();
       }
     }
     if (!attempt || (retry && failed)) {
-      const { debit, reported, duplicateTrailer, refund, diagnostic } = decision;
+      const { debit, disposition, duplicateTrailer, refund, diagnostic } = decision;
       failed = false;
       attempt = (async () => {
-        if (!await config.balances.settleHold(hold.id, debit)) throw new Error("sealed hold settlement unconfirmed");
-        if (reported) metrics.recordSealedReported(debit);
+        const settled = config.route === "gateway"
+          ? await config.balances.settleGatewayHold(hold.id, debit, disposition)
+          : await config.balances.settleHold(hold.id, debit);
+        if (!settled) throw new Error("sealed hold settlement unconfirmed");
+        if (disposition === "reported") metrics.recordSealedReported(debit);
         if (duplicateTrailer) metrics.recordSealedDuplicateTrailerPair();
         if (refund) metrics.recordSealedRefund(refund);
         if (diagnostic) log.warn("bill", `sealed usage rejected ${diagnostic}`);
@@ -226,15 +242,16 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
   // Include a pending reservation in the drain snapshot. Once confirmed it can be refunded by the same
   // idempotent settlement path as a call that has already reached the provider.
   const drain = async () => {
-    if (opened || await reservation) await cancel("shutdown", true);
+    if (opened === true || await reservation === true) await cancel("shutdown", true);
   };
   const onCancel = () => { void cancel("client_cancel").catch(() => {}); };
   config.inflight.add(drain);
   try {
     opened = await reservation;
   } finally {
-    if (!opened) config.inflight.delete(drain);
+    if (opened !== true) config.inflight.delete(drain);
   }
+  if (opened === "blocked") return denyApi(provider, 503, "sealed_pilot_unavailable");
   if (!opened) {
     return await config.balances.getBalance(config.operatorKeyHash) === null
       ? denyApi(provider, 401, "invalid_token")
@@ -307,12 +324,11 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
     return new Response(null, { status, headers: { "x-tinfoil-seal": next, "cache-control": "no-store", "x-should-retry": "false" } });
   }
   const nonce = responseNonce(response);
-  if (status < 200 || status > 599 || (status >= 300 && status < 400) || status === 204 || status === 205 || !nonce) {
+  if (!nonce) {
     await cancel("upstream_error");
     return denyApi(provider, 502, "invalid_sealed_response");
   }
-  acceptedSuccess = status < 300;
-  const complete = () => finish(acceptedSuccess && response.complete ? "missing_report" : "upstream_error");
+  const complete = () => finish("upstream_error");
   response.once("close", () => { void complete().catch(() => {}); });
   const chunks = response[Symbol.asyncIterator]();
   const stream = new ReadableStream<Uint8Array>({

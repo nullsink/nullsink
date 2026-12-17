@@ -133,6 +133,7 @@ const sessionId = randomUUID();
 const balances = makeLedgerSocketClient({
   path: LEDGER_SOCK,
   sessionId,
+  gateway: Boolean(gatewayOperatorHash),
   fatal(error: FatalLedgerError): never {
     log.error("ledger", error.message);
     process.exit(1);
