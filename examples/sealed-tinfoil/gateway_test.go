@@ -13,6 +13,8 @@ import (
 	"testing/iotest"
 	"testing/synctest"
 
+	ehbp "github.com/tinfoilsh/encrypted-http-body-protocol/client"
+	"github.com/tinfoilsh/encrypted-http-body-protocol/identity"
 	"github.com/tinfoilsh/tinfoil-go"
 )
 
@@ -52,7 +54,7 @@ func TestGatewayChecksEvidenceAtStagingBeforeChat(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	http.DefaultTransport = gatewayMetadataAuth{host: mount.Host, key: operatorToken, next: fixture}
+	http.DefaultTransport = &gatewayTransport{host: mount.Host, key: operatorToken, next: fixture}
 	client, err := newGatewayHTTPClient(t.Context(), testMount)
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +224,7 @@ func TestGatewayMetadataAuthScope(t *testing.T) {
 		if tt.host != "" {
 			r.Host = tt.host
 		}
-		auth := gatewayMetadataAuth{"stage.example", operatorToken, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		auth := &gatewayTransport{host: "stage.example", key: operatorToken, next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if r.Header.Get("Authorization") != "" {
 				t.Errorf("credential on %s %s", tt.method, tt.target)
 			}
@@ -233,12 +235,113 @@ func TestGatewayMetadataAuthScope(t *testing.T) {
 		}
 	}
 	var calls int
-	client := &http.Client{Transport: gatewayMetadataAuth{"stage.example", operatorToken, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: &gatewayTransport{host: "stage.example", key: operatorToken, next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
 		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"https://other.example" + path}}, Body: http.NoBody}, nil
 	})}}
 	if _, err := client.Get("https://stage.example" + path); err == nil || calls != 1 {
 		t.Errorf("expected redirect rejection at staging, calls=%d err=%v", calls, err)
+	}
+}
+
+func TestGatewayStopsAtSecondSealedReroute(t *testing.T) {
+	const other = "gpt-oss-120b-inf7-3.tinfoil.containers.tinfoil.dev"
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	var calls int
+	var firstKey string
+	http.DefaultTransport = &gatewayTransport{host: "stage.example", next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		calls++
+		key := r.Header.Get("Ehbp-Encapsulated-Key")
+		if key == "" || key == firstKey || r.Header.Get("X-Nullsink-Max-Output-Tokens") != "32" {
+			t.Fatal("expected a freshly sealed request with the original limit")
+		}
+		firstKey = key
+		next := other
+		if calls == 2 {
+			next = testHost
+		}
+		return &http.Response{StatusCode: 412, Header: http.Header{"X-Tinfoil-Seal": {next}}, Body: http.NoBody}, nil
+	})}
+	// Stand in for the SDK's verified replica selection. Exercise real EHBP
+	// and its outbound transport without contacting an enclave.
+	for i, host := range []string{testHost, other, testHost} {
+		id, err := identity.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := id.MarshalConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := ehbp.NewTransportWithConfig(testMount, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := http.NewRequest("POST", testMount+"/v1/chat/completions", strings.NewReader("{}"))
+		r.Header.Set("X-Tinfoil-Seal", host)
+		r.Header.Set("X-Nullsink-Max-Output-Tokens", "32")
+		res, err := sealed.RoundTrip(r)
+		if i == 0 {
+			if err != nil || res.StatusCode != 412 || res.Header.Get("X-Tinfoil-Seal") != other {
+				t.Fatalf("first reroute failed: %v", err)
+			}
+			res.Body.Close()
+		} else if err == nil || res != nil || calls != 2 {
+			t.Fatalf("attempt %d, calls=%d, err=%v", i+1, calls, err)
+		}
+	}
+}
+
+func TestGatewayReplacementRequiresNamedReplica(t *testing.T) {
+	const other = "gpt-oss-120b-inf7-3.tinfoil.containers.tinfoil.dev"
+	for _, tt := range []struct {
+		name                 string
+		status               int
+		targets              []string
+		retry                string
+		wantFirst, wantRetry int // Zero means the transport must refuse the attempt.
+	}{
+		{"replacement succeeds", 412, []string{other}, other, 412, 200},
+		{"different target", 412, []string{other}, testHost, 412, 0},
+		{"same replica", 412, []string{testHost}, testHost, 0, 0},
+		{"no target", 412, nil, other, 0, 0},
+		{"duplicate target", 412, []string{other, other}, other, 0, 0},
+		{"key rejection replay", 422, []string{other}, other, 422, 0},
+		{"completed request", 200, []string{other}, other, 200, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			transport := &gatewayTransport{host: "stage.example", next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					return &http.Response{StatusCode: tt.status, Header: http.Header{"X-Tinfoil-Seal": tt.targets}, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			})}
+			check := func(host string, want int) {
+				t.Helper()
+				r, _ := http.NewRequest("POST", testMount+"/v1/chat/completions", http.NoBody)
+				r.Header.Set("X-Tinfoil-Seal", host)
+				res, err := transport.RoundTrip(r)
+				if want == 0 {
+					if err == nil || res != nil {
+						t.Fatal("expected transport refusal")
+					}
+					return
+				}
+				if err != nil || res.StatusCode != want {
+					t.Fatalf("expected HTTP %d, got response %v, err=%v", want, res, err)
+				}
+				res.Body.Close()
+			}
+			check(testHost, tt.wantFirst)
+			check(tt.retry, tt.wantRetry)
+			if (tt.wantRetry == 0 && calls != 1) || (tt.wantRetry != 0 && calls != 2) {
+				t.Fatalf("unexpected POST count %d", calls)
+			}
+		})
 	}
 }
 

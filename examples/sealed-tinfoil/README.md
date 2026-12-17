@@ -32,7 +32,7 @@ The fingerprint is the SHA-256 digest of the verified public key that EHBP would
 
 ## Run a gateway chat on private staging
 
-Use one dedicated staging relay, one persistent pilot ledger, one capped `TINFOIL_API_KEY` and one funded operator key. Set `TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH` to the lowercase SHA-256 digest of the operator’s nullsink key. Only expose the following paths on private ingress. Other routes on the same relay could spend the same provider key outside the allowance. Keep Caddy’s default disconnect propagation and the 32 MiB chat upload limit. The standard public ingress omits all three gateway paths.
+Use one dedicated relay, one persistent pilot ledger, a capped `TINFOIL_API_KEY` and a funded operator key. The relay shares its provider key with ordinary inference routes, which can spend outside the gateway allowance. Keep the public gateway closed. Allow only these paths on private ingress, with Caddy’s default disconnect propagation and a 32 MiB chat upload limit.
 
 | Method | Private ingress path | Purpose |
 | --- | --- | --- |
@@ -41,30 +41,47 @@ Use one dedicated staging relay, one persistent pilot ledger, one capped `TINFOI
 | POST | `/sealed-gateway/v1/chat/completions` | Reserve credit and forward sealed chat |
 | GET | `/balance` | Read the operator’s prepaid balance |
 
+### Isolate the pilot before the first boot
+
+Keep ingress closed. Use a dedicated host or separate pilot units with private directories. Run one ledger instance. Starting it, even for migration, unlinks existing sockets at its configured paths. In copied systemd units, point `EnvironmentFile`, `ExecStart` and service dependencies at the pilot’s credentials, binaries and ledger.
+
+- **Ledger** — Set a dedicated `DB_PATH` and unused `LEDGER_SOCK` and `CREDIT_SOCK` paths. If adapting the systemd unit, change `StateDirectory`, `RuntimeDirectory` and the paths in `ExecStartPost` too. Give the relay access only to the metering socket.
+- **Relay** — Use the same `LEDGER_SOCK`, `HOST=127.0.0.1` and an unused `PORT`. Set `TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH` to the lowercase SHA-256 digest of the operator’s nullsink key. Leave `TINFOIL_SEALED_OPERATOR_KEY_HASH` unset.
+
 ### Set the allowance before opening ingress
 
-The allowance limits the number of **active plus unresolved provider attempts**. Successful metered calls can continue, so control total spend separately.
+The allowance limits **active plus unresolved provider attempts**. Successful metered calls can continue. Cap provider spend separately. Preserve the database across batches, restarts and key changes. **If the allowance is already initialized, start at step 3.**
 
-1. Keep ingress closed. Stop the dedicated relay. Run the matching ledger binary once to migrate its database, then stop it. Confirm there are no open holds and reconcile any earlier work. Keep this database across batches, restarts and key changes.
-2. On a fresh, reconciled pilot ledger, initialize the allowance **once** as the ledger owner. The example uses two units. Set `DB_PATH` to the existing dedicated database. A repeated insert fails.
+1. With the relay stopped, run the matching ledger once to migrate its database, then stop it. Confirm zero open holds and reconcile any earlier work.
+2. On a fresh, reconciled pilot ledger, initialize the allowance **once** as the ledger owner. Point the shell’s `DB_PATH` at the same dedicated database. This example allows two units. A repeated insert fails.
 
    ```sh
    sqlite3 -bail "${DB_PATH:?}" 'INSERT INTO gateway_allowance (singleton, ceiling) VALUES (1, 2);'
    ```
 
-3. Start the ledger, then the gateway relay. Inspect the counters before opening ingress.
+3. Keep ingress closed. Start the matching ledger, then the gateway relay. The relay starts a new session, which recovers abandoned holds. Before opening ingress, verify the private route allowlist and check for zero active holds, no fault and the expected remaining units.
 
    ```sh
    sqlite3 -readonly -header "${DB_PATH:?}" 'SELECT * FROM gateway_allowance_status;'
    ```
 
-A gateway relay refuses an older ledger or a database without an allowance. An initialized ledger refuses an ordinary session, including an older relay, before taking over any live holds. Within the gateway session, ordinary holds remain independent.
+The gateway relay requires a ledger with an initialized allowance. That ledger rejects ordinary session startup before taking over live holds. Ordinary requests within a gateway session still bypass the allowance.
 
-Each chat POST reserves one unit and its full funds together. A valid receipt, even for a zero debit, or a request known to be unsent returns the unit. An interruption without a receipt, a receipt-free reroute or an abandoned hold consumes one permanently. A replacement POST needs its own unit. Exhaustion or a fault returns HTTP 503 with retries disabled before any new hold or provider dispatch. Calls already admitted can still settle.
+Each admitted chat POST reserves one unit and its full funds together. A valid receipt, even for zero debit, or a request known to be unsent returns the unit. A replacement POST needs its own unit.
 
-- `active` counts open gateway holds. `unresolved` counts consumed units after settlement or recovery. `remaining` is the unused portion of `ceiling`. A nonzero `fault` blocks admission even when units remain. `rejected` counts ledger refusals for exhaustion or fault, including repeated attempts.
-- A completed successful reply without a receipt, an invalid or conflicting report, or usage outside the agreed limits pauses new gateway admissions across restarts. Close ingress, stop the relay and reconcile the ledger and dedicated key offline. Only after review may the ledger owner increase the cumulative ceiling or clear the fault. Preserve consumed units. There is no online reset.
-- Backups include the aggregate counters, a gateway flag on open holds and the settlement outcome for current-session retries. They contain no prompts, responses, provider receipts or raw keys. Session takeover clears the live retry records. Older snapshots retain the records present when taken. Applying a backup with `core/deploy/restore.sh` pauses an initialized allowance. Keep ingress closed after any restore or rollback, account for attempts after the snapshot and verify the counters before reopening. A raw database copy or an older binary cannot enforce this safeguard.
+- A settled interruption or reroute without a receipt releases the funds and permanently consumes the unit. Other calls may continue while capacity remains.
+- **Recovering an abandoned gateway hold pauses new gateway requests.** The ledger refunds the hold once and keeps the unit consumed. A successful reply missing its final receipt, an invalid or conflicting receipt, or usage above the limits also triggers a pause. The pause survives restarts.
+- A pause or exhaustion blocks new gateway holds and returns HTTP 503 with retries disabled. The ledger checks available funds first, so insufficient balance can return 402 even when capacity is exhausted. Admitted calls can still settle.
+
+`active` counts open gateway holds, `unresolved` counts permanently consumed units and `remaining` shows unused capacity. `rejected` counts ledger refusals for exhaustion or fault. If `fault` is set, close ingress, stop the relay and reconcile the ledger and dedicated key offline. Only after review may the ledger owner clear the fault or increase the cumulative ceiling. Preserve every consumed unit. There is no online reset.
+
+### Restore or roll back safely
+
+Close private ingress and stop the relay first. Upgrade or roll back the ledger, relay and client together. Start the matching ledger first. A compatible socket alone cannot confirm that recovery pauses are enforced. Keep the pilot closed on versions that lack recovery pauses, the allowance or output limits.
+
+Backups retain aggregate counters, the gateway flag on open holds and current-session settlement outcomes. A new session clears live retry records. Snapshots contain no prompts, responses, provider receipts or raw keys.
+
+Use [restore.sh](../../core/deploy/restore.sh) **in dry-run mode only** for a two-service pilot. `--apply` ignores `DB_PATH` and cycles three services, defaulting to the ordinary deployment. On a fully isolated three-service installation, verify `BALANCES_DB_PATH`, `PENDING_DB_PATH`, database owners and groups, `LEDGER_UNIT`, `PROXY_UNIT` and `PAYMENTS_UNIT` before applying. Applying a backup pauses a restored allowance. Raw copies lack this safeguard. Reconcile attempts since the snapshot and verify the counters and version compatibility before reopening.
 
 ### Run the client
 
@@ -83,7 +100,7 @@ The limit includes reasoning. A small limit can leave no visible answer. The Go 
 
 Each gateway chat POST requires exactly one such header with a decimal integer from 1 through 1,024, without leading zeros. Missing or invalid limits and caller-supplied Tinfoil output, completion count or usage controls return HTTP 400 before a hold. The relay sends the ciphertext to the fixed gateway with the selected replica, pinned model, one completion and `X-Tinfoil-Max-Output-Tokens` set to the visible limit. [Tinfoil’s sidecar](https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/headers.go#L95-L105) applies that limit in place of the encrypted one.
 
-Before an upgrade or rollback, close private ingress and stop the old relay first. Replace the ledger, relay and client together. Keep ingress closed until reconciliation and compatibility checks pass. Older clients omit the required header. Older relays ignore it and can allow more output than requested. The router keeps its fixed limit.
+Older clients omit the required header. Older relays ignore it and can allow more output than requested. The router keeps its fixed limit.
 
 ### How the gateway pilot charges
 
@@ -99,14 +116,16 @@ The router still requires a matching model and `cost_usd`. If the gateway suppli
 
 The streaming example displays the reply as it arrives, then waits for HTTP end-of-stream before reading the balance. A provider can send its billing trailer after the SSE `[DONE]` event. A client that closes at that event can interrupt settlement.
 
-On a valid HTTP 412 reroute, the relay settles the first attempt before returning the new replica name. The replacement must appear in the model’s current catalog. The SDK verifies that replica and reseals the request. An attempt without a receipt can still incur provider cost after its hold is refunded. The relay counts a receipt-free reroute as `sealed-refund:gateway_reroute`. Compare the isolated provider key’s spend with relay debits for the same window and check the ledger for open holds. To disable the gateway, close its private ingress and stop the dedicated relay.
+The gateway CLI sends one initial POST and allows at most one replacement. On a valid HTTP 412, the relay settles the first attempt before returning a new replica from the current catalog. The SDK verifies that replica and reseals the request. A second 412 ends the command. For bounded batches, keep an independent staging gate that limits POSTs across commands and clients.
+
+The relay counts a reroute without a receipt as `sealed-refund:gateway_reroute`. Tinfoil can still bill an interrupted request up to the output limit. Check the isolated key’s spend against relay debits for the same window and confirm zero open holds. To disable the gateway, close private ingress and stop the dedicated relay.
 
 ## Checking sealed pilot totals
 
-On the staging relay, read the proxy journal after a metrics flush.
+Set `PROXY_UNIT` to the dedicated relay’s systemd unit and read its journal after a metrics flush.
 
 ```sh
-journalctl -u nullsink-proxy.service --since '2 hours ago' --no-pager --grep='^\[metrics\].*sealed[:-]'
+journalctl -u "${PROXY_UNIT:?}" --since '2 hours ago' --no-pager --grep='^\[metrics\].*sealed[:-]'
 ```
 
 - `sealed:dispatched=N` counts attempts to send a funded request to Tinfoil. A transport failure can count before the provider receives the request.
