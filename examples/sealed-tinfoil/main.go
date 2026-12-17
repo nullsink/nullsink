@@ -18,19 +18,18 @@ import (
 
 func declineRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-func newSealedHTTPClient(baseURL string) (*http.Client, error) {
-	client, err := tinfoil.NewClientWithOptions(
-		tinfoil.WithEnclave("inference.tinfoil.sh"),
-		tinfoil.WithRepo("tinfoilsh/confidential-model-router"),
-		tinfoil.WithTransport(tinfoil.TransportEHBP),
-		tinfoil.WithBaseURL(baseURL),
+func newSealedHTTPClient(ctx context.Context, proxyURL string) (*http.Client, error) {
+	client, err := tinfoil.NewEnclaveHTTPClient(ctx, "inference.tinfoil.sh",
+		tinfoil.RepoPin{Repo: "tinfoilsh/confidential-model-router"},
+		&tinfoil.EnclaveOptions{Transport: tinfoil.EHBP{ProxyURL: proxyURL}},
 	)
 	if err != nil {
 		return nil, err
 	}
-	httpClient := client.HTTPClient()
-	httpClient.CheckRedirect = declineRedirect
-	return httpClient, nil
+	// Scope this operator's prompt cache before the transport encrypts the request.
+	client.Transport = tinfoil.NewCacheSecretTransport(client.Transport, os.Getenv("TINFOIL_USER_CACHE_SECRET"))
+	client.CheckRedirect = declineRedirect
+	return client.Client, nil
 }
 
 func sealedChat(ctx context.Context, client *http.Client, baseURL, key, prompt string) (*openai.ChatCompletion, error) {
@@ -78,21 +77,21 @@ func main() {
 		log.Fatal("set NULLSINK_API_KEY to the operator's staging key")
 	}
 
-	baseURL := origin.JoinPath("sealed/v1/").String()
-	client, err := newSealedHTTPClient(baseURL)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	proxyURL := origin.JoinPath("sealed")
+	client, err := newSealedHTTPClient(ctx, proxyURL.String())
 	if err != nil {
 		log.Fatalf("verifying Tinfoil: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 	balanceClient := &http.Client{Timeout: 5 * time.Second, CheckRedirect: declineRedirect}
 	balanceURL := origin.JoinPath("balance").String()
 	before, err := readBalance(ctx, balanceClient, balanceURL, key)
 	if err != nil {
 		log.Fatalf("opening balance: %v", err)
 	}
-	reply, err := sealedChat(ctx, client, baseURL, key, "Reply with the word hello.")
+	reply, err := sealedChat(ctx, client, proxyURL.JoinPath("v1/").String(), key, "Reply with the word hello.")
 	if err != nil {
 		log.Fatalf("sealed chat: %v", err)
 	}
