@@ -70,6 +70,7 @@ test("sealed startup validates before ledger takeover and ordinary Tinfoil can b
   const env = {
     PORT: String(port), HOST: "127.0.0.1", LEDGER_SOCK: socket, HOLD_ESTIMATOR: "byte",
     TINFOIL_API_KEY: "synthetic-provider-key", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "",
+    TINFOIL_SEALED_OPERATOR_KEY_HASH: undefined, TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: undefined,
   };
   try {
     const serving = makeLedgerSocketClient({ path: socket, sessionId: crypto.randomUUID() });
@@ -81,6 +82,8 @@ test("sealed startup validates before ledger takeover and ordinary Tinfoil can b
     for (const invalid of [
       { TINFOIL_SEALED_OPERATOR_KEY_HASH: "invalid-hash" },
       { TINFOIL_SEALED_OPERATOR_KEY_HASH: hash, TINFOIL_API_KEY: "", OPENAI_API_KEY: "synthetic-provider-key" },
+      { TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: "invalid-hash" },
+      { TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: hash, TINFOIL_API_KEY: "", OPENAI_API_KEY: "synthetic-provider-key" },
     ]) {
       const candidate = spawn(PROXY, { ...env, ...invalid });
       expect(await candidate.exited).toBe(1);
@@ -90,11 +93,14 @@ test("sealed startup validates before ledger takeover and ordinary Tinfoil can b
     expect(await serving.settleHold(holdId, 125)).toBe(true);
     expect(await serving.getBalance(hash)).toBe(875);
 
-    const ordinary = spawn(PROXY, { ...env, TINFOIL_SEALED_OPERATOR_KEY_HASH: undefined });
+    const ordinary = spawn(PROXY, env);
     const ready = await ordinary.stdout.getReader().read();
     expect(new TextDecoder().decode(ready.value)).toContain("listening on");
     const base = `http://127.0.0.1:${port}`;
     expect((await fetch(base + "/sealed/v1/chat/completions", { method: "POST" })).status).toBe(404);
+    for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"], ["POST", "v1/chat/completions"]] as const) {
+      expect((await fetch(base + "/sealed-gateway/" + path, { method })).status).toBe(404);
+    }
     const models = await fetch(base + "/v1/models");
     expect(models.status).toBe(200);
     expect(await models.json()).toMatchObject({ data: expect.arrayContaining([expect.objectContaining({ id: "gpt-oss-120b" })]) });
@@ -176,6 +182,7 @@ test("a credited token completes one metered request across all three processes"
     PORT: String(proxyPort), HOST: "127.0.0.1", ANTHROPIC_API_KEY: "upstream-secret",
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}`, HOLD_ESTIMATOR: "byte", LEDGER_SOCK: ledgerSock,
     TINFOIL_SEALED_OPERATOR_KEY_HASH: hashToken("sealed-operator"), TINFOIL_API_KEY: "synthetic-provider-key",
+    TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: hashToken("gateway-operator"),
   });
   // The independent sender must keep delivering even while the on-chain poll is unresolved.
   spawn(PAYMENTS, {
@@ -214,6 +221,18 @@ test("a credited token completes one metered request across all three processes"
   });
   expect((await sealedChat(token)).status).toBe(401);
   expect((await sealedChat("sealed-operator")).status).toBe(400);
+  expect((await sealedChat("gateway-operator")).status).toBe(401);
+  const gateway = (method: string, path: string, key: string) => fetch(`http://127.0.0.1:${proxyPort}/sealed-gateway/${path}`, {
+    method, headers: { authorization: `Bearer ${key}` },
+  });
+  for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"], ["POST", "v1/chat/completions"]] as const) {
+    expect((await gateway(method, path, token)).status).toBe(401);
+    expect((await gateway(method, path, "sealed-operator")).status).toBe(401);
+  }
+  // Invalid requests from the authorized operator reach gateway validation without any network dispatch.
+  expect((await gateway("GET", ".well-known/tinfoil-attestation", "gateway-operator")).status).toBe(400);
+  expect((await gateway("POST", "v1/chat/completions", "gateway-operator")).status).toBe(400);
+  expect((await gateway("GET", "v1/chat/completions", "gateway-operator")).status).toBe(404);
 
   const metered = await fetch(`http://127.0.0.1:${proxyPort}/v1/messages`, {
     method: "POST",

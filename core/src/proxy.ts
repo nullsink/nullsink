@@ -15,6 +15,7 @@ import { byteBoundHold, makeCountTokensHold, ANTHROPIC_COUNT_OMIT, OPENAI_COUNT_
 import { makeTokenBucket } from "./ratelimit";
 import { drainInflight } from "./shutdown";
 import { makeSealedChat } from "./sealed-tinfoil";
+import { makeSealedGateway } from "./sealed-gateway";
 import { numEnv } from "./env";
 import * as log from "./log";
 import * as metrics from "./metrics";
@@ -100,6 +101,7 @@ const openaiDeps = OPENAI_API_KEY
 // body and selects the tokenization fields itself, so the shared estimator needs no omit list.
 const TINFOIL_API_KEY = process.env.TINFOIL_API_KEY;
 const sealedOperatorHash = process.env.TINFOIL_SEALED_OPERATOR_KEY_HASH;
+const gatewayOperatorHash = process.env.TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH;
 const TINFOIL_BASE_URL = process.env.TINFOIL_BASE_URL ?? "https://inference.tinfoil.sh";
 const tinfoilDeps = TINFOIL_API_KEY
   ? {
@@ -140,6 +142,21 @@ const balances = makeLedgerSocketClient({
 // Ordinary streams and sealed reservations share the shutdown drain.
 const inflight = new Set<(reason?: "drain") => Promise<void>>();
 const shutdownStarted = new AbortController();
+const sealedConfig = {
+  apiKey: TINFOIL_API_KEY ?? "",
+  maxBodyBytes: MAX_MESSAGES_BODY_BYTES,
+  timeoutMs: UPSTREAM_TIMEOUT_MS,
+  balances,
+  inflight,
+  shutdownSignal: shutdownStarted.signal,
+};
+function gatewayPilot(operatorKeyHash: string) {
+  const gateway = makeSealedGateway({ operatorKeyHash });
+  return {
+    metadata: gateway.handleMetadata,
+    chat: makeSealedChat({ ...sealedConfig, operatorKeyHash, route: "gateway", isReplica: gateway.isReplica }),
+  };
+}
 
 // Validate the handler before taking over the ledger. Starting a session retires the serving proxy and
 // refunds its open holds, even if this process subsequently fails to boot.
@@ -147,15 +164,8 @@ const handler = createProxyHandler({
   anthropic: anthropicDeps,
   openai: openaiDeps,
   tinfoil: tinfoilDeps,
-  sealedChat: sealedOperatorHash ? makeSealedChat({
-    operatorKeyHash: sealedOperatorHash,
-    apiKey: TINFOIL_API_KEY ?? "",
-    maxBodyBytes: MAX_MESSAGES_BODY_BYTES,
-    timeoutMs: UPSTREAM_TIMEOUT_MS,
-    balances,
-    inflight,
-    shutdownSignal: shutdownStarted.signal,
-  }) : undefined,
+  sealedChat: sealedOperatorHash ? makeSealedChat({ ...sealedConfig, operatorKeyHash: sealedOperatorHash }) : undefined,
+  sealedGateway: gatewayOperatorHash ? gatewayPilot(gatewayOperatorHash) : undefined,
   upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
   streamSettleDeadlineMs: STREAM_SETTLE_DEADLINE_MS,
   maxMessagesBodyBytes: MAX_MESSAGES_BODY_BYTES,

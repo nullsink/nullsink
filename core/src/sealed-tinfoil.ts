@@ -1,16 +1,17 @@
-import { timingSafeEqual } from "node:crypto";
 import type { ClientRequest, IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
+import { readBoundedBytes } from "./http/body";
 import { denyApi } from "./http/errors";
-import { readProxyToken } from "./http/proxy-token";
-import { hashToken } from "./ledger/hash";
 import type { MeteringLedgerPort } from "./ledger/port";
 import * as log from "./log";
 import * as metrics from "./metrics";
+import { GATEWAY_ORIGIN, makeSealedOperatorAuth } from "./sealed-gateway";
 import { SEALED_MODEL, SEALED_MAX_OUTPUT, sealedCharge, sealedHoldMicros } from "./sealed-pricing";
 
 const ROUTER = "https://inference.tinfoil.sh";
 const CHAT = new URL("/v1/chat/completions", ROUTER);
+const GATEWAY_CHAT = new URL("/v1/chat/completions", GATEWAY_ORIGIN);
+const MAX_REROUTE_BODY_BYTES = 64 * 1024;
 const HEX_32_BYTES = /^[0-9a-f]{64}$/;
 const provider = { id: "tinfoil" };
 
@@ -22,7 +23,7 @@ type SealedChatConfig = {
   balances: MeteringLedgerPort;
   inflight: Set<(reason?: "drain") => Promise<void>>;
   shutdownSignal?: AbortSignal;
-};
+} & ({ route?: "router"; isReplica?: never } | { route: "gateway"; isReplica: (host: string) => Promise<boolean> });
 type OpenRequest = (url: URL, options: RequestOptions, onResponse: (res: IncomingMessage) => void) => ClientRequest;
 type TerminalCause = Exclude<metrics.SealedRefundReason, "invalid_report">;
 type Decision = { debit: number; reported: boolean; duplicateTrailer?: boolean; refund?: metrics.SealedRefundReason; diagnostic?: string };
@@ -53,28 +54,6 @@ function priceReport(headers: string[], trailers: string[], status: number, hold
   return { debit: Math.min(hold, report.micros), reported: true, duplicateTrailer };
 }
 
-// Verify the upload fits before sending any bytes upstream. Text decoding would corrupt EHBP frames.
-async function readSealedBody(req: Request, limit: number): Promise<Buffer | null> {
-  if (!req.body) return Buffer.alloc(0);
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks, size);
-      size += value.byteLength;
-      if (size > limit) {
-        void reader.cancel().catch(() => {});
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 // EHBP prefixes each ciphertext chunk with a 4-byte length. Empty writes are allowed.
 // This catches accidental plaintext or truncated uploads. The enclave authenticates the ciphertext.
 function hasChatFrames(body: Buffer): boolean {
@@ -92,10 +71,8 @@ function hasChatFrames(body: Buffer): boolean {
 
 // The operator's own prepaid key is the only admitted caller until the provider enforces a whole-call ceiling.
 export function makeSealedChat(config: SealedChatConfig, openRequest: OpenRequest = httpsRequest) {
-  if (!HEX_32_BYTES.test(config.operatorKeyHash) || !config.apiKey) {
-    throw new Error("Sealed chat requires TINFOIL_API_KEY and a lowercase SHA-256 TINFOIL_SEALED_OPERATOR_KEY_HASH");
-  }
-  const approvedHash = Buffer.from(config.operatorKeyHash, "hex");
+  if (!config.apiKey) throw new Error("Sealed chat requires TINFOIL_API_KEY");
+  const authorize = makeSealedOperatorAuth(config.operatorKeyHash);
   let paused = false;
   const unavailable = () => paused || config.shutdownSignal?.aborted === true;
   function pause() {
@@ -103,24 +80,38 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
     paused = true;
   }
   return async (req: Request): Promise<Response> => {
-    const auth = readProxyToken(req);
-    if (auth.kind === "conflict") return denyApi(provider, 401, "conflicting_credentials");
-    if (auth.kind !== "token" || !timingSafeEqual(approvedHash, Buffer.from(hashToken(auth.token), "hex"))) {
-      return denyApi(provider, 401, "invalid_token");
-    }
+    const denied = authorize(req);
+    if (denied) return denied;
     if (unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
     const key = req.headers.get("ehbp-encapsulated-key") ?? "";
-    if (!HEX_32_BYTES.test(key) || req.headers.get("x-tinfoil-enclave-url") !== ROUTER ||
-        (req.headers.get("content-encoding") ?? "identity") !== "identity") {
+    if (!HEX_32_BYTES.test(key) || (req.headers.get("content-encoding") ?? "identity") !== "identity") {
       return denyApi(provider, 400, "invalid_sealed_request");
     }
     if (Number(req.headers.get("content-length")) > config.maxBodyBytes) {
       return denyApi(provider, 413, "payload_too_large");
     }
+    const routing: Record<string, string> = {};
+    const enclave = req.headers.get("x-tinfoil-enclave-url");
+    if (config.route === "gateway") {
+      const replica = req.headers.get("x-tinfoil-seal");
+      const prefix = req.headers.get("x-tinfoil-cache-prefix");
+      if (!replica || enclave !== `https://${replica}` || req.headers.get("x-tinfoil-model") !== SEALED_MODEL ||
+          (prefix !== null && !HEX_32_BYTES.test(prefix))) return denyApi(provider, 400, "invalid_sealed_request");
+      try {
+        if (!await config.isReplica(replica)) return denyApi(provider, 400, "invalid_sealed_request");
+      } catch {
+        return denyApi(provider, 503, "sealed_pilot_unavailable");
+      }
+      routing["x-tinfoil-seal"] = replica;
+      routing["x-tinfoil-enclave-url"] = enclave;
+      if (prefix !== null) routing["x-tinfoil-cache-prefix"] = prefix;
+    } else if (enclave !== ROUTER) {
+      return denyApi(provider, 400, "invalid_sealed_request");
+    }
 
     let body: Buffer | null;
     try {
-      body = await readSealedBody(req, config.maxBodyBytes);
+      body = await readBoundedBytes(req, config.maxBodyBytes);
     } catch {
       return denyApi(provider, 400, "invalid_sealed_request");
     }
@@ -134,11 +125,11 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
       return denyApi(provider, 503, "sealed_pilot_unavailable");
     }
     if (unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
-    return reserveAndForwardChat(req, body, key, config, openRequest, { id: crypto.randomUUID(), amount, unavailable, pause });
+    return reserveAndForwardChat(req, body, key, routing, config, openRequest, { id: crypto.randomUUID(), amount, unavailable, pause });
   };
 }
 
-async function reserveAndForwardChat(req: Request, body: Buffer, key: string, config: SealedChatConfig,
+async function reserveAndForwardChat(req: Request, body: Buffer, key: string, routing: Record<string, string>, config: SealedChatConfig,
   openRequest: OpenRequest, hold: { id: string; amount: number; unavailable: () => boolean; pause: () => void }): Promise<Response> {
   const stop = new AbortController();
   let upstream: IncomingMessage | undefined;
@@ -162,8 +153,8 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, co
       if (trailers.length && upstream) {
         decision = priceReport(usageFields(upstream.rawHeaders), trailers, upstream.statusCode ?? 502, hold.amount, hold.pause);
       } else {
-        // Model rejections are free. Only dispatched calls with uncertain usage count as unknown-cost refunds.
-        const uncertain = dispatched && (upstream?.statusCode ?? 0) < 300;
+        // Router rejections are free. The gateway's billing on error and reroute is unqualified.
+        const uncertain = dispatched && (config.route === "gateway" || (upstream?.statusCode ?? 0) < 300);
         // A slow downstream can cancel after the HTTP parser received the entire accepted response.
         // Its missing receipt is conclusive even when the reader hasn't pulled EOF.
         const reason = acceptedSuccess && upstream?.complete ? "missing_report" : cause;
@@ -222,9 +213,10 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, co
   let response: IncomingMessage;
   try {
     response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const outgoing = openRequest(CHAT, {
+      const outgoing = openRequest(config.route === "gateway" ? GATEWAY_CHAT : CHAT, {
         method: "POST", signal: stop.signal,
         headers: {
+          ...routing,
           authorization: `Bearer ${config.apiKey}`,
           "content-type": "application/json",
           "content-length": body.length,
@@ -253,6 +245,30 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, co
   }
 
   const status = response.statusCode ?? 502;
+  if (config.route === "gateway" && status === 412) {
+    // EHBP passes a nonce-less 412 to the SDK; only the new replica name is needed.
+    // Drain the bounded control response for billing trailers before permitting a fresh funded POST.
+    const next = response.headers["x-tinfoil-seal"];
+    let reroute = false;
+    try {
+      let size = 0;
+      for await (const chunk of response) {
+        size += chunk.length;
+        if (size > MAX_REROUTE_BODY_BYTES) break;
+      }
+      if (size <= MAX_REROUTE_BODY_BYTES && response.complete && !stop.signal.aborted &&
+          typeof next === "string" && next !== routing["x-tinfoil-seal"]) reroute = await config.isReplica(next);
+    } catch {
+      // An interrupted response or unavailable catalog cannot authorize a reroute.
+    }
+    if (!reroute || typeof next !== "string") {
+      await cancel("upstream_error");
+      return denyApi(provider, 502, "invalid_sealed_response");
+    }
+    await finish("gateway_reroute");
+    if (stop.signal.aborted || req.signal.aborted || hold.unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
+    return new Response(null, { status, headers: { "x-tinfoil-seal": next, "cache-control": "no-store", "x-should-retry": "false" } });
+  }
   const nonce = response.headers["ehbp-response-nonce"];
   if (status < 200 || status > 599 || (status >= 300 && status < 400) || status === 204 || status === 205 ||
       typeof nonce !== "string" || !HEX_32_BYTES.test(nonce) ||
@@ -261,7 +277,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, co
     return denyApi(provider, 502, "invalid_sealed_response");
   }
   acceptedSuccess = status < 300;
-  const complete = () => finish(response.complete ? "missing_report" : "upstream_error");
+  const complete = () => finish(acceptedSuccess && response.complete ? "missing_report" : "upstream_error");
   response.once("close", () => { void complete().catch(() => {}); });
   const chunks = response[Symbol.asyncIterator]();
   const stream = new ReadableStream<Uint8Array>({

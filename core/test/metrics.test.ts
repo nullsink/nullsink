@@ -12,7 +12,7 @@ import { makeTokenBucket } from "../src/ratelimit";
 
 test("sealed refunds and duplicate trailer pairs count within one metrics window", () => {
   metrics.reset(0);
-  for (const reason of ["missing_report", "invalid_report", "client_cancel", "upstream_error", "timeout", "shutdown"] as const) {
+  for (const reason of ["missing_report", "invalid_report", "client_cancel", "upstream_error", "timeout", "shutdown", "gateway_reroute"] as const) {
     metrics.recordSealedRefund(reason);
   }
   metrics.recordSealedRefund("missing_report");
@@ -20,7 +20,7 @@ test("sealed refunds and duplicate trailer pairs count within one metrics window
   const snapshot = metrics.snapshot();
   expect(metrics.formatMetricsLine(snapshot, 60_000)).toEqual({
     level: "info",
-    line: "sealed-trailer:duplicate-pair=1 sealed-refund:missing_report=2 sealed-refund:invalid_report=1 sealed-refund:client_cancel=1 sealed-refund:upstream_error=1 sealed-refund:timeout=1 sealed-refund:shutdown=1 (last 1m)",
+    line: "sealed-trailer:duplicate-pair=1 sealed-refund:missing_report=2 sealed-refund:invalid_report=1 sealed-refund:client_cancel=1 sealed-refund:upstream_error=1 sealed-refund:timeout=1 sealed-refund:shutdown=1 sealed-refund:gateway_reroute=1 (last 1m)",
   });
   metrics.reset(60_000);
   expect(metrics.formatMetricsLine(metrics.snapshot(), 61_000)).toBeNull();

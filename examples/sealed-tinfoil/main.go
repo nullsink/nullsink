@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -11,12 +12,19 @@ import (
 	"os"
 	"time"
 
+	"example.com/nullsink/sealed-tinfoil/modelgateway"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/tinfoilsh/tinfoil-go"
 )
 
 func declineRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// writeChat owns the decoder until HTTP EOF, including after the SDK sees [DONE].
+type borrowedDecoder struct{ ssestream.Decoder }
+
+func (borrowedDecoder) Close() error { return nil }
 
 func newSealedHTTPClient(ctx context.Context, proxyURL string) (*http.Client, error) {
 	client, err := tinfoil.NewEnclaveHTTPClient(ctx, "inference.tinfoil.sh",
@@ -32,15 +40,63 @@ func newSealedHTTPClient(ctx context.Context, proxyURL string) (*http.Client, er
 	return client.Client, nil
 }
 
-func sealedChat(ctx context.Context, client *http.Client, baseURL, key, prompt string) (*openai.ChatCompletion, error) {
+func writeChat(ctx context.Context, out io.Writer, client *http.Client, baseURL, key, prompt string, stream bool) error {
 	// Construct the chat service with explicit options. The SDK's top-level OpenAI client
 	// also imports credentials and arbitrary headers from the caller's environment.
 	chat := openai.NewChatCompletionService(option.WithHTTPClient(client), option.WithBaseURL(baseURL),
 		option.WithAPIKey(key), option.WithMaxRetries(0))
-	return chat.New(ctx, openai.ChatCompletionNewParams{
-		Model:    "gpt-oss-120b",
+	params := openai.ChatCompletionNewParams{
+		Model:    modelgateway.Model,
 		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage(prompt)},
-	})
+	}
+	if !stream {
+		reply, err := chat.New(ctx, params)
+		if err != nil {
+			return err
+		}
+		if len(reply.Choices) == 0 {
+			return fmt.Errorf("sealed chat returned no choices")
+		}
+		_, err = fmt.Fprintln(out, reply.Choices[0].Message.Content)
+		return err
+	}
+	// Own the HTTP body. The SDK closes its decoder at [DONE], before the
+	// relay necessarily sees the billing trailer and settles the hold.
+	var response *http.Response
+	_, err := chat.New(ctx, params, option.WithJSONSet("stream", true), option.WithResponseBodyInto(&response))
+	if err != nil {
+		return err
+	}
+	decoder := ssestream.NewDecoder(response)
+	defer decoder.Close()
+	chunks := ssestream.NewStream[openai.ChatCompletionChunk](borrowedDecoder{decoder}, nil)
+	defer chunks.Close()
+	finished := false
+	for chunks.Next() {
+		for _, choice := range chunks.Current().Choices {
+			if _, err := io.WriteString(out, choice.Delta.Content); err != nil {
+				return err
+			}
+			if choice.FinishReason != "" {
+				finished = true
+			}
+		}
+	}
+	if err := chunks.Err(); err != nil {
+		return err
+	}
+	if !finished {
+		return io.ErrUnexpectedEOF
+	}
+	// Finish on the same reader so errors already buffered beside [DONE]
+	// are observed as well as late transport or decryption errors.
+	for decoder.Next() {
+	}
+	if err := decoder.Err(); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out)
+	return err
 }
 
 func readBalance(ctx context.Context, client *http.Client, endpoint, key string) (float64, error) {
@@ -67,9 +123,15 @@ func readBalance(ctx context.Context, client *http.Client, endpoint, key string)
 }
 
 func main() {
+	gateway := flag.Bool("gateway", false, "use the operator-only direct-to-model gateway")
+	stream := flag.Bool("stream", false, "stream the gateway reply")
+	flag.Parse()
+	if flag.NArg() != 0 || (*stream && !*gateway) {
+		log.Fatal("use -gateway for a gateway request; add -stream for a streamed reply")
+	}
 	origin, err := url.Parse(os.Getenv("NULLSINK_STAGING_ORIGIN"))
 	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
-		(origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" {
+		(origin.Path != "" && origin.Path != "/") || origin.ForceQuery || origin.RawQuery != "" || origin.Fragment != "" {
 		log.Fatal("set NULLSINK_STAGING_ORIGIN to the HTTPS origin of the staging relay")
 	}
 	key := os.Getenv("NULLSINK_API_KEY")
@@ -80,7 +142,15 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	proxyURL := origin.JoinPath("sealed")
-	client, err := newSealedHTTPClient(ctx, proxyURL.String())
+	var client *http.Client
+	if *gateway {
+		proxyURL = origin.JoinPath(gatewayMount)
+		// Install once for this CLI process before the SDK starts any catalog refresh.
+		http.DefaultTransport = gatewayMetadataAuth{host: origin.Host, key: key, next: http.DefaultTransport}
+		client, err = newGatewayHTTPClient(ctx, proxyURL.String())
+	} else {
+		client, err = newSealedHTTPClient(ctx, proxyURL.String())
+	}
 	if err != nil {
 		log.Fatalf("verifying Tinfoil: %v", err)
 	}
@@ -91,14 +161,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("opening balance: %v", err)
 	}
-	reply, err := sealedChat(ctx, client, proxyURL.JoinPath("v1/").String(), key, "Reply with the word hello.")
-	if err != nil {
+	if err := writeChat(ctx, os.Stdout, client, proxyURL.JoinPath("v1/").String(), key, "Reply with the word hello.", *stream); err != nil {
 		log.Fatalf("sealed chat: %v", err)
 	}
-	if len(reply.Choices) == 0 {
-		log.Fatal("sealed chat returned no choices")
-	}
-	fmt.Println(reply.Choices[0].Message.Content)
 	after, err := readBalance(ctx, balanceClient, balanceURL, key)
 	if err != nil {
 		log.Fatalf("closing balance: %v", err)
