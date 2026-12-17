@@ -208,6 +208,25 @@ if [ ! -f "$work/pending.db" ] && [ -f "$PENDING_DB_PATH" ]; then
   exit 1
 fi
 
+# A snapshot can predate unresolved gateway work. Pause the restored pilot before any
+# service can start. Older ledgers and ledgers without an initialized allowance stay closed.
+has_allowance="$(sqlite3 "$work/balances.db" \
+  "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='gateway_allowance';")"
+if [ "$has_allowance" = 1 ]; then
+  fault="$(sqlite3 -bail "$work/balances.db" \
+    "UPDATE gateway_allowance SET fault = 1 WHERE singleton = 1;
+     SELECT fault FROM gateway_allowance WHERE singleton = 1;")"
+  if [ -n "$fault" ]; then
+    # Only the main database file is installed below. Never leave the pause in a WAL.
+    sqlite3 -bail "$work/balances.db" 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null
+    [ "$fault" = 1 ] && [ ! -s "$work/balances.db-wal" ] || {
+      echo "could not persist the gateway pause in the restored ledger" >&2
+      exit 1
+    }
+    echo "Gateway paused. Reconcile the allowance offline before reopening."
+  fi
+fi
+
 staged=()
 for db in balances.db pending.db; do
   [ -f "$work/$db" ] || continue

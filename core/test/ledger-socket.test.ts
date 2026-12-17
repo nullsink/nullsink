@@ -281,3 +281,89 @@ test("the handler rejects wire skew and malformed sessions before state changes"
   expect(balances.currentSession()).toBeNull();
   balances.db.close();
 });
+
+test("a gateway client cannot fall back to ordinary endpoints on an older ledger", async () => {
+  const paths: string[] = [];
+  const c = client("/unused", S1, {
+    gateway: true,
+    fetch: async url => {
+      paths.push(new URL(url).pathname);
+      return Response.json({ error: "unsupported_endpoint" }, { status: 404 });
+    },
+  });
+  await expect(c.startSession()).rejects.toBeInstanceOf(FatalLedgerError);
+  await expect(c.openGatewayHold(HASH, 400, H1)).rejects.toBeInstanceOf(FatalLedgerError);
+  await expect(c.settleGatewayHold(H1, 0, "unresolved")).rejects.toBeInstanceOf(FatalLedgerError);
+  expect(paths).toEqual(["/gateway/session/start", "/gateway/hold/open", "/gateway/hold/settle"]);
+});
+
+test("gateway retries survive a lost open at capacity and a lost fault settlement", async () => {
+  const f = fixture();
+  f.ledger.db.run("INSERT INTO gateway_allowance (singleton, ceiling) VALUES (1, 2)");
+  f.ledger.credit(HASH, 1_000);
+  let opens = 0, settlements = 0;
+  running = serveLedgerSocket({
+    path: f.socket,
+    balances: f.ledger,
+    hooks: { afterCommit: mutation => {
+      if (mutation === "open_hold" && ++opens === 2) throw new Error("drop last open");
+      if (mutation === "settle_hold" && ++settlements === 1) throw new Error("drop committed fault");
+    } },
+  });
+  const c = client(f.socket, S1, { gateway: true, retryDelayMs: 0 });
+  await c.startSession();
+  expect(await c.openGatewayHold(HASH, 400, H1)).toBe(true);
+  expect(await c.openGatewayHold(HASH, 400, H2)).toBe(true);
+  expect(opens).toBe(2);
+
+  // A previous proxy binary must not take over this ledger or refund live work.
+  await expect(client(f.socket, S2).startSession()).rejects.toBeInstanceOf(FatalLedgerError);
+  await expect(c.settleHold(H2, 0)).rejects.toBeInstanceOf(FatalLedgerError);
+  const handle = createLedgerHandler(f.ledger);
+  for (const disposition of [undefined, "unknown"]) {
+    const response = await handle(new Request("http://x/gateway/hold/settle", {
+      method: "POST", headers: { [LEDGER_WIRE_HEADER]: String(LEDGER_WIRE_VERSION) },
+      body: JSON.stringify({ session_id: S1, hold_id: H2, charged_micros: 0, disposition }),
+    }));
+    expect(response.status).toBe(400);
+  }
+  expect(await c.getBalance(HASH)).toBe(200);
+  expect(await c.settleGatewayHold(H2, 0, "fault")).toBe(true);
+  expect(settlements).toBe(1);
+  await expect(c.settleGatewayHold(H2, 0, "reported")).rejects.toBeInstanceOf(FatalLedgerError);
+  await expect(c.settleHold(H2, 0)).rejects.toBeInstanceOf(FatalLedgerError);
+
+  // The other hold can finish, but returning one unit cannot clear a fault.
+  expect(await c.settleGatewayHold(H1, 125, "reported")).toBe(true);
+  expect(await c.openGatewayHold(HASH, 400, crypto.randomUUID())).toBe("blocked");
+  expect(await c.getBalance(HASH)).toBe(875);
+  expect(f.ledger.db.query("SELECT used, fault, rejected FROM gateway_allowance").get())
+    .toEqual({ used: 1, fault: 1, rejected: 1 });
+});
+
+test("one concurrent open wins the last gateway unit and recovery keeps both units consumed", async () => {
+  const f = fixture();
+  f.ledger.db.run("INSERT INTO gateway_allowance (singleton, ceiling) VALUES (1, 2)");
+  f.ledger.credit(HASH, 1_000);
+  running = serveLedgerSocket({ path: f.socket, balances: f.ledger });
+  const c = client(f.socket, S1, { gateway: true });
+  await c.startSession();
+  expect(await c.openGatewayHold(HASH, 400, H1)).toBe(true);
+  expect(await c.settleGatewayHold(H1, 0, "unresolved")).toBe(true);
+  const ids = [H2, crypto.randomUUID()];
+  const outcomes = await Promise.all(ids.map(id => c.openGatewayHold(HASH, 400, id)));
+  expect(outcomes).toContain(true);
+  expect(outcomes).toContain("blocked");
+  expect(await c.getBalance(HASH)).toBe(600);
+
+  const next = client(f.socket, S2, { gateway: true });
+  expect(await next.startSession()).toEqual({ outcome: "started", recoveredHolds: 1, recoveredMicros: 400 });
+  await expect(c.settleGatewayHold(ids[outcomes.indexOf(true)]!, 0, "unsent")).rejects.toBeInstanceOf(FatalLedgerError);
+  expect(await next.openGatewayHold(HASH, 400, crypto.randomUUID())).toBe("blocked");
+  expect(await next.getBalance(HASH)).toBe(1_000);
+  expect(f.ledger.db.query("SELECT used, fault, rejected FROM gateway_allowance").get())
+    .toEqual({ used: 2, fault: 0, rejected: 2 });
+  expect(await next.openHold(HASH, 400, H1)).toBe(true);
+  expect(await next.settleHold(H1, 125)).toBe(true);
+  expect(await next.getBalance(HASH)).toBe(875);
+});

@@ -1,7 +1,11 @@
 // Proxy-side ledger client. It owns the boot session and ambiguity policy; handler.ts continues to use only
 // MeteringLedgerPort and never sees wire/session details.
-import type { MeteringLedgerPort } from "./port";
+import type { GatewayLedgerPort, MeteringLedgerPort } from "./port";
 import {
+  GATEWAY_OPEN_HOLD_PATH,
+  GATEWAY_SETTLE_HOLD_PATH,
+  GATEWAY_START_SESSION_PATH,
+  type GatewayDisposition,
   LEDGER_BALANCE_PATH,
   LEDGER_OPEN_HOLD_PATH,
   LEDGER_SETTLE_HOLD_PATH,
@@ -35,7 +39,7 @@ export type LedgerSessionStart = {
   recoveredMicros: number;
 };
 
-export type LedgerSocketClient = MeteringLedgerPort & {
+export type LedgerSocketClient = MeteringLedgerPort & GatewayLedgerPort & {
   sessionId: string;
   startSession(): Promise<LedgerSessionStart>;
 };
@@ -43,6 +47,7 @@ export type LedgerSocketClient = MeteringLedgerPort & {
 export type LedgerClientOpts = {
   path: string;
   sessionId: string;
+  gateway?: boolean;
   fetch?: UnixFetch;
   attemptTimeoutMs?: number;
   operationTimeoutMs?: number;
@@ -117,8 +122,9 @@ export function makeLedgerSocketClient(opts: LedgerClientOpts): LedgerSocketClie
   }
 
   async function startSession(): Promise<LedgerSessionStart> {
+    const path = opts.gateway ? GATEWAY_START_SESSION_PATH : LEDGER_START_SESSION_PATH;
     const result = await call(
-      LEDGER_START_SESSION_PATH,
+      path,
       { session_id: opts.sessionId },
       true,
       (body) => (body.result === "started" || body.result === "current")
@@ -144,7 +150,7 @@ export function makeLedgerSocketClient(opts: LedgerClientOpts): LedgerSocketClie
       };
     }
     if (errorCode(result) === "stale_session") return failFatal("ledger rejected stale proxy session");
-    return fatalProtocol(LEDGER_START_SESSION_PATH, result);
+    return fatalProtocol(path, result);
   }
 
   async function getBalance(hash: string): Promise<number | null> {
@@ -168,10 +174,10 @@ export function makeLedgerSocketClient(opts: LedgerClientOpts): LedgerSocketClie
     return fatalProtocol(LEDGER_BALANCE_PATH, result);
   }
 
-  async function openHold(hash: string, micros: number, holdId: string): Promise<boolean> {
+  async function open(path: string, hash: string, micros: number, holdId: string): Promise<boolean | "blocked"> {
     if (!safeMicros(micros)) throw new RangeError("hold amount must be a nonnegative safe integer");
     const result = await call(
-      LEDGER_OPEN_HOLD_PATH,
+      path,
       { session_id: opts.sessionId, hold_id: holdId, hash, micros },
       true,
       (body) => body.result === "opened" || body.result === "already_open",
@@ -180,22 +186,30 @@ export function makeLedgerSocketClient(opts: LedgerClientOpts): LedgerSocketClie
     const code = errorCode(result);
     if (code === "unknown_token" || code === "insufficient_balance") return false;
     if (code === "stale_session") return failFatal("ledger rejected stale proxy session");
-    return fatalProtocol(LEDGER_OPEN_HOLD_PATH, result);
+    if (path === GATEWAY_OPEN_HOLD_PATH && result.response.status === 409 && code === "gateway_blocked") return "blocked";
+    return fatalProtocol(path, result);
   }
 
-  async function settleHold(holdId: string, chargedMicros: number): Promise<boolean> {
+  async function settle(holdId: string, chargedMicros: number, disposition?: GatewayDisposition): Promise<boolean> {
+    const path = disposition ? GATEWAY_SETTLE_HOLD_PATH : LEDGER_SETTLE_HOLD_PATH;
     if (!safeMicros(chargedMicros)) throw new RangeError("hold charge must be a nonnegative safe integer");
     const result = await call(
-      LEDGER_SETTLE_HOLD_PATH,
-      { session_id: opts.sessionId, hold_id: holdId, charged_micros: chargedMicros },
+      path,
+      { session_id: opts.sessionId, hold_id: holdId, charged_micros: chargedMicros, disposition },
       true,
       (body) => body.result === "settled" || body.result === "already_settled",
     );
     if (result.response.ok && (result.body.result === "settled" || result.body.result === "already_settled")) return true;
     if (errorCode(result) === "unknown_hold") return false;
     if (errorCode(result) === "stale_session") return failFatal("ledger rejected stale proxy session");
-    return fatalProtocol(LEDGER_SETTLE_HOLD_PATH, result);
+    return fatalProtocol(path, result);
   }
 
-  return { sessionId: opts.sessionId, startSession, getBalance, openHold, settleHold };
+  return {
+    sessionId: opts.sessionId, startSession, getBalance,
+    openHold: async (hash, micros, id) => await open(LEDGER_OPEN_HOLD_PATH, hash, micros, id) === true,
+    openGatewayHold: (hash, micros, id) => open(GATEWAY_OPEN_HOLD_PATH, hash, micros, id),
+    settleHold: (id, charge) => settle(id, charge),
+    settleGatewayHold: (id, charge, disposition) => settle(id, charge, disposition),
+  };
 }
