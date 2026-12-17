@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.31.0](https://gitlab.com/c99e/nullsink/-/compare/v1.30.2...v1.31.0) (2026-12-17)
+
+### Features
+
+* **examples:** verify a direct-to-model Tinfoil replica ([0e61514](https://gitlab.com/c99e/nullsink/-/commit/0e61514d229906d4c40deb15b1638e573b5e2fb5))
+* **proxy:** add an operator-only sealed Tinfoil gateway ([46dcb36](https://gitlab.com/c99e/nullsink/-/commit/46dcb36f956c2bfdf2ada63db91ba89ea41624d7))
+* **sealed:** support Tinfoil Go v0.18.3 and hybrid encryption ([6e0004a](https://gitlab.com/c99e/nullsink/-/commit/6e0004ab877117b47cdb729f676fde08874c7111))
+* **sealed:** honor per-request output limits on the model gateway ([9adb132](https://gitlab.com/c99e/nullsink/-/commit/9adb13230f36aa2c576058f55aef4f7a662a3036))
+* **sealed:** bound unresolved gateway attempts in the ledger ([af63bb3](https://gitlab.com/c99e/nullsink/-/commit/af63bb357e5de8434a8b513956befbfc607a2664))
+
+### Bug Fixes
+
+* **billing:** price token-only receipts on the sealed gateway ([b90b442](https://gitlab.com/c99e/nullsink/-/commit/b90b442998d021a5f276c6f8ec6357b458eb0dbd))
+* **sealed:** pause on gateway recovery and limit client reroutes ([74d51b5](https://gitlab.com/c99e/nullsink/-/commit/74d51b5dd91cc55da593aab07953af4cd6446d19))
+
+### Maintenance
+
+* upgrade Bun to 1.4.4 ([8708f95](https://gitlab.com/c99e/nullsink/-/commit/8708f956da90af1372c8eafa948e24267b492e67))
+* **release:** classify price syncs and version bumps as maintenance ([f7cd6ca](https://gitlab.com/c99e/nullsink/-/commit/f7cd6cad8551470581cc6f2135ca1c97630c0521))
+
 ## [1.30.2](https://gitlab.com/c99e/nullsink/-/compare/v1.30.1...v1.30.2) (2026-12-16)
 
 ### Bug Fixes
