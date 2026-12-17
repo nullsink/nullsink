@@ -19,7 +19,7 @@ func newGatewayHTTPClient(ctx context.Context, mount string) (*http.Client, erro
 	return gateway.Client, nil
 }
 
-// The SDK creates its own HTTP clients for catalog and nonce-bound evidence.
+// The catalog loader and SDK use separate HTTP clients for discovery.
 // The standalone staging CLI installs this transport before starting the SDK.
 type gatewayMetadataAuth struct {
 	host string

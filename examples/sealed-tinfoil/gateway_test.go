@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,12 +16,18 @@ import (
 	"github.com/tinfoilsh/tinfoil-go"
 )
 
+const (
+	testMount   = "https://stage.example/sealed-gateway"
+	testHost    = "gpt-oss-120b-inf7-2.tinfoil.containers.tinfoil.dev"
+	testCatalog = `{"gpt-oss-120b":{"project":"tinfoil-inference/gpt-oss-120b","hosts":["` + testHost + `"]}}`
+)
+
 func TestGatewayChecksEvidenceAtStagingBeforeChat(t *testing.T) {
-	const root = "https://stage.example/sealed-gateway"
-	mount, _ := url.Parse(root)
+	mount, _ := url.Parse(testMount)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
-	var evidence bool
+	var catalogs int
+	nonces := make(map[string]bool)
 	fixture := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method != "GET" || r.URL.Host != mount.Host || r.Header.Get("Authorization") != "Bearer "+operatorToken {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Redacted())
@@ -29,12 +36,16 @@ func TestGatewayChecksEvidenceAtStagingBeforeChat(t *testing.T) {
 		var body string
 		switch r.URL.Path {
 		case gatewayMount + "/catalog":
-			body = `{"gpt-oss-120b":{"project":"tinfoil-inference/gpt-oss-120b","hosts":["replica.example"]}}`
+			catalogs++
+			body = testCatalog
 		case gatewayMount + "/.well-known/tinfoil-attestation":
-			evidence = true
-			if r.URL.Query().Get("nonce") == "" || r.URL.Query().Get("enclave") != "replica.example" {
-				t.Error("expected a nonce and the catalog replica")
+			q := r.URL.Query()
+			nonce := q.Get("nonce")
+			challenge, err := hex.DecodeString(nonce)
+			if len(q) != 2 || q.Get("enclave") != testHost || err != nil || len(challenge) != 32 || nonces[nonce] {
+				t.Error("expected a fresh nonce and the catalog replica")
 			}
+			nonces[nonce] = true
 			body = `{}`
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
@@ -42,13 +53,63 @@ func TestGatewayChecksEvidenceAtStagingBeforeChat(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	http.DefaultTransport = gatewayMetadataAuth{host: mount.Host, key: operatorToken, next: fixture}
-	client, err := newGatewayHTTPClient(t.Context(), root)
+	client, err := newGatewayHTTPClient(t.Context(), testMount)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = writeChat(t.Context(), io.Discard, client, root+"/v1/", operatorToken, "test", false)
-	if !errors.Is(err, tinfoil.ErrAttestation) || !evidence {
+	err = writeChat(t.Context(), io.Discard, client, testMount+"/v1/", operatorToken, "test", false)
+	if !errors.Is(err, tinfoil.ErrAttestation) || catalogs != 1 || len(nonces) == 0 {
 		t.Fatalf("expected rejected evidence and zero chat POSTs, got %v", err)
+	}
+}
+
+func TestGatewayRejectsCatalogBeforeEvidence(t *testing.T) {
+	for _, tt := range []struct {
+		name, body string
+		status     int
+	}{
+		{"wrong project", strings.Replace(testCatalog, "/gpt-oss-120b", "/gpt-oss-120b-preview", 1), 200},
+		{"duplicate project", strings.Replace(testCatalog, `"project":`, `"project":"other","project":`, 1), 200},
+		{"missing model", `{}`, 200},
+		{"empty replicas", strings.Replace(testCatalog, `"`+testHost+`"`, "", 1), 200},
+		{"unrelated replica", strings.Replace(testCatalog, testHost, "other-inf7.tinfoil.containers.tinfoil.dev", 1), 200},
+		{"mixed hosts", strings.Replace(testCatalog, testHost, testHost+`","`+testHost+".example", 1), 200},
+		{"malformed", testCatalog + `{}`, 200},
+		{"oversized", testCatalog + strings.Repeat(" ", 2<<20), 200},
+		{"bad status", testCatalog, 503},
+		{"redirect", testCatalog, 302},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			original := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = original })
+			var calls int
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Method != "GET" || r.URL.String() != testMount+"/catalog" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Redacted())
+				}
+				return &http.Response{StatusCode: tt.status, Header: http.Header{"Location": {"https://other.example/"}},
+					Body: io.NopCloser(strings.NewReader(tt.body))}, nil
+			})
+			client, err := newGatewayHTTPClient(t.Context(), testMount)
+			if err == nil || client != nil || calls != 1 {
+				t.Fatalf("expected rejection after one catalog request, got %v and %d calls", err, calls)
+			}
+		})
+	}
+}
+
+func TestGatewayCatalogCancellation(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		return nil, r.Context().Err()
+	})
+	if client, err := newGatewayHTTPClient(ctx, testMount); client != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected caller cancellation, got %v", err)
 	}
 }
 
@@ -151,6 +212,9 @@ func TestGatewayMetadataAuthScope(t *testing.T) {
 		{"GET", "https://stage.example:999" + path, ""},
 		{"GET", "http://stage.example" + path, ""},
 		{"GET", "https://stage.example/sealed-gateway/%63atalog", ""},
+		{"GET", "https://stage.example/sealed-gateway/replica-attestation", ""},
+		{"GET", "https://stage.example/sealed-gateway/v1/models", ""},
+		{"GET", "https://user@stage.example" + path, ""},
 		{"GET", "https://stage.example" + path, "other.example"},
 		{"POST", "https://stage.example" + path, ""},
 	} {
