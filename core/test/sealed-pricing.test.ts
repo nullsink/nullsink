@@ -82,42 +82,50 @@ test("multiple values remain unbillable even when a joined report would be valid
   expect(sealedCharge([report, "private-value"])).toEqual({ reason: "multiple_reports", shape: "distinct" });
 });
 
-// The model sidecar emits a count triple and, when present, both cache counts.
-// https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main_test.go#L20-L24
+// https://github.com/tinfoilsh/inference/blob/v0.1.21/sidecar/main.go#L732-L760
 const gateway = { maxOutput: SEALED_MAX_OUTPUT, allowCounts: true };
 const counts = "prompt=74,completion=53,total=127";
 const withCache = "prompt=11,completion=3,total=14,cached_prompt_tokens=5,uncached_prompt_tokens=6";
+const model = ",model=gpt-oss-120b";
 
-test("only the gateway prices bare token counts, including split prompts, at ledger precision", () => {
-  expect(sealedCharge([counts], 200, gateway)).toEqual({ micros: 42, exceedsLimits: false });
-  expect(sealedCharge([withCache], 200, gateway)).toEqual({ micros: 3, exceedsLimits: false });
+test.each(["", model])("only an eligible gateway response can use sidecar counts with suffix '%s'", suffix => {
+  expect(sealedCharge([counts + suffix], 200, gateway)).toEqual({ micros: 42, exceedsLimits: false });
+  expect(sealedCharge([withCache + suffix], 200, gateway)).toEqual({ micros: 3, exceedsLimits: false });
+  for (const value of [counts + suffix, withCache + suffix]) {
+    expect(sealedCharge([value])).toEqual({ reason: "missing_field", field: suffix ? "cost_usd" : "model" });
+    expect(sealedCharge([value], 200, { ...gateway, allowCounts: false })).toHaveProperty("reason");
+  }
+});
+
+test("gateway receipts can reorder fields or supply a complete quote", () => {
   expect(sealedCharge(["total=14, uncached_prompt_tokens=6,completion=3,cached_prompt_tokens=5,prompt=11"], 200, gateway))
     .toEqual({ micros: 3, exceedsLimits: false });
-  for (const value of [counts, withCache]) {
-    expect(sealedCharge([value])).toEqual({ reason: "missing_field", field: "model" });
-  }
   expect(sealedCharge([report], 200, gateway)).toEqual({ micros: 21, exceedsLimits: false });
 });
 
 test("the gateway checks the output limit independently of receipt format", () => {
   const over = { reason: "output_limit_exceeded" } as const;
   expect(sealedCharge([counts], 200, { maxOutput: 52, allowCounts: true })).toEqual(over);
+  expect(sealedCharge([counts + model], 200, { maxOutput: 52, allowCounts: true })).toEqual(over);
   for (const allowCounts of [true, false]) {
     expect(sealedCharge([report], 200, { maxOutput: 9, allowCounts })).toEqual(over);
     expect(sealedCharge([report], 200, { maxOutput: 10, allowCounts })).toEqual({ micros: 21, exceedsLimits: false });
   }
 });
 
-test("gateway billing never falls back to token counts on a partial, conflicting or unpriced quote", () => {
+test("gateway billing never ignores a model mismatch, fee or invalid quote", () => {
+  expect(sealedCharge([counts + ",model=other"], 200, gateway)).toEqual({ reason: "model_mismatch" });
   for (const value of [
-    counts + ",model=gpt-oss-120b", counts + ",cost_usd=0.0000429", counts + ",other_cost_usd=0",
+    counts + ",model=", counts + model + model, counts + model + ",cost_usd=invalid",
+    counts + model + ",web_search_calls=0", counts + model + ",other_cost_usd=0", counts + model + ",another_fee=0",
+    counts + ",cost_usd=0.0000429", counts + ",other_cost_usd=0",
     counts + ",web_search_calls=1", counts + ",another_fee=0", report.replace(SEALED_MODEL, "other"),
     report.replace("0.000021", "0.000020"), report.replace("0.000021", "0.000022"),
     report + ",web_search_calls=1", report + ",other_cost_usd=0.01",
   ]) expect(sealedCharge([value], 200, gateway)).toHaveProperty("reason");
 });
 
-test("gateway token counts must describe one bounded successful generation", () => {
+test.each(["", model])("gateway counts with suffix '%s' must describe one bounded successful generation", suffix => {
   for (const value of [
     "prompt=74,completion=53", "prompt=74,total=127", "completion=53,total=127",
     "prompt=0,completion=0,total=0", "prompt=1,completion=0,total=1", "prompt=0,completion=1,total=1",
@@ -126,12 +134,13 @@ test("gateway token counts must describe one bounded successful generation", () 
     counts + ",prompt=74", counts.replace("74", "074"), counts.replace("53", "-1"), counts.replace("127", "128"),
     counts + ",cached_prompt_tokens=1", counts + ",uncached_prompt_tokens=73",
     withCache.replace("=6", "=7"), withCache.replace("=5", "=5.0"),
-  ]) expect(sealedCharge([value], 200, gateway)).toHaveProperty("reason");
+  ]) expect(sealedCharge([value + suffix], 200, gateway)).toHaveProperty("reason");
+  const receipt = counts + suffix;
   for (const status of [201, 204, 302, 400, 412, 503]) {
-    expect(sealedCharge([counts], status, gateway)).toHaveProperty("reason");
+    expect(sealedCharge([receipt], status, gateway)).toHaveProperty("reason");
   }
-  expect(sealedCharge([counts, counts], 200, gateway)).toEqual({ reason: "multiple_reports", shape: "identical" });
-  expect(sealedCharge(counts.split(","), 200, gateway)).toEqual({ reason: "multiple_reports", shape: "split_fields" });
-  expect(sealedCharge(["prompt=130048,completion=1024,total=131072"], 200, gateway))
+  expect(sealedCharge([receipt, receipt], 200, gateway)).toEqual({ reason: "multiple_reports", shape: "identical" });
+  expect(sealedCharge(receipt.split(","), 200, gateway)).toEqual({ reason: "multiple_reports", shape: "split_fields" });
+  expect(sealedCharge(["prompt=130048,completion=1024,total=131072" + suffix], 200, gateway))
     .toEqual({ micros: 20121, exceedsLimits: false });
 });

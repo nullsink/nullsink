@@ -106,13 +106,13 @@ Older clients omit the required header. Older relays ignore it and can allow mor
 
 Every forwarded POST reserves the same **$0.020275** for the full pilot limits, even at one output token. Actual usage determines the debit. If a receipt reports more output than requested, the relay refunds the entire hold and persists a gateway fault in the ledger.
 
-The [model sidecar](https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main.go#L732-L758) reports `prompt`, `completion` and `total` when it has usage. It can also supply `cached_prompt_tokens` and `uncached_prompt_tokens` together. A buffered reply carries these counts in a header. A stream can supply them in a trailer at EOF. Neither delivery nor a provider price is guaranteed.
+The [model sidecar](https://github.com/tinfoilsh/inference/blob/v0.1.21/sidecar/main.go#L732-L760) reports `prompt`, `completion` and `total` when it has usage. It can also supply `cached_prompt_tokens` and `uncached_prompt_tokens` together. Starting with v0.1.21 it can include `model` without a price. If present, the model must match `gpt-oss-120b`.
 
-For an encrypted HTTP 200, nullsink accepts a counts-only header on a JSON response or a final trailer on an event stream. Both token counts must be positive, internally consistent and within the pilot limits. If the cache split is missing, every possible split must yield the same debit.
+For an encrypted HTTP 200, nullsink accepts these counts in a JSON response header or a final event stream trailer. A receipt with a model and no price must arrive exactly once. Prompt and completion counts must be positive, internally consistent and within the pilot limits. If the cache split is missing, every possible split must yield the same debit.
 
 The fixed route and validated catalog select `gpt-oss-120b`. [Tinfoil bills by the model header](https://github.com/tinfoilsh/inference/pull/7) that the relay sets. Nullsink trusts Tinfoil for the counts outside the encrypted body and applies its committed rate card. Compare the debit with the dedicated key’s actual spend to detect pricing drift.
 
-The router still requires a matching model and `cost_usd`. If the gateway supplies any model, price or fee field, the same checks apply. A partial quote, unknown field or conflicting report releases the hold and pauses the pilot.
+The router still requires a matching model and `cost_usd`. If the gateway supplies any price or fee field, the same checks apply. A partial quote, unknown field, mismatched model or conflicting report releases the hold and pauses the pilot.
 
 The streaming example displays the reply as it arrives, then waits for HTTP end-of-stream before reading the balance. A provider can send its billing trailer after the SSE `[DONE]` event. A client that closes at that event can interrupt settlement.
 

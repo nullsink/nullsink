@@ -18,11 +18,11 @@ export function sealedHoldMicros(): number {
 }
 
 const counts = ["prompt", "completion", "total"] as const;
-const sidecarKeys = [...counts, "cached_prompt_tokens", "uncached_prompt_tokens"] as const;
+const sidecarKeys = [...counts, "cached_prompt_tokens", "uncached_prompt_tokens", "model"] as const;
 const sidecarFields: ReadonlySet<string> = new Set(sidecarKeys);
 const quotedFields = ["model", ...counts, "cost_usd"] as const;
-const usageKeys = [...sidecarKeys, "model", "cost_usd", "web_search_calls", "other_cost_usd"] as const;
-type GatewayReceiptPolicy = { maxOutput: number; allowCounts: boolean };
+const usageKeys = [...sidecarKeys, "cost_usd", "web_search_calls", "other_cost_usd"] as const;
+type GatewayReceiptPolicy = { maxOutput: number; allowCounts: boolean; duplicateTrailer?: boolean };
 type UsageField = typeof usageKeys[number];
 const knownFields: ReadonlySet<string> = new Set(usageKeys);
 function isUsageField(name: string): name is UsageField {
@@ -67,14 +67,16 @@ function parseReport(value: string, status: number, gateway?: GatewayReceiptPoli
     if (fields.has(name)) return { reason: "duplicate_field", field: name };
     fields.set(name, value);
   }
-  // Only the pinned model gateway can use the sidecar's exact count-only format.
-  // Any quote, model or fee field requires the complete, cross-checked receipt.
-  // https://github.com/tinfoilsh/inference/blob/v0.1.17/sidecar/main.go#L732-L758
-  const countsOnly = gateway?.allowCounts && status === 200 && [...fields.keys()].every(key => sidecarFields.has(key));
-  for (const key of countsOnly ? counts : quotedFields) {
+  // The sidecar can name the model without quoting a price. Any price or fee
+  // still requires the full quote, even on a successful gateway response.
+  // https://github.com/tinfoilsh/inference/blob/v0.1.21/sidecar/main.go#L732-L760
+  const unquoted = gateway?.allowCounts && status === 200 && [...fields.keys()].every(key => sidecarFields.has(key));
+  for (const key of unquoted ? counts : quotedFields) {
     if (!fields.has(key)) return { reason: "missing_field", field: key };
   }
-  if (!countsOnly && fields.get("model") !== SEALED_MODEL) return { reason: "model_mismatch" };
+  if (fields.has("model") && fields.get("model") !== SEALED_MODEL) return { reason: "model_mismatch" };
+  // Keep the existing two-trailer exception limited to previously supported formats.
+  if (unquoted && fields.has("model") && gateway.duplicateTrailer) return { reason: "multiple_reports", shape: "identical" };
   if ((fields.get("web_search_calls") ?? "0") !== "0") return { reason: "expected_zero", field: "web_search_calls" };
   if (!/^0(?:\.0{1,9})?$/.test(fields.get("other_cost_usd") ?? "0")) return { reason: "expected_zero", field: "other_cost_usd" };
 
@@ -92,7 +94,7 @@ function parseReport(value: string, status: number, gateway?: GatewayReceiptPoli
   const exceedsLimits = total > CONTEXT_TOKENS || completion > SEALED_MAX_OUTPUT;
   // The sidecar uses zero for an unavailable count. Without a quote, accept
   // only a bounded chat with both counts positive before doing any price math.
-  if (countsOnly && (prompt === 0 || completion === 0 || exceedsLimits)) return { reason: "counts_out_of_bounds" };
+  if (unquoted && (prompt === 0 || completion === 0 || exceedsLimits)) return { reason: "counts_out_of_bounds" };
   let cached = 0;
   if (fields.has("cached_prompt_tokens") || fields.has("uncached_prompt_tokens")) {
     if (!fields.has("cached_prompt_tokens")) return { reason: "missing_field", field: "cached_prompt_tokens" };
@@ -111,7 +113,7 @@ function parseReport(value: string, status: number, gateway?: GatewayReceiptPoli
     output_tokens: completion,
   });
   if (!Number.isSafeInteger(micros)) return { reason: "invalid_rate_card_amount" };
-  if (countsOnly) {
+  if (unquoted) {
     // An unsplit prompt is unambiguous only when every possible cache split
     // produces the same debit at this context length.
     if (!fields.has("cached_prompt_tokens") &&
@@ -121,8 +123,7 @@ function parseReport(value: string, status: number, gateway?: GatewayReceiptPoli
     return { micros, exceedsLimits };
   }
 
-  // cost_usd is absent if any component was unpriced. Use the committed rate card to
-  // charge, checking the reported total for new fees or pricing drift before settlement.
+  // Check the quoted total against the committed rate card for new fees or pricing drift.
   const rawCost = fields.get("cost_usd")!; // Required above.
   const quoted = reportedMicros(rawCost);
   if (quoted === undefined) return { reason: "invalid_amount", field: "cost_usd" };
