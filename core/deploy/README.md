@@ -25,6 +25,35 @@ Check that payments can read the root-owned `/run/nullsink-monero-tip` and that 
 after two increasing node heights. A missing or stale checkpoint pauses expiry cleanup. Valid deposits still
 credit, but retained orders occupy shared slots. Investigate `MONERO CLEANUP PAUSED` before the cap fills.
 
+## Payment-safe rollback
+
+**Before starting `deploy.sh`, prepare for automatic rollback.** During wallet resync the
+`v1.32.0` poller can discard an outstanding Monero order after an empty scan. Stopping the
+ledger or suspending timers does not stop that poller. If wallet coverage is uncertain,
+**stop and disable v1.32.0 payments immediately**. Never run it to drain during resync.
+
+1. Block new orders and metered traffic on every ingress, including direct access. Drain
+   in-flight requests. Keep admission closed through verification. On the first upgraded
+   payments start, retain the original `ORDER_TTL_MS`, `REAP_GRACE_MS` and `ORDER_BACKSTOP_MS`
+   so older quotes get the correct deadlines.
+2. Reconcile every enabled rail, including open Lightning invoices. Verify wallet sync and
+   scan coverage. Quiesce writers and check both databases read-only. Require `ok` from
+   `PRAGMA integrity_check` and no rows from `PRAGMA foreign_key_check`. If either database
+   check fails or cannot run, stop both upgrades and downgrades. Before a downgrade,
+   require zero pending orders (`pending.db`, `pending_orders`), zero unacknowledged credits
+   (`pending.db`, `credit_outbox WHERE acked_at IS NULL`) and zero holds (`balances.db`, `holds`).
+3. **If work remains or coverage is uncertain, block the downgrade.** To recover forward,
+   keep old payments stopped and disabled before the deployment snapshot. Require a separately
+   tested startup restriction that blocks the old executable across restarts and reboots.
+   The deployer may re-enable the unit before commit. Without that protection, stop here.
+   Use the [verified external launcher](#release-verification) to resume the corrected release
+   on the same databases. Leave payments offline if necessary, even if `/rails` returns 503.
+   Never delete mappings or replay markers, or rewind databases or WAL files.
+4. After interruption, retain the rollback snapshot. The deploy command still exits nonzero
+   after successful restoration. Independently verify the active binaries, service and timer
+   states, website and `/rails`. Confirm original deadlines, one credit per settled payment
+   and no stranded holds or unacknowledged credits before reopening traffic.
+
 ## Routine operations
 
 Application commands below use the default installed tree, `/opt/nullsink/deploy`. Replace `vX.Y.Z`
@@ -73,7 +102,8 @@ changing the signer. Older GitHub archives retain their original verification pr
 The existing download fallback for `v1.14.0-rc.1`, `v1.14.0-rc.2`, `v1.14.0` and `v1.14.1`
 does not grant those archives the new GitHub signing identity.
 
-**First upgrade from GitLab.** Pin a reviewed checkout to an independently confirmed GitHub
+**First upgrade from GitLab.** Follow the [payment-safe rollback procedure](#payment-safe-rollback)
+before cutover. Pin a reviewed checkout to an independently confirmed GitHub
 commit containing this policy. Start there for the first upgrade and any retry after restoring
 older tools. The installed `v1.32.0` launcher only understands GitLab for newer tags. Never use
 a verifier from the download it is meant to authenticate. On Linux x86_64 the reviewed
