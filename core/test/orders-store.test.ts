@@ -29,7 +29,7 @@ test("removeOrder returns false when no row matches (rail, order_index)", () => 
   store.db.close();
 });
 
-test("composite key isolates rails: same index coexists, and removeOrder/openOrders/purgeStale only touch their own rail", () => {
+test("composite key isolates rails: same index coexists, and removeOrder/openOrders/reapExpired only touch their own rail", () => {
   rm(PENDING);
   const store = openOrderStore(PENDING);
   const mk = (rail: string, idx: number, createdAt: number) => ({ rail, order_index: idx, address: `${rail}${idx}`, hash: `h${rail}${idx}`, expected_atomic: 1, credit_micros: 1, received_atomic: 0, created_at: createdAt, rate_usd: 0 });
@@ -45,9 +45,9 @@ test("composite key isolates rails: same index coexists, and removeOrder/openOrd
   expect(store.openOrders("bitcoin").length).toBe(1); // bitcoin-5 survived the monero delete
 
   // a rail-scoped purge reaps only its own rail:
-  store.purgeStale(2000, "monero"); // nothing monero remains; bitcoin-5 (created 1000 < 2000) must stay
+  store.reapExpired("monero", 3000, 1000); // nothing monero remains; bitcoin-5 (created 1000 < 2000) must stay
   expect(store.openOrders("bitcoin").length).toBe(1);
-  store.purgeStale(2000, "bitcoin");
+  store.reapExpired("bitcoin", 3000, 1000);
   expect(store.openOrders("bitcoin").length).toBe(0); // now reaped
   store.db.close();
 });
@@ -70,6 +70,52 @@ const invoiceOrder = (index = 1): NewPendingOrder => ({
   rail: "lightning", order_index: index, address: "lnbcrt1invoice", hash: "key-hash",
   expected_atomic: 1_000_000, credit_micros: 2_000_000, received_atomic: 0, created_at: 10_000,
   rate_usd: 100_000, payment_ref: index.toString(16).padStart(64, "0"), expires_at: 910_000,
+});
+
+test("without saved cleanup settings, age limits still respect a known quote", () => {
+  const store = openOrderStore(":memory:");
+  const quote = { ...invoiceOrder(), rail: "bitcoin", payment_ref: null };
+  store.tryAddOrder(quote, 10);
+  store.reapExpired("bitcoin", quote.expires_at!, 2000, 1000);
+  expect(store.openCount()).toBe(1);
+  store.reapExpired("bitcoin", quote.expires_at! + 1, 2000, 1000);
+  expect(store.openCount()).toBe(0);
+  store.db.close();
+});
+
+test("address cleanup uses the original grace and backstop, once, across timing changes", () => {
+  rm(PENDING);
+  const initial = { ttlMs: 4000, graceMs: 500, backstopMs: 9000 };
+  const seed = openOrderStore(PENDING);
+  const base = { ...invoiceOrder(), rail: "monero", payment_ref: null, expires_at: null };
+  seed.tryAddOrder(base, 10); // pre-upgrade, no deadline
+  seed.tryAddOrder(invoiceOrder(), 10);
+  seed.db.close();
+
+  const first = openOrderStore(PENDING, initial);
+  expect(first.openOrders("monero")[0]!.expires_at).toBeNull();
+  first.backfillAddressDeadlines();
+  expect(first.openOrders("monero")[0]!.expires_at).toBe(14_000);
+  first.tryAddOrder({ ...base, order_index: 2, expires_at: 14_000 }, 10);
+  first.markSeen(2, "monero", 11_000);
+  first.db.close();
+
+  const shorter = openOrderStore(PENDING, { ttlMs: 1000, graceMs: 100, backstopMs: 2000 });
+  shorter.backfillAddressDeadlines();
+  shorter.reapExpired("monero", 14_500, 2000, 1100); // exact grace boundary
+  expect(shorter.openOrders("monero").map(o => o.expires_at)).toEqual([14_000, 14_000]);
+  shorter.db.close();
+
+  const longer = openOrderStore(PENDING, { ttlMs: 10_000, graceMs: 2000, backstopMs: 30_000 });
+  longer.backfillAddressDeadlines();
+  longer.reapExpired("monero", 14_501, 30_000, 12_000);
+  expect(longer.openOrders("monero").map(o => o.order_index)).toEqual([2]);
+  longer.reapExpired("monero", 19_000, 30_000, 12_000);
+  expect(longer.openOrders("monero")).toHaveLength(1);
+  longer.reapExpired("monero", 19_001, 30_000, 12_000);
+  longer.reapExpired("lightning", 1_000_000, 1, 1);
+  expect(longer.openOrders()).toEqual([expect.objectContaining(invoiceOrder())]);
+  longer.db.close();
 });
 
 test("existing pending database migrates additively and preserves Lightning metadata across reopen", () => {

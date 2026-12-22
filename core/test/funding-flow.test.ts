@@ -3,6 +3,7 @@
 // credit outbox, and /balance are production code. This is the smallest repeatable proof of the complete
 // browser-facing money path without sending a blockchain transaction.
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createHandler, type HandlerDeps, type RailView } from "./support/handler-combined";
 import { byteBoundHold } from "../src/hold";
 import { openDb } from "../src/ledger/db";
@@ -22,9 +23,8 @@ const MARGIN = 1.15;
 const CREDIT_USD = 10;
 const ORDER_TTL_MS = 4 * 60 * 60 * 1000;
 
-function fixture() {
+function fixture(orders = openOrderStore(":memory:"), ttlMs = ORDER_TTL_MS) {
   const balances = openDb(":memory:");
-  const orders = openOrderStore(":memory:");
   const progress = makeOrderStatus();
   let nextIndex = 40;
   const bitcoin: RailView = {
@@ -59,7 +59,7 @@ function fixture() {
     margin: MARGIN,
     buyMinUsd: 2,
     buyMaxUsd: 2_000,
-    orderTtlMs: ORDER_TTL_MS,
+    orderTtlMs: ttlMs,
     maxOpenOrders: 1_000,
     maxBuyBodyBytes: 4 * 1024,
     orderStatus: progress.get,
@@ -131,6 +131,43 @@ function poll(
   );
   return enqueued;
 }
+
+test("a shorter TTL and backstop after restart cannot shorten an issued address quote", async () => {
+  const dir = mkdtempSync("/tmp/nullsink-quote-");
+  const path = `${dir}/pending.db`;
+  const hour = 3_600_000;
+  const initial = { ttlMs: ORDER_TTL_MS, graceMs: hour / 2, backstopMs: 24 * hour };
+  const shorter = { ttlMs: hour, graceMs: hour / 4, backstopMs: 2 * hour };
+  const first = fixture(openOrderStore(path, initial));
+  try {
+    const { hash, address, orderIndex } = await quote(first, mintToken());
+    const order = first.orders.openOrders()[0]!;
+    first.orders.db.close();
+    const f = fixture(openOrderStore(path, shorter), shorter.ttlMs);
+    try {
+      const deadline = order.created_at + initial.ttlMs;
+      expect((await status(f, hash, address)).expires_at).toBe(deadline);
+      const unscoped = await f.handler(post("/order-status", { hash }));
+      expect(await unscoped.json()).toMatchObject({ expires_at: deadline });
+      const cfg = { scale: SATS_PER_BTC, asset: "bitcoin", rail: "bitcoin",
+        backstopMs: shorter.backstopMs, unfundedReapMs: shorter.ttlMs + shorter.graceMs };
+      const now = order.created_at + 3 * hour;
+      settle([], f.orders, now, cfg);
+      expect(f.orders.openCount()).toBe(1);
+      const payment = { orderIndex, idempotencyKey: "bitcoin:tx:40", amount: order.expected_atomic, confirmations: 3, final: true };
+      expect(settle([payment], f.orders, now + 1, cfg)).toBe(1);
+      expect(settle([payment], f.orders, now + 2, cfg)).toBe(0);
+      expect(drainCreditOutbox(f.orders, f.balances, now + 3).delivered).toBe(1);
+      expect(f.balances.getBalance(hash)).toBe(CREDIT_USD * 1_000_000);
+    } finally {
+      f.orders.db.close();
+      f.balances.db.close();
+    }
+  } finally {
+    first.balances.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("real funding endpoints progress from capability to quote to zero-confirmation payment to durable balance", async () => {
   const f = fixture();

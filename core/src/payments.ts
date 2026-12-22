@@ -41,6 +41,7 @@ const OUTBOX_AGE_ALERT_MS = numEnv("OUTBOX_AGE_ALERT_MS", 10 * 60 * 1000, 60_000
 const MARGIN = numEnv("MARGIN", DEFAULT_MARGIN, 1, 100);
 const BUY_MIN_USD = numEnv("BUY_MIN_USD", 2, 0.01, 1_000_000);
 const BUY_MAX_USD = numEnv("BUY_MAX_USD", 2000, BUY_MIN_USD, 1_000_000);
+const METRICS_FLUSH_MS = numEnv("METRICS_FLUSH_MS", 60 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
 const POLL_INTERVAL_MS = numEnv("POLL_INTERVAL_MS", 30_000, 1000, 3_600_000);
 // Consecutive FAILED poll ticks for one rail before escalating to an alertable ERROR marker ("POLL BLIND"). A
 // single miss is a normal transient; a streak means that rail's deposit detection is DOWN.
@@ -57,6 +58,10 @@ const REAP_GRACE_MS = numEnv("REAP_GRACE_MS", 30 * 60 * 1000, 60 * 1000, 24 * 60
 const ORDER_BACKSTOP_MS = numEnv("ORDER_BACKSTOP_MS", 24 * 60 * 60 * 1000, 60 * 60 * 1000, 30 * 24 * 60 * 60 * 1000);
 // Backstop must outlast the unfunded-reap horizon — else it fires first, silently disabling the fast reap AND
 // maybe dropping an order still confirming. numEnv validates vars independently, so guard this relation here.
+if (![ORDER_TTL_MS, REAP_GRACE_MS, ORDER_BACKSTOP_MS].every(Number.isSafeInteger)) {
+  log.error("boot", "order timing settings must be whole milliseconds");
+  process.exit(1);
+}
 if (ORDER_BACKSTOP_MS <= ORDER_TTL_MS + REAP_GRACE_MS) {
   log.error("boot", `ORDER_BACKSTOP_MS (${ORDER_BACKSTOP_MS}) must exceed ORDER_TTL_MS + REAP_GRACE_MS (${ORDER_TTL_MS + REAP_GRACE_MS})`);
   process.exit(1);
@@ -74,7 +79,9 @@ const READ_RATE_REFILL_PER_MIN = numEnv("READ_RATE_REFILL_PER_MIN", 3000, 1, 60_
 const readRateLimit = makeTokenBucket({ capacity: READ_RATE_CAPACITY, refillPerSec: READ_RATE_REFILL_PER_MIN / 60 });
 
 // The one on-disk store this service owns. The ledger opens balances.db; neither touches the other's.
-const orders = openOrderStore(PENDING_DB_PATH);
+const orders = openOrderStore(PENDING_DB_PATH, {
+  ttlMs: ORDER_TTL_MS, graceMs: REAP_GRACE_MS, backstopMs: ORDER_BACKSTOP_MS,
+});
 // Migrate acknowledged payloads written by pre-scrub releases through the normal exactly-once crossing. We
 // cannot erase them blindly: balances.db may have been restored independently and be missing the matching
 // applied_orders marker. Re-delivery either repairs that balance or returns already_applied; only that definite
@@ -161,6 +168,8 @@ const server = Bun.serve({
     return deny(500, "payments_error");
   },
 });
+// Only a validated, successfully bound service may pin deadlines for legacy quotes.
+orders.backfillAddressDeadlines();
 log.info("boot", `nullsink-payments ${BUILD_VERSION} listening on ${HOST}:${server.port} (credit socket ${CREDIT_SOCK})`);
 
 // --- On-chain settlement polling; Lightning and credit delivery have independent guards below. ---
@@ -259,7 +268,6 @@ void tickLightning();
 wakeCredit();
 
 // --- Metrics flush (aggregate, identity-free). ---
-const METRICS_FLUSH_MS = numEnv("METRICS_FLUSH_MS", 60 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
 metrics.reset(Date.now());
 function flushMetrics(): void {
   const out = metrics.formatMetricsLine(metrics.snapshot(), Date.now());

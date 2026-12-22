@@ -104,26 +104,8 @@ export function settle(inbounds: Incoming[], orders: OrdersStore, now: number, c
   if (rail === "lightning") throw new Error("Lightning requires invoice-specific cleanup");
   const enqueued = settlePayments(inbounds, orders, now, cfg);
 
-  // Absolute safety backstop: drop everything past the long horizon, including a paid-but-never-confirmed
-  // order (a dropped pool tx) the fast-reaper would otherwise keep sparing.
-  orders.purgeStale(now - cfg.backstopMs, rail);
-  // Fast-reap UNFUNDED orders: NEVER seen with incoming AND older than unfundedReapMs → abandoned.
-  // unfundedReapMs = quoted expires_at + a confirmation grace, so a buyer paying at the very end of their
-  // window still has time for a first sighting (which spares the order). Orders ever seen are spared until
-  // they reach finality and close (pay-once) or hit the backstop.
-  //
-  // "Ever seen" lives ONLY on disk, in seen_at — never in process memory. Anything in-memory is rebuilt empty
-  // on every process start, and the poller's first tick fires immediately, exactly when the local wallet/node
-  // is most likely still resyncing. A resyncing wallet reports an empty inbound list as a SUCCESS, not an
-  // error (rails/monero.ts), so that first tick is indistinguishable from "nobody paid" and would fast-reap an
-  // order the customer had already paid for. The durable column is the whole fix; keep it the single source of
-  // truth.
-  // openOrders is re-read here, so it sees the seen_at this very tick just wrote.
-  if (cfg.unfundedReapMs != null) {
-    const cutoff = now - cfg.unfundedReapMs;
-    for (const o of orders.openOrders(rail))
-      if (o.seen_at == null && o.created_at < cutoff) orders.removeOrder(o.order_index, rail);
-  }
+  // Reap after booking so a first sighting on the cutoff tick is durable before the fast path runs.
+  orders.reapExpired(rail, now, cfg.backstopMs, cfg.unfundedReapMs);
   // NO applied_orders purge here. applied_orders lives with the dedicated balance ledger and is never
   // purged: purging on the payments-side clock could drop a marker while an outbox retry is still in
   // flight → double-credit. It is ~50 bytes/sale; a payments→ledger safe-point watermark can prune it later.

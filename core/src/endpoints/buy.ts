@@ -130,6 +130,7 @@ export function makeBuy(d: PaymentsEndpointDeps) {
       // this count-gated insert is the authoritative, race-free ceiling that ALSO holds across processes
       // (two app instances sharing pending.db, where the in-memory counter can't see the other). In
       // single-process it never fails; if it ever does, log a COUNT-only line (no hash) and reject.
+      const expiresAt = instructions.paymentKind === "lightning_invoice" ? instructions.expiresAt : createdAt + ORDER_TTL_MS;
       const claimed = tryAddOrder(
         {
           rail: railName, // the buyer's chosen pay rail (defaults to DEFAULT_RAIL when the request omits it)
@@ -140,7 +141,8 @@ export function makeBuy(d: PaymentsEndpointDeps) {
           credit_micros: creditMicros,
           received_atomic: 0,
           created_at: createdAt,
-          ...(instructions.paymentKind === "lightning_invoice" ? { payment_ref: instructions.paymentRef, expires_at: instructions.expiresAt } : {}),
+          expires_at: expiresAt,
+          ...(instructions.paymentKind === "lightning_invoice" ? { payment_ref: instructions.paymentRef } : {}),
           rate_usd: rate, // lock the quote rate so settle books gross independent of any later MARGIN change
         },
         MAX_OPEN_ORDERS,
@@ -162,7 +164,7 @@ export function makeBuy(d: PaymentsEndpointDeps) {
         unit: r.unit,
         rate_usd: rate,
         confirmations_required: r.confirmations,
-        expires_at: instructions.paymentKind === "lightning_invoice" ? instructions.expiresAt : createdAt + ORDER_TTL_MS,
+        expires_at: expiresAt,
       });
     } finally {
       pendingCreates--;

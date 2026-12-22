@@ -61,6 +61,22 @@ const spawn = (path: string, env: Record<string, string | undefined>) => {
   return p;
 };
 
+test("an invalid payments replacement cannot pin legacy quotes to its timing", async () => {
+  dir = mkdtempSync("/tmp/nullsink-order-boot-");
+  const path = `${dir}/pending.db`;
+  const orders = openOrderStore(path);
+  try {
+    orders.tryAddOrder({ rail: "monero", order_index: 1, address: "8waiting", hash: hashToken("waiting"),
+      expected_atomic: 1, credit_micros: 1, received_atomic: 0, created_at: Date.now(), rate_usd: 150 }, 10);
+    const p = spawn(PAYMENTS, { PAY_RAILS: "unknown", PENDING_DB_PATH: path, ORDER_TTL_MS: "3600000" });
+    expect(await p.exited).toBe(1);
+    expect(await new Response(p.stderr).text()).toContain("unknown rail");
+    expect(orders.openOrders()[0]!.expires_at).toBeNull();
+  } finally {
+    orders.db.close();
+  }
+});
+
 test("sealed startup validates before ledger takeover and ordinary Tinfoil can boot with the pilot disabled", async () => {
   dir = mkdtempSync("/tmp/nullsink-sealed-boot-");
   const socket = `${dir}/ledger.sock`;
@@ -206,6 +222,7 @@ test.each(["disabled", "exhausted", "exhausted with replica selection"])("paymen
   for (let i = 0; i < 50 && !walletRequested; i++) await Bun.sleep(100);
   expect(walletRequested).toBe(true);
   const queued = openOrderStore(pendingDb);
+  expect(queued.openOrders("monero")[0]!.expires_at).toBeGreaterThan(0);
   expect(queued.enqueueCredit("smoke-tx-1", hashToken(token), 5_000_000, Date.now())).toBe(true);
   queued.db.close();
 
