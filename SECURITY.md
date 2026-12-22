@@ -15,7 +15,8 @@ This policy covers the whole repository — both the `core/` services and the `s
   <https://nullsink.is/.well-known/security.txt>). Fingerprint:
   `2944 14D5 3A90 CCA3 B0F0 4E7C E494 1F1F F3F2 FF08`. PGP-aware clients can also auto-discover it (WKD)
   when emailing `security@nullsink.is`.
-- Please do **not** open a public issue or merge request for a security report; use the encrypted email path.
+- Keep security reports out of public GitHub issues, pull requests and GitLab discussions.
+  Send sensitive details by encrypted email using the key above.
 
 Include what you'd want if you were triaging it: a clear description, the affected commit/version, a minimal
 proof-of-concept or reproduction, and the impact you think it has.

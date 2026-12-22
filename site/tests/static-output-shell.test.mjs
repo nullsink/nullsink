@@ -67,7 +67,13 @@ test("the site routes and published guides share the canonical document shell", 
     assert.match(footer, /href="\/terms\/"/);
     assert.match(footer, /class="footer-links__row(?: [^"]+)?" role="group" aria-label="Site links"/);
     assert.match(footer, /class="footer-links__row" role="group" aria-label="Community links"/);
-    assert.match(footer, /href="https:\/\/gitlab\.com\/c99e\/nullsink"/);
+    assert.match(footer, /href="https:\/\/github\.com\/nullsink\/nullsink" rel="noreferrer noopener">GitHub<\/a>/);
+    if (route.id === "trust") {
+      assert.match(html, /href="https:\/\/github\.com\/nullsink\/nullsink" rel="noreferrer noopener">public source code<\/a>/);
+    }
+    if (route.id === "docs") {
+      assert.match(html, /href="https:\/\/github\.com\/nullsink\/nullsink#connect-a-client" rel="noreferrer noopener">compatibility list<\/a>/);
+    }
     assert.match(footer, /href="https:\/\/discord\.gg\/zE4jEcgTfS" rel="noreferrer noopener" aria-label="Join nullsink on Discord"/);
     assert.match(footer, /href="https:\/\/matrix\.to\/#\/#nullsink:matrix\.org" rel="noreferrer noopener" aria-label="Join nullsink on Matrix"/);
     assert.match(footer, /href="https:\/\/x\.com\/usenullsink" rel="noreferrer noopener" aria-label="Follow nullsink on X \(@usenullsink\)"/);

@@ -1,11 +1,33 @@
 # Contributing to nullsink
 
-nullsink handles money and makes privacy promises. Changes to billing, payment rails,
-header scrubbing, logging, or retained data need focused tests and an explicit impact
-assessment in the merge request.
+Development happens on [GitHub](https://github.com/nullsink/nullsink). Discuss large
+changes in a [GitHub issue](https://github.com/nullsink/nullsink/issues) before
+implementation. [Report vulnerabilities privately](SECURITY.md).
 
-Report vulnerabilities privately through [SECURITY.md](SECURITY.md). Discuss large
-changes in an issue before implementation.
+## Get the source
+
+For a fresh checkout, run
+
+```sh
+git clone https://github.com/nullsink/nullsink.git
+cd nullsink
+git switch -c my-change
+```
+
+To keep an existing GitLab checkout, inspect `git status` and `git remote -v` first.
+Save any local work before switching branches. If the GitHub repository already has a
+remote, use its name below and skip the first command. Otherwise choose an unused
+name so your existing remotes and tracking branches stay intact.
+
+```sh
+git remote add github https://github.com/nullsink/nullsink.git
+git fetch github
+git switch --no-track -c my-change github/main
+```
+
+Push the feature branch to your fork or, if you have write access, to the GitHub
+remote. For the second example, use `git push -u github my-change` with write access.
+Open a pull request against `nullsink/nullsink:main`.
 
 ## Develop
 
@@ -22,18 +44,38 @@ python3 -m pip install -r infra/ansible/requirements.txt
 Run **`bun run check`** from the repository root. To repeat one suite, append
 `app` (types, tests and builds), `browser` (Chromium against a local preview),
 `go` (client fixtures) or `ops` (lint, infrastructure and web release fixtures).
-The GitHub checks run the same suites on Linux for every pull request, including
-drafts and title edits, on pushes to `main` and on manual runs. Use a Conventional
-Commit title even on drafts. The PR result is **Required checks**.
 
-Use a Conventional Commit merge-request title and squash merge. Match the surrounding
-code and keep comments focused on invariants or non-obvious constraints.
+## Pull requests
 
-The squash title determines the changelog section and release bump. Use
-`chore(pricing)` for routine price syncs and `chore(deps)` for version-only updates.
-Both appear under **Maintenance** and can trigger a patch release on their own.
-Existing `deps` titles work the same way. Other chores do not trigger a release.
-Use `fix` for a defect, such as correcting a rate calculation, and `feat` for new functionality.
+Use a Conventional Commit title even for drafts. Explain the impact and include
+focused tests for changes to billing, payment rails, header scrubbing, logging or
+retained data. Match the surrounding code and keep comments focused on invariants
+or non-obvious constraints.
+
+GitHub Actions runs all four suites on pull requests, including drafts, updates,
+title edits and marking a draft ready for review. Keep your branch up to date with
+`main`. **Required checks** must pass on the current revision before merging.
+Squash merge with the validated pull request title as the commit subject.
+Pushes to `main` and manual runs use **Validation summary**.
+
+The squash title determines the changelog section and release bump. Use `fix`
+for a defect and `feat` for new functionality. Use `chore(pricing)` for routine
+price syncs and `chore(deps)` for version-only updates. Both appear under
+**Maintenance** and can trigger a patch release on their own. Existing `deps`
+titles work the same way. Other chores do not trigger a release.
+
+## Open work on GitLab
+
+GitLab repository writes and CI are frozen. The original discussions remain
+available. Preserve attribution and link any follow-up pull request to its source.
+
+- [!126 · Monitor retries and slow Tor connections](https://gitlab.com/c99e/nullsink/-/merge_requests/126)
+  conflicts in the monitor script. Preserve the safeguards from
+  [!194](https://gitlab.com/c99e/nullsink/-/merge_requests/194) when reconciling it.
+- [!149 · Version balance and funding routes](https://gitlab.com/c99e/nullsink/-/merge_requests/149)
+  needs the route changes, client documentation and API contract tests reconciled together.
+- [Issue 1 · Sealed Tinfoil chat pilot](https://gitlab.com/c99e/nullsink/-/work_items/1)
+  remains the tracking issue for the pilot.
 
 ## Operations
 
@@ -41,46 +83,26 @@ See the [operations guide](core/deploy/README.md) for host setup, application de
 component upgrades, backups, recovery and configuration ownership. The
 [Ansible entry point](infra/ansible/README.md) covers conventional edge configuration and its render checks.
 
-## GitLab CI and releases
+## Releases and maintenance
 
-Open a merge request, including a draft, to run CI for a feature branch. Pushing a branch
-without an MR does not start CI; a manual pipeline remains available when needed. Ordinary
-MRs always run workspace tests, typechecks, and builds. Browser E2E runs when site files,
-shared core source, dependencies, or CI configuration change. Deploy lint runs when infrastructure,
-deploy files, its scripts, dependencies, or CI configuration change. Infrastructure render/parsing checks run
-on infrastructure, deploy or CI changes. CI changes select all checks.
-Every merge to `main` still runs all checks, including release merges. A manual pipeline
-with `schedule_task=none` also runs all checks regardless of changed paths.
-
-After a successful non-release `main` pipeline, `prepare-release` automatically creates or
-refreshes one release MR with accumulated changes. It refuses an outdated main commit and
-serializes release preparation. Review and merge the release MR when ready to publish.
-
-New release MRs and job-token refresh pipelines run a strict `release-metadata` check instead
-of repeating application CI. It regenerates the release from current main and compares all
-three generated files exactly (using the bot commit's date for the new changelog heading).
-It verifies a single commit, its versioned subject, file modes, and the absence of any other
-changes. It executes the generator from main, not from the release branch. Stale releases
-must be refreshed; non-generated edits belong in an ordinary feature MR with application
-CI. The release's main pipeline still validates, builds, signs, and publishes normally.
-
-Published signatures cover one checksum manifest for the application binaries, website and operating
-bundles. Keep the signer policy and verifier in `core/deploy/verify-release.sh`; CI and operators share
-`core/deploy/install-cosign.sh` for the pinned verification client. Changes to release files must update
-both the checksum command and publisher asset list. The verifier itself remains in the reviewed source
-and signed deploy bundle; it does not need a separate published asset. Publication retries compare all
-existing package files with the candidate before uploading missing files. Reuse the exact original files,
-including the signature bundle; rebuilt or re-signed conflicts fail without overwriting retained files.
-Resolve partial-publication conflicts deliberately before retrying rather than replacing immutable assets.
-Installation checks exact required entries, not
-merely whichever downloaded files happen to appear in a manifest. See the
+Release preparation and publishing are paused. Download existing artifacts from
+their original [GitHub](https://github.com/nullsink/nullsink/releases) or
+[GitLab](https://gitlab.com/c99e/nullsink/-/releases) release pages.
+[v1.32.0](https://gitlab.com/c99e/nullsink/-/releases/v1.32.0) is on GitLab.
+For signed GitLab releases, follow the
 [release verification procedure](core/deploy/README.md#release-verification).
+Keep the original files and signature bundles together.
 
-Price-sync schedules skip setup when data is unchanged. Changed data gets focused pricing,
-catalog, and models-endpoint checks before pushing; its bot MR runs normal application CI.
-The deliberate `FUND_MOCK=1` production-build exclusion check remains in site tests.
+The four-hour price check and Monday 06:00 UTC pin check are paused.
+To check pins manually, run `(cd core && bash scripts/check-pins.sh)`. For a price
+refresh, use a clean checkout with dependencies installed. The following commands
+rewrite the price and model data locally. Review the diff and submit any changes
+by pull request.
 
-Project setting: enable **Pipelines must succeed** so a failed required check blocks merging.
-CI configuration alone does not enable this GitLab project setting.
+```sh
+(cd core && bun run cli/sync-prices.ts)
+(cd site && bun run sync:models)
+git diff -- core/src/cost/prices.json site/src/data/models.json
+```
 
 Contributions are licensed AGPL-3.0-or-later under the terms in [LICENSE](LICENSE).
