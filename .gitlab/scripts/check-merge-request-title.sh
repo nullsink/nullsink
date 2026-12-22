@@ -3,12 +3,14 @@
 set -euo pipefail
 
 title="${1:-}"
-# GitLab prefixes draft MRs; validate the subject they will have when marked ready.
-title="${title#Draft: }"
+# Only GitLab prefixes draft titles. GitHub tracks draft status separately.
+if [[ "${2:-}" != --github ]]; then
+  title="${title#Draft: }"
+fi
 type='(feat|fix|perf|refactor|docs|test|build|ci|deps|chore|style)'
 scope='(\([a-z0-9][a-z0-9._/-]*\))?'
 
-if [[ "$title" =~ ^${type}${scope}!?:[[:space:]].+ ]]; then
+if [[ "$title" =~ ^${type}${scope}!?:[[:blank:]]+[^[:space:]] && "$title" != *$'\n'* && "$title" != *$'\r'* ]]; then
   printf 'valid Conventional Commit title: %s\n' "$title"
   exit 0
 fi

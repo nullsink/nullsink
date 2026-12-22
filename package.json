@@ -4,6 +4,7 @@
   "type": "module",
   "workspaces": ["core", "site"],
   "scripts": {
+    "check": "bash core/scripts/check.sh",
     "typecheck": "bun --filter '*' typecheck",
     "test": "bun --filter './core' test && bun --filter './site' test",
     "build": "bun --filter '*' build",
