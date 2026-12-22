@@ -90,6 +90,12 @@ test("sealed startup validates before ledger takeover and ordinary Tinfoil can b
       expect(await new Response(candidate.stderr).text()).toContain("Sealed chat requires");
       expect(await serving.getBalance(hash)).toBe(600);
     }
+    for (const [name, value] of [["METRICS_FLUSH_MS", "59999"], ["SHUTDOWN_GRACE_MS", "50001"]] as const) {
+      const candidate = spawn(PROXY, { ...env, [name]: value });
+      expect(await candidate.exited).toBe(1);
+      expect(await new Response(candidate.stderr).text()).toContain(`invalid ${name}=`);
+      expect(await serving.getBalance(hash)).toBe(600);
+    }
     // Valid credentials alone do not authorize taking over a ledger without an allowance.
     const uninitialized = spawn(PROXY, { ...env, TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: hash });
     expect(await uninitialized.exited).toBe(1);
