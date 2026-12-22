@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.32.0](https://gitlab.com/c99e/nullsink/-/compare/v1.31.0...v1.32.0) (2026-12-22)
+
+### Features
+
+* **gateway:** let operators request a replica before sealing chat ([e8bf7bd](https://gitlab.com/c99e/nullsink/-/commit/e8bf7bdbe63566956a17eecd53bdbcf3b2444a91))
+
+### Bug Fixes
+
+* **gateway:** accept Tinfoil usage counts with a pinned model ([baba820](https://gitlab.com/c99e/nullsink/-/commit/baba82010b3f8647e7eeb12186897b2fbf8f2d4a))
+
+### Maintenance
+
+* **pricing:** sync prices from models.dev ([ad0a2f4](https://gitlab.com/c99e/nullsink/-/commit/ad0a2f4b318b2b0881543457252bc043c8a22f60))
+
 ## [1.31.0](https://gitlab.com/c99e/nullsink/-/compare/v1.30.2...v1.31.0) (2026-12-17)
 
 ### Features
