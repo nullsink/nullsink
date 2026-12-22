@@ -45,14 +45,14 @@ test("latestOpenOrderByHash returns the NEWEST open order for a hash (DESC), wit
   store.db.close();
 });
 
-// orders.ts:154 — `purgeStale` deletes `created_at < beforeMs` (STRICT). The `<`↔`<=` boundary lives in a SQL
+// The backstop uses a strict cutoff. The `<`↔`<=` boundary lives in a SQL
 // string Stryker can't mutate, so pin it: an order created exactly AT the cutoff must SURVIVE (one-tick-early
 // reap = lost credit).
-test("purgeStale keeps an order created exactly AT the cutoff (strict <, not <=)", () => {
+test("reapExpired keeps an order created exactly AT the cutoff (strict <, not <=)", () => {
   const store = openOrderStore(":memory:");
   store.tryAddOrder(mk({ order_index: 0, created_at: 2000 }), SEED_MAX); // == cutoff → must survive
   store.tryAddOrder(mk({ order_index: 1, created_at: 1999 }), SEED_MAX); // < cutoff → reaped
-  store.purgeStale(2000);
+  store.reapExpired("monero", 3000, 1000);
   expect(store.openOrders().map((o) => o.order_index)).toEqual([0]);
   store.db.close();
 });

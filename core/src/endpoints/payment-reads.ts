@@ -95,7 +95,7 @@ export function makeOrderStatus(d: PaymentsEndpointDeps) {
       received: (received / meta.scale).toFixed(decimalsOf(meta.scale)),
       expected: (order.expected_atomic / meta.scale).toFixed(decimalsOf(meta.scale)),
       unit: meta.unit,
-      expires_at: lightning ? order.expires_at : order.created_at + ORDER_TTL_MS,
+      expires_at: order.expires_at ?? order.created_at + ORDER_TTL_MS,
     });
   };
 }
