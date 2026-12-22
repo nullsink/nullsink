@@ -97,7 +97,8 @@ class WebReleaseTasks(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
-    def release(self, tag, marker, *, missing_reference=False, malformed_archive=False, bad_signature=False):
+    def release(self, tag, marker, *, source="gitlab", signer=None, missing_reference=False,
+                malformed_archive=False, bad_signature=False):
         root = self.work / f"build-{tag}" / "dist"
         root.mkdir(parents=True)
         script = f"_assets/app.{marker}.js"
@@ -130,7 +131,10 @@ class WebReleaseTasks(unittest.TestCase):
             file.write_text(content)
         if missing_reference:
             (root / script).unlink()
-        destination = self.http / "release" / tag / "downloads"
+        if source == "github":
+            destination = self.http / "github.com/nullsink/nullsink/releases/download" / tag
+        else:
+            destination = self.http / "gitlab.com/c99e/nullsink/-/releases" / tag / "downloads"
         destination.mkdir(parents=True)
         archive = destination / f"nullsink-ui-{tag}.tar.gz"
         if malformed_archive:
@@ -141,7 +145,8 @@ class WebReleaseTasks(unittest.TestCase):
         subprocess.run(
             ["bash", "-c", 'source "$1"; fixture_release_manifest "$2" "$3"',
              "fixture", str(FIXTURES), str(destination), tag],
-            env=self.environment, check=True, capture_output=True, text=True,
+            env={**self.environment, "FIXTURE_SIGNER": signer or source},
+            check=True, capture_output=True, text=True,
         )
         if bad_signature:
             (destination / "SHA256SUMS.sigstore.json").write_text('{"wrongSignature":true}\n')
@@ -156,7 +161,8 @@ class WebReleaseTasks(unittest.TestCase):
             "nullsink_web_tools": str(REPO / "core/deploy"),
             "nullsink_web_owner": pwd.getpwuid(os.getuid()).pw_name,
             "nullsink_web_group": grp.getgrgid(os.getgid()).gr_name,
-            "nullsink_web_release_url": f"{self.url}/release",
+            # Keep the real public host and path in the loopback request to test both defaults.
+            "nullsink_web_release_url": self.url + "/{{ nullsink_web_public_release_url | regex_replace('^https://', '') }}",
             "nullsink_web_initial_install": initial,
             "nullsink_web_domain": "localhost",
             "nullsink_web_probe_url": f"{self.url}/site",
@@ -225,6 +231,17 @@ class WebReleaseTasks(unittest.TestCase):
         self.assertEqual(current.readlink(), old)
         self.assertEqual(self.retained_roots(), retained)
 
+        self.release("v1.32.1", "new", source="github", signer="gitlab")
+        output = self.apply("v1.32.1", success=False)
+        self.assertIn("release signature verification failed", output)
+        self.assertEqual(current.readlink(), old)
+        self.assertEqual(self.retained_roots(), retained)
+
+    def test_unsupported_tag_fails_before_download(self):
+        output = self.apply("v1.14.8", initial=True, success=False)
+        self.assertIn("unsupported release tag", output)
+        self.assertFalse(self.cache.exists())
+
     def test_bad_archive_and_missing_reference_never_change_current_site(self):
         self.release("v1.24.0", "old")
         self.apply("v1.24.0", initial=True)
@@ -245,20 +262,20 @@ class WebReleaseTasks(unittest.TestCase):
                 self.assertEqual(current.readlink(), old)
                 self.assertEqual(self.retained_roots(), retained)
 
-    def test_forward_and_rollback_keep_both_generations_of_assets(self):
-        old = self.release("v1.24.0", "old")
-        self.release("v1.24.1", "new")
-        self.apply("v1.24.0", initial=True)
+    def test_forward_and_rollback_across_forges_keep_both_generations_of_assets(self):
+        old = self.release("v1.32.0", "old")
+        self.release("v1.32.1-rc.1", "new", source="github")
+        self.apply("v1.32.0", initial=True)
         current = self.web / "current-web"
         original = current.resolve()
-        self.apply("v1.24.1")
+        self.apply("v1.32.1-rc.1")
         forward = current.resolve()
         self.assertNotEqual(forward, original)
         for marker in ("old", "new"):
             self.assertTrue((current / f"_assets/app.{marker}.js").is_file())
             self.assertTrue((current / f"assets/site.{marker}.css").is_file())
         forward_document = (forward / "index.html").read_bytes()
-        self.apply("v1.24.0")
+        self.apply("v1.32.0")
         self.assertEqual((current / "index.html").read_bytes(), (old / "index.html").read_bytes())
         self.assertEqual((forward / "index.html").read_bytes(), forward_document)
         self.assertTrue(original.is_dir())
@@ -266,7 +283,7 @@ class WebReleaseTasks(unittest.TestCase):
             self.assertTrue((current / f"_assets/app.{marker}.js").is_file())
             self.assertTrue((current / f"assets/site.{marker}.css").is_file())
         roots = self.retained_roots()
-        self.apply("v1.24.0")
+        self.apply("v1.32.0")
         self.assertEqual(self.retained_roots(), roots)
 
     def test_post_activation_http_failure_allows_explicit_rollback(self):

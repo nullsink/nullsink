@@ -193,8 +193,10 @@ function runLegacyInstall(mode: string, tag = "v1.14.7") {
     stderr: "pipe",
   });
   const out = output(result);
-  expect(out).toContain("test-only cosign boundary accepted");
-  expect(out).toContain(`nullsink-ui-${tag}.tar.gz: OK`);
+  if (mode !== "unsupported") {
+    expect(out).toContain("test-only cosign boundary accepted");
+    expect(out).toContain(`nullsink-ui-${tag}.tar.gz: OK`);
+  }
   return result;
 }
 
@@ -230,11 +232,12 @@ test("a bounded historical release with an incomplete reference closure is refus
   expect(out).toContain("stage_present=no");
 });
 
-test("an unpublished legacy tag cannot bypass the canonical site contract", () => {
-  const result = runLegacyInstall("good", "v1.14.8");
+test("an unpublished legacy tag is refused even before checking the site signature", () => {
+  const result = runLegacyInstall("unsupported", "v1.14.8");
   const out = output(result);
   expect(result.exitCode, out).toBe(0);
-  expect(out).toContain("has no supported UI contract");
+  expect(out).toContain("unsupported release tag: v1.14.8");
+  expect(out).not.toContain("test-only cosign boundary accepted");
   expect(out).toContain("result=refused");
   expect(out).toContain("current=");
   expect(out).toContain("root=no");

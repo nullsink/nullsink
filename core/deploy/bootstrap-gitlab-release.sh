@@ -22,6 +22,8 @@ fail() {
 
 [ -f "$script_dir/verify-release.sh" ] && [ ! -L "$script_dir/verify-release.sh" ] \
   || fail "trusted sibling verify-release.sh is required; run this bridge from reviewed verification tooling"
+[ "$(bash "$script_dir/verify-release.sh" --source "$tag")" = gitlab ] \
+  || fail "this historical bridge only supports GitLab releases"
 
 for command in cosign awk curl sha256sum tar cmp; do
   command -v "$command" >/dev/null || fail "$command is required"

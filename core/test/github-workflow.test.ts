@@ -62,10 +62,22 @@ test("tool pins and browser diagnostics survive the migration", () => {
   expect(report.with?.path).toBe("site/playwright-report/\nsite/test-results/\n");
 });
 
+test("release metadata is checked against the actual PR before installing anything", () => {
+  const steps = jobs.app.steps;
+  const release = steps.find(step => step.env?.PR_HEAD)!;
+  expect(release.if).toBe("${{ github.event_name == 'pull_request' }}");
+  expect(release.env).toEqual({
+    PR_BASE: "${{ github.event.pull_request.base.sha }}",
+    PR_HEAD: "${{ github.event.pull_request.head.sha }}",
+    PR_REPO: "${{ github.event.pull_request.head.repo.full_name }}",
+    PR_TITLE: "${{ github.event.pull_request.title }}",
+  });
+  expect(steps.find(step => step.run)).toBe(release);
+});
+
 test("the PR title stays data and must itself be a Conventional Commit", () => {
-  const title = jobs.app.steps.find(step => step.env?.PR_TITLE)!;
+  const title = jobs.app.steps.at(-1)!;
   expect(title.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
-  expect(jobs.app.steps.at(-1)).toBe(title); // An invalid draft title must not suppress the app suite.
   expect(title.env?.PR_TITLE).toBe("${{ github.event.pull_request.title }}");
   expect(title.run).toBe('bash .gitlab/scripts/check-merge-request-title.sh "$PR_TITLE" --github');
   for (const [value, valid] of [

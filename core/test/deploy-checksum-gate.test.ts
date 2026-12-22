@@ -13,7 +13,7 @@ const HARNESS = String.raw`
 set -euo pipefail
 LIB="$1"; VERIFIER="$2"; FIXTURE="$3"; ENTRY="$4"; MODE="$5"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-fixture="$work/assets"; tag=v1.24.0
+fixture="$work/assets"; tag="$6"; FIXTURE_SIGNER="$7"
 NULLSINK_BINARY_DIR="$work/installed"
 mkdir -p "$fixture" "$NULLSINK_BINARY_DIR"
 source "$FIXTURE"
@@ -52,7 +52,11 @@ case "$MODE" in
     mv "$work/bundle" "$fixture/SHA256SUMS.sigstore.json"
     ;;
   wrong_issuer)
-    sed 's/"issuer":"https:\/\/gitlab.com"/"issuer":"https:\/\/attacker.invalid"/' "$fixture/SHA256SUMS.sigstore.json" > "$work/bundle"
+    sed 's|"issuer":"[^"]*"|"issuer":"https://attacker.invalid"|' "$fixture/SHA256SUMS.sigstore.json" > "$work/bundle"
+    mv "$work/bundle" "$fixture/SHA256SUMS.sigstore.json"
+    ;;
+  wrong_workflow)
+    sed 's|/release.yml@|/checks.yml@|' "$fixture/SHA256SUMS.sigstore.json" > "$work/bundle"
     mv "$work/bundle" "$fixture/SHA256SUMS.sigstore.json"
     ;;
   manifest_mutation) printf '\n' >> "$fixture/SHA256SUMS" ;;
@@ -62,6 +66,11 @@ case "$MODE" in
     ;;
   wrong_release)
     fixture_release_manifest "$fixture" v1.24.1 nullsink-ledger-linux-x64 nullsink-proxy-linux-x64 nullsink-payments-linux-x64
+    ;;
+  mixed_release)
+    sed -n 's/  deploy-.*$/  nullsink-node-box-v1.24.1.tar.gz/p' "$fixture/SHA256SUMS" > "$work/extra"
+    cat "$work/extra" >> "$fixture/SHA256SUMS"
+    fixture_release_bundle "$fixture"
     ;;
   tampered) printf 'TAMPERED\n' > "$fixture/nullsink-proxy-linux-x64" ;;
   omitted_proxy)
@@ -118,14 +127,37 @@ fi
 printf 'result=%s\n' "$result"
 `;
 
-function run(entry: "cli" | "wrapper" | "install", mode: string) {
+function run(entry: "cli" | "wrapper" | "install", mode: string, tag = "v1.24.0", signer = "gitlab") {
   const result = Bun.spawnSync({
-    cmd: ["bash", "-c", HARNESS, "release-verification-harness", LIB, VERIFIER, FIXTURE, entry, mode],
+    cmd: ["bash", "-c", HARNESS, "release-verification-harness", LIB, VERIFIER, FIXTURE, entry, mode, tag, signer],
     stdout: "pipe", stderr: "pipe", timeout: 10_000,
   });
   const output = result.stdout.toString() + result.stderr.toString();
   expect(result.exitCode, output).toBe(0);
   return output;
+}
+
+for (const [tag, signer] of [
+  ["v1.14.1", "gitlab"], ["v1.14.2", "gitlab"], ["v1.32.0-rc.1", "gitlab"], ["v1.32.0", "gitlab"],
+  ["v1.32.1-rc.1", "github"], ["v1.32.1", "github"], ["v1.33.0", "github"], ["v2.0.0", "github"],
+] as const) {
+  test(`${tag} accepts only the ${signer} identity even for an unversioned binary`, () => {
+    expect(run("cli", "good_subset", tag, signer)).toContain("result=accepted");
+    const wrong = run("cli", "good_subset", tag, signer === "github" ? "gitlab" : "github");
+    expect(wrong).toContain("release signature verification failed");
+    expect(wrong).toContain("result=refused");
+  });
+}
+
+for (const mode of ["wrong_identity", "wrong_issuer", "wrong_workflow", "wrong_release", "mixed_release", "duplicate_entry", "tampered"]) {
+  test(`GitHub installation stops before changing any binary on ${mode}`, () => {
+    const output = run("install", mode, "v1.32.1", "github");
+    expect(output).toContain("result=refused");
+    for (const service of ["ledger", "proxy", "payments"]) {
+      expect(output).toContain(`${service}_target=${service}-old`);
+      expect(output).toContain(`${service}_candidate=no`);
+    }
+  });
 }
 
 for (const entry of ["cli", "wrapper"] as const) {
@@ -139,7 +171,7 @@ for (const entry of ["cli", "wrapper"] as const) {
 
 for (const mode of [
   "unsigned", "bad_bundle", "wrong_identity", "wrong_issuer", "manifest_mutation", "malformed_manifest",
-  "wrong_release", "tampered", "omitted_proxy", "missing_proxy", "missing_manifest", "duplicate_entry",
+  "wrong_release", "mixed_release", "tampered", "omitted_proxy", "missing_proxy", "missing_manifest", "duplicate_entry",
   "path_escape", "absolute_path", "dot_path", "symlink_asset", "requested_escape", "no_assets",
 ]) {
   test(`the real verification wrapper refuses ${mode} under if before activation`, () => {
@@ -149,15 +181,17 @@ for (const mode of [
   });
 }
 
-test("the real binary installer activates all three authenticated assets under if", () => {
-  const output = run("install", "good");
-  expect(output).toContain("test-only cosign boundary accepted");
-  expect(output).toContain("result=accepted");
-  for (const service of ["ledger", "proxy", "payments"]) {
-    expect(output).toContain(`${service}_target=nullsink-${service}-v1.24.0`);
-    expect(output).toContain(`${service}_candidate=yes`);
-  }
-});
+for (const [tag, signer] of [["v1.32.0", "gitlab"], ["v1.32.1", "github"]] as const) {
+  test(`the real binary installer activates all three authenticated assets for ${tag} under if`, () => {
+    const output = run("install", "good", tag, signer);
+    expect(output).toContain("test-only cosign boundary accepted");
+    expect(output).toContain("result=accepted");
+    for (const service of ["ledger", "proxy", "payments"]) {
+      expect(output).toContain(`${service}_target=nullsink-${service}-${tag}`);
+      expect(output).toContain(`${service}_candidate=yes`);
+    }
+  });
+}
 
 test("binary installation failure under if stops before changing live symlinks", () => {
   const output = run("install", "install_failure");

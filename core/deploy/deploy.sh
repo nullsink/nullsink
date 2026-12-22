@@ -209,8 +209,10 @@ deploy_binary() {  # binary mode: one transaction across binaries, site, deploy 
   suspend_control_timers                 # drain admitted control one-shots before release activation
   DEPLOY_TRANSACTION_LIVE_MUTATION_STARTED=1
   install_binary "$REF"                  # fetch+verify+activate current-{ledger,proxy,payments}
-  activate_deploy_tree "$REF" "$APP_DIR" # promote the already-verified tree (units + scripts + templates)
+  # Finish downloads while the running verifier still has its own --source policy. A downgrade
+  # can replace it with an older verifier that has no source selector.
   if [ -x "$NSK_WRAPPER_PATH" ]; then install_nsk "$REF"; fi
+  activate_deploy_tree "$REF" "$APP_DIR" # promote the already-verified tree (units + scripts + templates)
   new_ledger="$(readlink "$NULLSINK_BINARY_DIR/current-ledger" 2>/dev/null || true)"
   new_proxy="$(readlink "$NULLSINK_BINARY_DIR/current-proxy" 2>/dev/null || true)"
   new_pay="$(readlink "$NULLSINK_BINARY_DIR/current-payments" 2>/dev/null || true)"

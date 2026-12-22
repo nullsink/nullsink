@@ -11,7 +11,6 @@
     nullsink_web_tools: /usr/local/lib/nullsink-edge
     nullsink_web_owner: root
     nullsink_web_group: root
-    nullsink_web_release_url: https://gitlab.com/c99e/nullsink/-/releases
     nullsink_web_probe_url: "https://{{ nullsink_domain }}"
     nullsink_web_probe_resolve: "{{ nullsink_domain }}:443:127.0.0.1"
     nullsink_web_initial_install: false

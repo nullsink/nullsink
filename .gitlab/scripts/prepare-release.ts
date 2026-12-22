@@ -1,16 +1,14 @@
 #!/usr/bin/env bun
-// Small, forge-local replacement for release-please. It derives one version/changelog update from the
-// Conventional Commit subjects since the current version tag. CI commits the result to release/main.
+// Generate one release commit's files locally from a full checkout of protected main.
 import { readFileSync, writeFileSync } from "node:fs";
 import {
   isChangelogCommit,
-  maxBump,
   releaseBump,
   type Bump,
   type ReleaseCommit as Commit,
 } from "./release-policy";
 
-const projectUrl = process.env.CI_PROJECT_URL ?? "https://gitlab.com/c99e/nullsink";
+const projectUrl = "https://github.com/nullsink/nullsink";
 const packagePath = "core/package.json";
 const currentVersion = JSON.parse(readFileSync(packagePath, "utf8")).version as string;
 const currentTag = `v${currentVersion}`;
@@ -41,18 +39,13 @@ function replacePackageVersion(path: string, version: string) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-// A second local invocation before commit should be a no-op, not another bump.
 const changelog = readFileSync("CHANGELOG.md", "utf8");
-if (changelog.startsWith(`# Changelog\n\n## [${currentVersion}]`) && git("tag", "--list", currentTag).trim() === "") {
-  console.log(currentVersion);
-  process.exit(0);
-}
-
-if (git("tag", "--list", currentTag).trim() !== currentTag) {
-  throw new Error(`current package version ${currentVersion} has no ${currentTag} tag`);
-}
-
-const raw = git("log", "--reverse", "--format=%H%x1f%s%x1f%b%x1e", `${currentTag}..HEAD`);
+const [major] = parseVersion(currentVersion);
+if (git("rev-parse", "--is-shallow-repository").trim() !== "false") throw new Error("release preparation requires full history");
+const tag = `refs/tags/${currentTag}`;
+git("merge-base", "--is-ancestor", tag, "HEAD");
+// The imported GitLab history is a second parent. Include all commits since the tag.
+const raw = git("log", "--reverse", "--format=%H%x1f%s%x1f%b%x1e", `${tag}..HEAD`);
 const commits: Commit[] = [];
 for (const record of raw.split("\x1e")) {
   const [sha, subject, body = ""] = record.trim().split("\x1f");
@@ -69,13 +62,7 @@ for (const record of raw.split("\x1e")) {
   });
 }
 
-let bump = releaseBump(commits, parseVersion(currentVersion)[0]);
-
-const forced = process.env.RELEASE_BUMP;
-if (forced) {
-  if (!(["patch", "minor", "major"] as string[]).includes(forced)) throw new Error(`invalid RELEASE_BUMP: ${forced}`);
-  bump = maxBump(bump, forced as Bump);
-}
+const bump = releaseBump(commits, major);
 if (bump === null) process.exit(0);
 
 const version = nextVersion(currentVersion, bump);
@@ -89,7 +76,7 @@ const sections: Array<[string[], string]> = [
 ];
 const changelogCommits = commits.filter(isChangelogCommit);
 const lines = [
-  `## [${version}](${projectUrl}/-/compare/${currentTag}...v${version}) (${new Date().toISOString().slice(0, 10)})`,
+  `## [${version}](${projectUrl}/compare/${currentTag}...v${version}) (${new Date().toISOString().slice(0, 10)})`,
 ];
 for (const [types, heading] of sections) {
   const entries = changelogCommits.filter((commit) => types.includes(commit.type));
@@ -97,11 +84,11 @@ for (const [types, heading] of sections) {
   lines.push("", `### ${heading}`, "");
   for (const commit of entries) {
     const scope = commit.scope ? ` **${commit.scope}:**` : "";
-    lines.push(`*${scope} ${commit.description} ([${commit.sha.slice(0, 7)}](${projectUrl}/-/commit/${commit.sha}))`);
+    lines.push(`*${scope} ${commit.description} ([${commit.sha.slice(0, 7)}](${projectUrl}/commit/${commit.sha}))`);
   }
 }
 
-writeFileSync("CHANGELOG.md", changelog.replace("# Changelog\n", `# Changelog\n\n${lines.join("\n")}\n`));
+writeFileSync("CHANGELOG.md", changelog.replace("# Changelog\n", () => `# Changelog\n\n${lines.join("\n")}\n`));
 replacePackageVersion("core/package.json", version);
 const setupPath = "core/deploy/setup.sh";
 const setup = readFileSync(setupPath, "utf8");
