@@ -37,10 +37,16 @@ type RailBase = {
   paymentUri(address: string, amount: string): string;
 };
 
+export type AddressScan = {
+  transfers: Incoming[];
+  // A missing cutoff still permits positive settlement, never deletion for lack of payment.
+  cleanupThrough: number | null;
+};
+
 export type AddressPayRail = RailBase & {
   paymentKind: "address";
   createPayment(expectedAtomic: number): Promise<PaymentInstructions>;
-  incomingTransfers(orderIndices?: number[]): Promise<Incoming[]>;
+  scan(orderIndices: number[]): Promise<AddressScan>;
 };
 
 export type LightningPayRail = RailBase & {
@@ -51,4 +57,4 @@ export type PayRail = AddressPayRail | LightningPayRail;
 
 // Address creation belongs to its rail; Lightning creation belongs exclusively to a reservation.
 // Receiver observation and the raw invoice API stay with the worker.
-export type RailView = Omit<AddressPayRail, "incomingTransfers"> | LightningPayRail;
+export type RailView = Omit<AddressPayRail, "scan"> | LightningPayRail;

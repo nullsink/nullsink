@@ -87,7 +87,7 @@ apt-get update -qq
 # sqlite3 CLI: required by deploy/backup.sh, restore.sh and the status-check integrity probe (the APP uses
 # bun:sqlite, an embedded engine — the CLI is a separate package). age: encrypted off-box backups.
 # bzip2: the Monero CLI .tar.bz2 bundle. curl: fetches the public Release assets (binaries + tarballs).
-apt-get install -y -qq curl bzip2 sqlite3 age
+apt-get install -y -qq curl bzip2 sqlite3 age python3
 
 step "Configuring unattended SECURITY upgrades (no auto-reboot)"
 # Deterministic patching instead of inheriting whatever the base image enables. Ubuntu's shipped

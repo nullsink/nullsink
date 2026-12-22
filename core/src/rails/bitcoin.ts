@@ -143,7 +143,10 @@ export const bitcoinRail: AddressPayRail = {
   unit: RAIL_META.bitcoin.unit,
   paymentKind: "address",
   createPayment: async () => ({ paymentKind: "address", ...await wallet.createAddress("ns") }),
-  incomingTransfers: wallet.incomingTransfers,
+  async scan(indices) {
+    const started = Date.now();
+    return { transfers: await wallet.incomingTransfers(indices), cleanupThrough: started };
+  },
   rateUsd: btcUsd,
   paymentUri: (address, amount) => `bitcoin:${address}?amount=${amount}`,
 };

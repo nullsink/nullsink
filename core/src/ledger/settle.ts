@@ -17,7 +17,7 @@ export type SettlementConfig = {
 };
 
 export type SettleConfig = SettlementConfig & {
-  backstopMs: number; // on-chain safety horizon — reap ANY order older than this (paid-but-stuck included)
+  backstopMs: number; // age limit for orders without saved deadlines
   unfundedReapMs?: number; // optional shorter horizon — reap an order never seen with incoming (durably,
   // via pending_orders.seen_at); = quoted expires_at + a confirmation grace. Unset → only backstopMs applies.
 };
@@ -97,15 +97,18 @@ export function settlePayments(
   return enqueued;
 }
 
-// Address rails retain their existing age-based cleanup. Lightning uses settlePayments directly and
+// Only a covered scan can remove an unpaid address order. Lightning uses settlePayments directly and
 // removes only invoices the authenticated receiver has canceled; a local clock cannot retire them.
-export function settle(inbounds: Incoming[], orders: OrdersStore, now: number, cfg: SettleConfig): number {
+export function settle(
+  inbounds: Incoming[], orders: OrdersStore, now: number, cfg: SettleConfig, cleanupThrough: number | null = null,
+): number {
   const rail = cfg.rail ?? "monero";
   if (rail === "lightning") throw new Error("Lightning requires invoice-specific cleanup");
   const enqueued = settlePayments(inbounds, orders, now, cfg);
 
   // Reap after booking so a first sighting on the cutoff tick is durable before the fast path runs.
-  orders.reapExpired(rail, now, cfg.backstopMs, cfg.unfundedReapMs);
+  if (cleanupThrough !== null && cleanupThrough <= now)
+    orders.reapExpired(rail, cleanupThrough, cfg.backstopMs, cfg.unfundedReapMs);
   // NO applied_orders purge here. applied_orders lives with the dedicated balance ledger and is never
   // purged: purging on the payments-side clock could drop a marker while an outbox retry is still in
   // flight → double-credit. It is ~50 bytes/sale; a payments→ledger safe-point watermark can prune it later.

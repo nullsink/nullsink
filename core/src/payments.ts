@@ -15,7 +15,7 @@ import { makeOrderStatus } from "./ledger/orderstatus";
 import { settle } from "./ledger/settle";
 import { makeSocketSender, drainCreditOutboxOverSocket, oldestUnackedAgeMs, makeCreditDrain } from "./credit-sender";
 import { selectRails } from "./rails";
-import type { Incoming, AddressPayRail } from "./rails/types";
+import type { AddressPayRail } from "./rails/types";
 import { makeLnd, type LndOptions } from "./rails/lnd";
 import { makeLightningRail } from "./rails/lightning";
 import { makeLightningPayments } from "./lightning-payments";
@@ -178,19 +178,28 @@ const sendCredit = makeSocketSender(CREDIT_SOCK, CREDIT_TIMEOUT_MS);
 // Per-rail CONSECUTIVE poll-failure streak — the only signal that catches "the app itself can't reach its node".
 // Past POLL_FAIL_ALERT the tick emits a greppable ERROR marker so the monitor pages.
 const pollFailsByRail = new Map<string, number>();
+let missingCoverageSince: number | undefined;
 
 // Poll ONE rail: scope the wallet query + settle + status to THIS rail's own open orders. Errors are isolated
 // (logged, retried next tick) so one rail's wallet/node outage can't stall the others.
 async function pollRail(rail: AddressPayRail): Promise<void> {
   try {
     const watch = orders.openOrders(rail.name).map((o) => o.order_index);
-    const transfers: Incoming[] = watch.length > 0 ? await rail.incomingTransfers(watch) : [];
+    const { transfers, cleanupThrough } = watch.length > 0
+      ? await rail.scan(watch) : { transfers: [], cleanupThrough: null };
     const enqueued = settle(transfers, orders, Date.now(), {
       scale: rail.scale, asset: rail.name, rail: rail.name,
       backstopMs: ORDER_BACKSTOP_MS, unfundedReapMs: ORDER_TTL_MS + REAP_GRACE_MS,
-    });
+    }, cleanupThrough);
     if (enqueued > 0) { metrics.recordCredit("enqueued", enqueued); wakeCredit(); }
     orderStatus.update(transfers, orders.openOrders(rail.name).map((o) => o.order_index), rail.name);
+    if (rail.name === "monero") {
+      if (watch.length > 0 && cleanupThrough === null) {
+        missingCoverageSince ??= Date.now();
+        if (Date.now() - missingCoverageSince >= 20 * 60_000)
+          log.error("poll", "MONERO CLEANUP PAUSED: check the monitor and wallet sync");
+      } else missingCoverageSince = undefined;
+    }
     // A node read alone is not a successful tick: settlement/storage failures must keep the alert streak.
     const prevFails = pollFailsByRail.get(rail.name) ?? 0;
     const recovered = classifyPollOutcome(prevFails, true, POLL_FAIL_ALERT);

@@ -145,8 +145,12 @@ export function openOrderStore(path: string, timing?: AddressTiming) {
     "SELECT * FROM pending_orders WHERE rail = 'lightning' AND hash = ? AND payment_ref = ? LIMIT 1",
   );
   const countStmt = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM pending_orders");
-  const markSeenStmt = db.query<never, [number, string, number]>(
-    "UPDATE pending_orders SET seen_at = ? WHERE rail = ? AND order_index = ? AND seen_at IS NULL",
+  // After a long resync a first sighting can arrive beyond the original cleanup window.
+  // Allow one original backstop interval to confirm. The write-once predicate bounds retention.
+  const markSeenStmt = db.query(`UPDATE pending_orders SET seen_at = ?,
+    backstop_at = CASE WHEN rail = 'monero' AND ? > unfunded_reap_at
+      THEN ? + (backstop_at - created_at) ELSE backstop_at END
+    WHERE rail = ? AND order_index = ? AND seen_at IS NULL`,
   );
   const deleteStmt = db.query("DELETE FROM pending_orders WHERE rail = ? AND order_index = ?");
   // An address with a saved quote must finish its original grace period, even if the new
@@ -255,7 +259,7 @@ export function openOrderStore(path: string, timing?: AddressTiming) {
   // so a slowly-confirming payment doesn't rewrite the row every 30s. A missing/closed order matches nothing.
   // Returns true iff this call was the sighting that stuck.
   function markSeen(orderIndex: number, rail: string, atMs: number): boolean {
-    return markSeenStmt.run(atMs, rail, orderIndex).changes > 0;
+    return markSeenStmt.run(atMs, atMs, atMs, rail, orderIndex).changes > 0;
   }
 
   function reapExpired(rail: string, now: number, backstopMs: number, unfundedReapMs?: number): void {
