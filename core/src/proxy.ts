@@ -54,6 +54,10 @@ const READ_RATE_CAPACITY = numEnv("READ_RATE_CAPACITY", 60, 1, 1_000_000);
 const READ_RATE_REFILL_PER_MIN = numEnv("READ_RATE_REFILL_PER_MIN", 3000, 1, 60_000_000);
 const readRateLimit = makeTokenBucket({ capacity: READ_RATE_CAPACITY, refillPerSec: READ_RATE_REFILL_PER_MIN / 60 });
 
+// Validate timer settings before startSession() can retire a serving proxy and recover its holds.
+const METRICS_FLUSH_MS = numEnv("METRICS_FLUSH_MS", 60 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
+const SHUTDOWN_GRACE_MS = numEnv("SHUTDOWN_GRACE_MS", 25_000, 0, 50_000);
+
 // Anthropic provider — OPTIONAL and symmetric with the others: enabled iff ANTHROPIC_API_KEY is set, else its
 // /v1/messages endpoint 404s. At least one provider must be set (the boot guard below exits if none is).
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
@@ -211,7 +215,6 @@ log.info("boot", `nullsink-proxy ${BUILD_VERSION} → ${providerSummary} listeni
 
 // --- Metrics flush. Aggregate, identity-free counters emitted to one [metrics] journald line on a coarse
 // cadence, then the window resets. Only logged when something happened. Default hourly. ---
-const METRICS_FLUSH_MS = numEnv("METRICS_FLUSH_MS", 60 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
 metrics.reset(Date.now());
 if (session.recoveredHolds > 0) metrics.recordRecoveredHolds(session.recoveredHolds);
 function flushMetrics(): void {
@@ -225,7 +228,6 @@ const metricsTimer = setInterval(flushMetrics, METRICS_FLUSH_MS);
 // finish NATURALLY for a short grace. Any STREAM still live at the deadline is force-settled (metered partial
 // billed, rest refunded) before the hard close. SHUTDOWN_GRACE_MS MUST stay below the unit's TimeoutStopSec so we
 // always finish on our own terms, never by SIGKILL.
-const SHUTDOWN_GRACE_MS = numEnv("SHUTDOWN_GRACE_MS", 25_000, 0, 50_000);
 const shutdown = async () => {
   if (shutdownStarted.signal.aborted) return; // a second signal must not re-enter the drain
   shutdownStarted.abort(); // close sealed admission before taking the drain snapshot
