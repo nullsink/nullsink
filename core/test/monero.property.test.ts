@@ -1,9 +1,9 @@
 // Property + example tests for the wallet-rpc client (src/rails/monero.ts). makeMonero takes an injected
 // fetch, so we feed canned JSON-RPC responses. Two money-safety properties: outputs whose amount exceeds
-// JS safe-integer precision are DROPPED (never mis-credited from a lossy parse), and the rail OWNS finality
+// JS safe-integer precision reject the batch (never mis-credited from a lossy parse), and the rail OWNS finality
 // — it computes `final` (confs ≥ threshold AND not locked), supplies the opaque idempotencyKey, and drops
 // double-spend-flagged outputs entirely (they can never credit, so they must never surface).
-import { test, expect, spyOn } from "bun:test";
+import { test, expect } from "bun:test";
 import fc from "fast-check";
 import { makeMonero, MoneroError } from "../src/rails/monero";
 
@@ -16,34 +16,37 @@ const rpcErr = (error: unknown): typeof fetch =>
 const httpErr = (status: number): typeof fetch =>
   (async () => new Response("nope", { status })) as unknown as typeof fetch;
 
-// Each raw row carries a `safe` flag so the test knows whether incomingTransfers should keep it.
+// An unsafe amount invalidates the whole batch, including any otherwise creditable rows.
 const rawArb = fc.record({
-  txid: fc.string(),
+  txid: fc.uint8Array({ minLength: 32, maxLength: 32 }).map(bytes => Buffer.from(bytes).toString("hex")),
   confirmations: fc.nat({ max: 100 }),
   minor: fc.nat({ max: 50 }),
   locked: fc.boolean(),
   ds: fc.boolean(),
   kind: fc.oneof(
-    fc.record({ safe: fc.constant(true), amount: fc.maxSafeNat() }),
+    fc.record({ safe: fc.constant(true), amount: fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER }) }),
     fc.record({ safe: fc.constant(false), amount: fc.double({ min: 9_007_199_254_740_992, max: 1e25, noNaN: true, noDefaultInfinity: true }) }),
   ),
 });
 
-test("incomingTransfers drops unsafe amounts + double-spends, computes final, and maps the rest", async () => {
-  const errSpy = spyOn(console, "error").mockImplementation(() => {}); // silence the per-drop warning
+test("incomingTransfers rejects unsafe batches, drops double spends and computes finality", async () => {
   await fc.assert(
     fc.asyncProperty(fc.array(rawArb, { maxLength: 12 }), async (rows) => {
       const inList = rows.map((r) => ({
         txid: r.txid,
         amount: r.kind.amount,
         confirmations: r.confirmations,
-        subaddr_index: { minor: r.minor },
+        subaddr_index: { major: 0, minor: r.minor },
         locked: r.locked,
         double_spend_seen: r.ds,
       }));
       const { incomingTransfers } = makeMonero({ ...CFG, fetchImpl: rpcOk({ in: inList }) });
+      if (rows.some(r => !r.kind.safe)) {
+        await expect(incomingTransfers()).rejects.toThrow(MoneroError);
+        return;
+      }
       const want = rows
-        .filter((r) => r.kind.safe && !r.ds) // unsafe amounts dropped, double-spends dropped
+        .filter((r) => !r.ds)
         .map((r) => ({
           orderIndex: r.minor,
           idempotencyKey: `${r.txid}:${r.minor}`,
@@ -55,7 +58,6 @@ test("incomingTransfers drops unsafe amounts + double-spends, computes final, an
     }),
     { numRuns: 400 },
   );
-  errSpy.mockRestore();
 });
 
 test("incomingTransfers scopes get_transfers to given order indices, omitting the filter otherwise", async () => {
@@ -75,14 +77,10 @@ test("incomingTransfers scopes get_transfers to given order indices, omitting th
   expect(seen[2]).toEqual({ in: true, account_index: 0 });
 });
 
-test("incomingTransfers applies defaults for missing fields (and isn't final at 0 confs)", async () => {
-  const { incomingTransfers } = makeMonero({ ...CFG, fetchImpl: rpcOk({ in: [{ amount: 100 }] }) });
-  expect(await incomingTransfers()).toEqual([{ orderIndex: 0, idempotencyKey: ":0", amount: 100, confirmations: 0, final: false }]);
-});
-
-test("incomingTransfers returns [] when result.in is absent or not an array", async () => {
+test("incomingTransfers accepts an omitted empty list, rejects malformed results", async () => {
   expect(await makeMonero({ ...CFG, fetchImpl: rpcOk({}) }).incomingTransfers()).toEqual([]);
-  expect(await makeMonero({ ...CFG, fetchImpl: rpcOk({ in: "nope" }) }).incomingTransfers()).toEqual([]);
+  for (const result of [null, [], { in: "nope" }, { in: null }, { transfers: [] }, { out: [] }, { out: [1] }])
+    await expect(makeMonero({ ...CFG, fetchImpl: rpcOk(result) }).incomingTransfers()).rejects.toThrow(MoneroError);
 });
 
 test("createAddress maps a valid response", async () => {

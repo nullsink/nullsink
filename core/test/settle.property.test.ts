@@ -92,7 +92,7 @@ function snapshot(balances: ReturnType<typeof openDb>, store: ReturnType<typeof 
 // ledger. These tests assert the end-to-end credit, so drive both — same 5-arg shape as the pre-outbox settle,
 // so the crediting-logic tests below read unchanged. (Reap-only calls drain an empty outbox — a harmless no-op.)
 const settleAndDrain = (inbounds: Incoming[], store: ReturnType<typeof openOrderStore>, balances: ReturnType<typeof openDb>, now: number, cfg: SettleConfig): void => {
-  settle(inbounds, store, now, cfg);
+  settle(inbounds, store, now, cfg, now);
   drainCreditOutbox(store, balances, now);
 };
 
@@ -293,7 +293,7 @@ test("unfunded fast-reap spares an order created EXACTLY at the cutoff (strict <
   const store = openOrderStore(":memory:");
   store.tryAddOrder({ rail: "monero", order_index: 0, address: "a0", hash: "h1", expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP, rate_usd: 0 }, SEED_MAX); // == cutoff → spared
   store.tryAddOrder({ rail: "monero", order_index: 1, address: "a1", hash: "h2", expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP - 1, rate_usd: 0 }, SEED_MAX); // older → reaped
-  settle([], store, NOW, cfg); // no deposits → the unfunded reap runs
+  settle([], store, NOW, cfg, NOW); // no deposits → the unfunded reap runs
   expect(store.openOrders().map((o) => o.order_index).sort()).toEqual([0]); // 0 spared (== cutoff), 1 reaped (< cutoff)
   store.db.close();
 });

@@ -152,7 +152,7 @@ test("a shorter TTL and backstop after restart cannot shorten an issued address 
       const cfg = { scale: SATS_PER_BTC, asset: "bitcoin", rail: "bitcoin",
         backstopMs: shorter.backstopMs, unfundedReapMs: shorter.ttlMs + shorter.graceMs };
       const now = order.created_at + 3 * hour;
-      settle([], f.orders, now, cfg);
+      settle([], f.orders, now, cfg, now);
       expect(f.orders.openCount()).toBe(1);
       const payment = { orderIndex, idempotencyKey: "bitcoin:tx:40", amount: order.expected_atomic, confirmations: 3, final: true };
       expect(settle([payment], f.orders, now + 1, cfg)).toBe(1);

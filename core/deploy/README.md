@@ -12,6 +12,19 @@ Deployment suspends backup/status timers and waits for admitted work before acti
 pre-activation drain preserves those jobs; post-activation rollback stops control jobs while restoring
 release files. Coordinate maintenance and avoid starting additional manual jobs during that transaction.
 
+## Monero cleanup after upgrade or restore
+
+Keep the original order timing settings for the first payments start with older data. Confirm Python 3,
+`status-check.timer`, the wallet network and the configured node transport. Tor is the default. Only
+an explicitly empty `MONERO_PROXY_ARG=` in the wallet configuration selects a direct non-onion node.
+For a network switch, stop payments and the monitor first. Clear the previous network’s checkpoint
+and establish a fresh baseline on the intended network before restarting payments.
+After wallet reconstruction, verify the account, subaddresses and scan history before starting payments.
+
+Check that payments can read the root-owned `/run/nullsink-monero-tip` and that `cleanupThrough` advances
+after two increasing node heights. A missing or stale checkpoint pauses expiry cleanup. Valid deposits still
+credit, but retained orders occupy shared slots. Investigate `MONERO CLEANUP PAUSED` before the cap fills.
+
 ## Routine operations
 
 Application commands below use the default installed tree, `/opt/nullsink/deploy`. Replace `vX.Y.Z`
