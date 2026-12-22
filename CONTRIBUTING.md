@@ -114,6 +114,55 @@ The app suite regenerates the three files from current main and checks the singl
 PR commit. If main advances, regenerate from the new base. All suites still test
 the merge result. This process does not tag, sign, publish or deploy anything.
 
+### Manual release workflow
+
+[Release](.github/workflows/release.yml) runs only on manual dispatch. Keep publishing
+paused until the signed rehearsal, upgrade, rollback and retry have been reviewed.
+The workflow never deploys. Use public-safe release files and notes. Actions artifacts
+can be downloaded by readers and Sigstore signing creates a public record.
+
+Before dispatch, configure GitHub environments with individual required reviewers,
+restricted to `main`, with administrator bypass disabled and no secrets. Use
+`release-sign` for signing and a separate `release-publish` for publication.
+Only the signing job can request an OIDC token. Only the publication job can write
+repository contents. Missing approvals stop the workflow.
+
+1. **Rehearse.** On green protected `main`, select **Release → Run workflow**.
+   Choose `rehearsal`, enter the full approved main SHA and leave the PR field empty.
+   Review the run, SHA and candidate before approving `release-sign`. The build uses
+   the next generated version with a suffix containing the SHA and run ID. A new
+   rehearsal needs a new dispatch. No tag or GitHub release is created.
+2. **Verify independently.** Download the signed artifact by ID from that run.
+   From the [independently reviewed checkout](core/deploy/README.md#release-verification),
+   verify all seven payloads below. Use the candidate tag and the directory containing
+   the extracted artifact. Retain the exact bytes and bundle for staging and recovery.
+   The GitLab bootstrap stays historical.
+
+   ```sh
+   bash core/deploy/verify-release.sh "$TAG" "$DIR" \
+     nullsink-proxy-linux-x64 nullsink-ledger-linux-x64 nullsink-payments-linux-x64 \
+     nsk-linux-x64 "deploy-$TAG.tar.gz" "nullsink-node-box-$TAG.tar.gz" "nullsink-ui-$TAG.tar.gz"
+   ```
+
+3. **Publish only after separate approval.** Following review and squash merge of the
+   generated release PR, wait for the main push checks. Dispatch `publish` on `main`
+   with that exact SHA and PR number. The version tag must still be absent. The build
+   compares both trees and regenerates the original PR metadata. Approve signing,
+   then repeat independent verification on the new signed artifact.
+4. **Authorize the tag separately.** While `release-publish` waits, have the operator
+   create the exact lightweight tag at that SHA under separately approved controls.
+   Restore the tag freeze and verify zero bypasses with an administrator account.
+   The workflow checks the tag target and active freeze. GitHub can hide bypasses
+   from the job token. Check the SHA, tag and artifact ID before approving publication.
+   The workflow checks every draft asset digest before making the release public.
+
+If publication is interrupted, inspect the remote state first. Reapprove only the
+failed publish job in the same run with its original signed artifact (retained for
+30 days). Include exactly `retry N` in the environment review comment, replacing
+`N` with the new attempt number. This binds the approval to the retry.
+Matching files stay in place. Stop on drift, an incomplete asset, missing
+artifact or ambiguous state. Never replace files or rebuild to complete a draft.
+
 ### Manual maintenance
 
 The four-hour price check and Monday 06:00 UTC pin check are paused.

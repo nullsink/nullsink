@@ -52,7 +52,7 @@ describe("GitLab merge request title gate", () => {
   });
 });
 
-describe("GitLab release pipeline", () => {
+describe("release packaging and historical GitLab pipeline", () => {
   test("prepares a release MR and publishes its merge without a personal token", () => {
     const workflow = readFileSync(releaseWorkflow, "utf8");
     expect(workflow).toContain('version="$(bun .gitlab/scripts/prepare-release.ts)"');
@@ -144,12 +144,11 @@ describe("GitLab release pipeline", () => {
   });
 
   test("builds and packages the canonical site instead of the retired client UI", () => {
-    const workflow = readFileSync(releaseWorkflow, "utf8");
-    const releaseJob = workflow.slice(workflow.indexOf("\npublish-release:\n"));
+    const releaseJob = readFileSync(repositoryRoot + "/core/scripts/package-release.sh", "utf8");
 
     expect(releaseJob).toContain("bun --filter './site' build");
     expect(releaseJob).toContain(
-      "tar --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -czf \"nullsink-ui-${TAG}.tar.gz\" -C site dist",
+      "tar --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -czf \"release-assets/nullsink-ui-${TAG}.tar.gz\" -C site dist",
     );
     expect(releaseJob).not.toContain("client/src/version.ts");
     expect(releaseJob).not.toContain("bun --filter './client' build");

@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 const deploy = (name: string) => fileURLToPath(new URL(`../deploy/${name}`, import.meta.url));
 const src = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.meta.url));
 const releaseWorkflow = readFileSync(
-  fileURLToPath(new URL("../../.gitlab-ci.yml", import.meta.url)),
+  fileURLToPath(new URL("../scripts/package-release.sh", import.meta.url)),
   "utf8",
 );
 const releasePublisher = readFileSync(
-  fileURLToPath(new URL("../../.gitlab/scripts/publish-release.ts", import.meta.url)),
+  fileURLToPath(new URL("../scripts/github-release.ts", import.meta.url)),
   "utf8",
 );
 
@@ -379,13 +379,10 @@ test("the release publishes all three service binaries and signs their checksum 
     expect(checksum).toContain(binary);
     expect(releasePublisher).toContain(`"${binary}"`);
   }
-  expect(releaseWorkflow).toContain("cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json");
+  expect(releasePublisher).toContain('"cosign", "sign-blob"');
   expect(releasePublisher).toContain('"SHA256SUMS.sigstore.json"');
   expect(releaseWorkflow).toContain(
-    'mv core/nullsink-proxy-linux-x64 core/nullsink-ledger-linux-x64 core/nullsink-payments-linux-x64 core/nsk-linux-x64 .',
-  );
-  expect(releaseWorkflow).toContain(
-    "nullsink-ledger-linux-x64",
+    'mv core/nullsink-proxy-linux-x64 core/nullsink-ledger-linux-x64 core/nullsink-payments-linux-x64 core/nsk-linux-x64 release-assets/',
   );
 });
 
