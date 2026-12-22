@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.32.1](https://github.com/nullsink/nullsink/compare/v1.32.0...v1.32.1) (2026-12-22)
+
+### Bug Fixes
+
+* **proxy:** validate timer settings before taking over the ledger ([2d66611](https://github.com/nullsink/nullsink/commit/2d66611d6d318bad3194257c53de90890ab9f2cd))
+* **payments:** preserve address quote deadlines across restarts ([4652b01](https://github.com/nullsink/nullsink/commit/4652b01a1bbfde1ff0e495151dbce90320f76a33))
+* **monero:** defer order cleanup until the wallet catches up ([fa9435b](https://github.com/nullsink/nullsink/commit/fa9435be94c9a9d4695d19d75916a03ff9fddac5))
+* **deploy:** preserve rollback check results in Bash exit traps ([da9ac88](https://github.com/nullsink/nullsink/commit/da9ac884b8db8b070d5be1d03e566593c3804138))
+
+### Documentation
+
+* make GitHub the home for nullsink development ([51f3e12](https://github.com/nullsink/nullsink/commit/51f3e126d4b93b497bf8443d2aaca110d2bb7641))
+
+### Maintenance
+
+* **release:** support GitHub downloads and validate release metadata ([1b601f1](https://github.com/nullsink/nullsink/commit/1b601f1d6ec932ccf4e066ce410adf23b3f6e97b))
+* **release:** gate manual signing and publication on protected main ([af6071f](https://github.com/nullsink/nullsink/commit/af6071f3a128d4e82757516b27238d4ba1c543a4))
+
 ## [1.32.0](https://gitlab.com/c99e/nullsink/-/compare/v1.31.0...v1.32.0) (2026-12-22)
 
 ### Features
