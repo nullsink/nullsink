@@ -6,7 +6,7 @@ const DEPLOY_DIR = fileURLToPath(new URL("../deploy/", import.meta.url));
 const deploy = (name: string) => fileURLToPath(new URL(`../deploy/${name}`, import.meta.url));
 const read = (name: string) => readFileSync(deploy(name), "utf8");
 const workflow = readFileSync(
-  fileURLToPath(new URL("../../.gitlab-ci.yml", import.meta.url)),
+  fileURLToPath(new URL("../scripts/package-release.sh", import.meta.url)),
   "utf8",
 );
 
@@ -70,7 +70,7 @@ test("app unit installation is an allowlist without bitcoind", () => {
 test("release artifacts physically separate app and node host roles", () => {
   expect(workflow).toContain("--exclude='deploy/node-box'");
   expect(workflow).toContain('nullsink-node-box-${TAG}.tar.gz');
-  expect(workflow).toContain('tar --owner=0 --group=0 --numeric-owner -czf "nullsink-node-box-${TAG}.tar.gz"');
+  expect(workflow).toContain('tar --owner=0 --group=0 --numeric-owner --mode=\'u=rwX,go=rX\' -czf "release-assets/nullsink-node-box-${TAG}.tar.gz"');
 
   for (const name of [
     "node-box/lib.sh",

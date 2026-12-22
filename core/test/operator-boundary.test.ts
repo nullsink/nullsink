@@ -5,7 +5,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const CORE = fileURLToPath(new URL("..", import.meta.url));
-const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 test("nsk exposes exactly balances, financials, and version", () => {
   const entry = readFileSync(`${CORE}/cli/index.ts`, "utf8");
@@ -31,7 +30,7 @@ test("the live database exception is limited to the two read-only views", () => 
 });
 
 test("release and deployment retain only the read-only nsk artifact", () => {
-  const release = readFileSync(`${ROOT}/.gitlab-ci.yml`, "utf8");
+  const release = readFileSync(`${CORE}/scripts/package-release.sh`, "utf8");
   const library = readFileSync(`${CORE}/deploy/lib.sh`, "utf8");
   const deploy = readFileSync(`${CORE}/deploy/deploy.sh`, "utf8");
 
