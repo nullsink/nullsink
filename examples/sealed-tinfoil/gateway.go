@@ -11,8 +11,8 @@ import (
 
 const gatewayMount = "/sealed-gateway"
 
-func newGatewayHTTPClient(ctx context.Context, mount string) (*http.Client, error) {
-	gateway, err := modelgateway.NewClient(ctx, mount)
+func newGatewayHTTPClient(ctx context.Context, mount string, pick bool) (*http.Client, error) {
+	gateway, err := modelgateway.NewClient(ctx, mount, pick)
 	if err != nil {
 		return nil, err
 	}
@@ -39,13 +39,27 @@ func (a *gatewayTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if req.Method == http.MethodPost && path == gatewayMount+"/v1/chat/completions" {
 		return a.chat(req, staging)
 	}
-	if !staging || req.Method != http.MethodGet ||
-		(path != gatewayMount+"/catalog" && path != gatewayMount+"/.well-known/tinfoil-attestation") {
+	const pick = gatewayMount + "/replica-attestation"
+	switch path {
+	case pick + "/timestamped":
+		// The pinned SDK falls back to a fresh nonce on any timestamped lookup error.
+		return nil, errors.New("replica selection requires a nonce")
+	case pick:
+		// The SDK supplies the chat credential on its own selection requests.
+		if !staging || req.Method != http.MethodGet || len(req.Header.Values("Authorization")) != 1 ||
+			req.Header.Get("Authorization") != "Bearer "+a.key {
+			return nil, errors.New("unexpected gateway replica selection")
+		}
+	case gatewayMount + "/catalog", gatewayMount + "/.well-known/tinfoil-attestation":
+		if !staging || req.Method != http.MethodGet {
+			return a.next.RoundTrip(req)
+		}
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+a.key)
+	default:
 		return a.next.RoundTrip(req)
 	}
-	r := req.Clone(req.Context())
-	r.Header.Set("Authorization", "Bearer "+a.key)
-	res, err := a.next.RoundTrip(r)
+	res, err := a.next.RoundTrip(req)
 	if err == nil && res.StatusCode >= 300 && res.StatusCode < 400 {
 		res.Body.Close()
 		return nil, errors.New("staging gateway redirected a metadata request")

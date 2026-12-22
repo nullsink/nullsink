@@ -138,6 +138,7 @@ func readBalance(ctx context.Context, client *http.Client, endpoint, key string)
 
 func main() {
 	gateway := flag.Bool("gateway", false, "use the operator-only direct-to-model gateway")
+	pick := flag.Bool("gateway-pick", false, "ask the gateway to suggest the first replica (requires -gateway)")
 	var opts chatOptions
 	flag.BoolVar(&opts.stream, "stream", false, "stream the gateway reply")
 	flag.Func("max-output-tokens", "gateway limit including reasoning (1–1024, default 1024)", func(value string) error {
@@ -149,8 +150,8 @@ func main() {
 		return nil
 	})
 	flag.Parse()
-	if flag.NArg() != 0 || (!*gateway && (opts.stream || opts.maxOutput != 0)) {
-		log.Fatal("use -gateway with -stream or -max-output-tokens")
+	if flag.NArg() != 0 || (!*gateway && (*pick || opts.stream || opts.maxOutput != 0)) {
+		log.Fatal("use -gateway with -gateway-pick, -stream or -max-output-tokens")
 	}
 	if *gateway && opts.maxOutput == 0 {
 		opts.maxOutput = gatewayMaxOutput
@@ -173,7 +174,7 @@ func main() {
 		proxyURL = origin.JoinPath(gatewayMount)
 		// Install once for this CLI process before catalog and evidence fetches.
 		http.DefaultTransport = &gatewayTransport{host: origin.Host, key: key, next: http.DefaultTransport}
-		client, err = newGatewayHTTPClient(ctx, proxyURL.String())
+		client, err = newGatewayHTTPClient(ctx, proxyURL.String(), *pick)
 	} else {
 		client, err = newSealedHTTPClient(ctx, proxyURL.String())
 	}

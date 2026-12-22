@@ -55,7 +55,7 @@ func TestGatewayChecksEvidenceAtStagingBeforeChat(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	http.DefaultTransport = &gatewayTransport{host: mount.Host, key: operatorToken, next: fixture}
-	client, err := newGatewayHTTPClient(t.Context(), testMount)
+	client, err := newGatewayHTTPClient(t.Context(), testMount, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestGatewayRejectsCatalogBeforeEvidence(t *testing.T) {
 				return &http.Response{StatusCode: tt.status, Header: http.Header{"Location": {"https://other.example/"}},
 					Body: io.NopCloser(strings.NewReader(tt.body))}, nil
 			})
-			client, err := newGatewayHTTPClient(t.Context(), testMount)
+			client, err := newGatewayHTTPClient(t.Context(), testMount, false)
 			if err == nil || client != nil || calls != 1 {
 				t.Fatalf("expected rejection after one catalog request, got %v and %d calls", err, calls)
 			}
@@ -110,7 +110,7 @@ func TestGatewayCatalogCancellation(t *testing.T) {
 		cancel()
 		return nil, r.Context().Err()
 	})
-	if client, err := newGatewayHTTPClient(ctx, testMount); client != nil || !errors.Is(err, context.Canceled) {
+	if client, err := newGatewayHTTPClient(ctx, testMount, false); client != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected caller cancellation, got %v", err)
 	}
 }
@@ -214,7 +214,7 @@ func TestGatewayMetadataAuthScope(t *testing.T) {
 		{"GET", "https://stage.example:999" + path, ""},
 		{"GET", "http://stage.example" + path, ""},
 		{"GET", "https://stage.example/sealed-gateway/%63atalog", ""},
-		{"GET", "https://stage.example/sealed-gateway/replica-attestation", ""},
+		{"GET", "https://stage.example/sealed-gateway/replica-attestation/extra", ""},
 		{"GET", "https://stage.example/sealed-gateway/v1/models", ""},
 		{"GET", "https://user@stage.example" + path, ""},
 		{"GET", "https://stage.example" + path, "other.example"},

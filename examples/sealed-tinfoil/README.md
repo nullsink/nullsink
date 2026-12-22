@@ -37,7 +37,8 @@ Use one dedicated relay, one persistent pilot ledger, a capped `TINFOIL_API_KEY`
 | Method | Private ingress path | Purpose |
 | --- | --- | --- |
 | GET | `/sealed-gateway/catalog` | Discover replicas for the pinned project |
-| GET | `/sealed-gateway/.well-known/tinfoil-attestation` | Fetch nonce-bound evidence for a listed replica |
+| GET | `/sealed-gateway/.well-known/tinfoil-attestation` | Fetch fresh evidence for a catalog host or an issued routing label |
+| GET | `/sealed-gateway/replica-attestation` | Optional gateway selection with a fresh nonce. Keep closed by default. |
 | POST | `/sealed-gateway/v1/chat/completions` | Reserve credit and forward sealed chat |
 | GET | `/balance` | Read the operator’s prepaid balance |
 
@@ -92,7 +93,23 @@ go run . -gateway                                 # buffered, default limit of 1
 go run . -gateway -stream -max-output-tokens 256  # streamed, limit of 256
 ```
 
-Each gateway command reads one catalog snapshot and supplies the validated model entry to the SDK. This keeps discovery on the two GET paths above. The SDK challenges each candidate with a fresh nonce and verifies its evidence before sending the prompt. The relay authenticates both discovery requests locally and sends no credentials upstream for either read.
+By default each command reads one catalog snapshot and the SDK selects and challenges a listed replica. The relay authenticates catalog and `.well-known` requests locally and sends no credentials upstream for these reads.
+
+### Optional gateway selection
+
+To let Tinfoil suggest a replica for the dedicated provider key before encryption, set `TINFOIL_SEALED_GATEWAY_PICK=1` on the isolated gateway relay, allow the exact private GET path `/sealed-gateway/replica-attestation` and add `-gateway-pick` to a `-gateway` command. This still submits a billable chat. The standalone `verify-gateway` command continues to check public catalog discovery only.
+
+The relay replaces the operator credential with the dedicated Tinfoil key for the selection GET. It forwards the pinned model, fresh nonce, up to two excluded replicas and the SDK’s optional cache prefix. The SDK uses the same prefix for chat. The prefix can link requests with matching inputs in the same cache scope.
+
+This example's short prompt sends no prefix. Each gateway CLI process uses a fresh SDK cache secret. To measure cache reuse, use one controlled client with a long repeated prefix and a stable secret per user or session. A change of replica can still cause a cache miss.
+
+The client blocks timestamped selection locally to require the [SDK’s nonce fallback](https://github.com/tinfoilsh/tinfoil-go/blob/v0.18.3/internal/gateway/gateway.go#L611-L680). The SDK verifies the evidence against the nonce and pinned project before sending the prompt. A failed selection stops the command. Selection GETs place no holds.
+
+The gateway can identify a replica by an [opaque routing label](https://github.com/tinfoilsh/tinfoil-go/blob/v0.18.3/internal/gateway/routed.go#L54-L57). The relay checks the project and remembers up to 64 labels in memory for this operator and model. A selection or a settled reroute can issue a label for five minutes. Proof requests, exclusions and chat must use the exact issued value. The relay never connects to a label. Catalog hostnames still require catalog membership.
+
+After expiry, eviction or a relay restart, start a fresh client to select again. Check any prior chat outcome before sending another paid request.
+
+To revert, omit `-gateway-pick`, remove the optional private GET path and unset `TINFOIL_SEALED_GATEWAY_PICK` on the relay.
 
 ### Choose a gateway output limit
 
@@ -110,13 +127,13 @@ The [model sidecar](https://github.com/tinfoilsh/inference/blob/v0.1.21/sidecar/
 
 For an encrypted HTTP 200, nullsink accepts these counts in a JSON response header or a final event stream trailer. A receipt with a model and no price must arrive exactly once. Prompt and completion counts must be positive, internally consistent and within the pilot limits. If the cache split is missing, every possible split must yield the same debit.
 
-The fixed route and validated catalog select `gpt-oss-120b`. [Tinfoil bills by the model header](https://github.com/tinfoilsh/inference/pull/7) that the relay sets. Nullsink trusts Tinfoil for the counts outside the encrypted body and applies its committed rate card. Compare the debit with the dedicated key’s actual spend to detect pricing drift.
+The relay pins the gateway route to `gpt-oss-120b`. [Tinfoil bills by the model header](https://github.com/tinfoilsh/inference/pull/7) that the relay sets. Nullsink trusts Tinfoil for the counts outside the encrypted body and applies its committed rate card. Compare the debit with the dedicated key’s actual spend to detect pricing drift.
 
 The router still requires a matching model and `cost_usd`. If the gateway supplies any price or fee field, the same checks apply. A partial quote, unknown field, mismatched model or conflicting report releases the hold and pauses the pilot.
 
 The streaming example displays the reply as it arrives, then waits for HTTP end-of-stream before reading the balance. A provider can send its billing trailer after the SSE `[DONE]` event. A client that closes at that event can interrupt settlement.
 
-The gateway CLI sends one initial POST and allows at most one replacement. On a valid HTTP 412, the relay settles the first attempt before returning a new replica from the current catalog. The SDK verifies that replica and reseals the request. A second 412 ends the command. For bounded batches, keep an independent staging gate that limits POSTs across commands and clients.
+The gateway CLI sends one initial POST and allows at most one replacement. On a valid HTTP 412, the relay settles the first attempt before returning a replacement. A catalog request can switch only to another listed host. A request using a routing label can switch only to another gateway-issued label. The SDK verifies that replica and reseals the request. A second 412 ends the command. For bounded batches, keep an independent staging gate that limits POSTs across commands and clients.
 
 The relay counts a reroute without a receipt as `sealed-refund:gateway_reroute`. Tinfoil can still bill an interrupted request up to the output limit. Check the isolated key’s spend against relay debits for the same window and confirm zero open holds. To disable the gateway, close private ingress and stop the dedicated relay.
 

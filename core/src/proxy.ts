@@ -152,10 +152,14 @@ const sealedConfig = {
   shutdownSignal: shutdownStarted.signal,
 };
 function gatewayPilot(operatorKeyHash: string) {
-  const gateway = makeSealedGateway({ operatorKeyHash });
+  const gateway = makeSealedGateway({
+    operatorKeyHash,
+    pickApiKey: process.env.TINFOIL_SEALED_GATEWAY_PICK === "1" ? TINFOIL_API_KEY : undefined,
+  });
   return {
     metadata: gateway.handleMetadata,
-    chat: makeSealedChat({ ...sealedConfig, operatorKeyHash, route: "gateway", isReplica: gateway.isReplica }),
+    chat: makeSealedChat({ ...sealedConfig, operatorKeyHash, route: "gateway",
+      isReplica: gateway.isReplica, prepareReroute: gateway.prepareReroute }),
   };
 }
 
