@@ -67,6 +67,7 @@ function priceReport(headers: string[], trailers: string[], res: IncomingMessage
   const expectedType = trailers.length ? "text/event-stream" : "application/json";
   const gateway = route === "gateway" ? {
     maxOutput: hold.maxOutput,
+    duplicateTrailer,
     allowCounts: responseNonce(res) !== undefined && mediaType(res) === expectedType,
   } : undefined;
   const values = duplicateTrailer ? [trailers[0]] : [...headers, ...trailers];

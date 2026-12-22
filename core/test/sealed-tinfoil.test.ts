@@ -29,7 +29,8 @@ const nonce = "b2".repeat(32);
 const outputHeader = "x-nullsink-max-output-tokens";
 const usageHeader = "x-tinfoil-usage-metrics";
 const gatewayReport = "prompt=40,completion=10,total=50";
-const report = gatewayReport + ",model=gpt-oss-120b,cost_usd=0.000012";
+const taggedReport = gatewayReport + ",model=gpt-oss-120b";
+const report = taggedReport + ",cost_usd=0.000012";
 const actual = priceUsage("gpt-oss-120b", { input_tokens: 40, output_tokens: 10 });
 const config = { operatorKeyHash: hashToken(operatorKey), apiKey: "provider-test-only", maxBodyBytes: 64, timeoutMs: 5_000 };
 
@@ -404,7 +405,20 @@ test("a buffered gateway reply settles its header receipt and strips provider he
 });
 
 test("gateway settles once and pauses on conflicting, misplaced or over-limit receipts", async () => {
+  const split = gatewayReport + ",cached_prompt_tokens=35,uncached_prompt_tokens=5";
   for (const [type, header, trailers, debit, limit = "10"] of [
+    ["application/json", gatewayReport, [], actual],
+    ["application/json", taggedReport, [], actual],
+    ["text/event-stream", undefined, [split], actual],
+    ["text/event-stream", undefined, [split + ",model=gpt-oss-120b"], actual],
+    ["application/json", gatewayReport + ",model=other", [], 0],
+    ["application/json", taggedReport + ",other_cost_usd=0", [], 0],
+    ["application/json", [taggedReport, taggedReport], [], 0],
+    ["text/event-stream", taggedReport, [taggedReport], 0],
+    ["text/event-stream", undefined, [taggedReport, gatewayReport], 0],
+    ["text/event-stream", undefined, [taggedReport, taggedReport], 0],
+    ["text/event-stream", taggedReport, [], 0],
+    ["application/json", undefined, [taggedReport], 0],
     // All these receipts report 10 output tokens. A full quote must obey the cap
     // even where a counts-only report would be ineligible (e.g. an SSE header).
     ["application/json", gatewayReport, [], 0, "9"],
@@ -425,35 +439,44 @@ test("gateway settles once and pauses on conflicting, misplaced or over-limit re
     const before = metrics.snapshot();
     const f = await fixture((_req, res) => {
       res.writeHead(200, { [nonceHeader]: nonce, ...(type ? { "content-type": type } : {}),
-        ...(header ? { [usageHeader]: header } : {}), ...(trailers.length ? { trailer: usageHeader } : {}) });
+        ...(header ? { [usageHeader]: typeof header === "string" ? header : [...header] } : {}),
+        ...(trailers.length ? { trailer: usageHeader } : {}) });
       res.write(frame);
       if (trailers.length) res.addTrailers({ [usageHeader]: [...trailers] });
       res.end();
     }, { isReplica, ledger: local => ({ ...local,
       settleGatewayHold: (id, amount, outcome) => { settled.push(amount); return local.settleGatewayHold(id, amount, outcome); },
     }) });
-    await (await f.handle(gatewayInput(replicas[0], { [outputHeader]: limit }))).arrayBuffer();
+    const reply = await f.handle(gatewayInput(replicas[0], { [outputHeader]: limit }));
+    const body = new Uint8Array(await reply.arrayBuffer());
     expect(settled).toEqual([debit]);
     expect(f.balance()).toBe(f.hold - debit);
     expect(f.openHolds()).toBe(0);
     expect(sealedUsageSince(before)).toEqual({ dispatched: 1, reports: Number(debit > 0), micros: debit });
-    if (!debit) {
+    if (debit) {
+      expect(reply.status).toBe(200);
+      expect(body).toEqual(frame);
+      expect(reply.headers.has(usageHeader)).toBe(false);
+      expect(f.allowance()).toMatchObject({ remaining: 2, active: 0, unresolved: 0, fault: 0 });
+      // A paused relay would reject this before validation with HTTP 503.
+      expect((await f.handle(gatewayInput(replicas[1], { [keyHeader]: null }))).status).toBe(400);
+    } else {
       expect(f.allowance()).toMatchObject({ active: 0, unresolved: 1, fault: 1 });
       expect(metrics.snapshot().sealedRefunds.invalid_report).toBe((before.sealedRefunds.invalid_report ?? 0) + 1);
       expect((await f.handle(gatewayInput(replicas[1]))).status).toBe(503);
-      expect(f.destinations).toHaveLength(1);
     }
+    expect(f.destinations).toHaveLength(1);
   }
 });
 
-test("bare counts on the router, a missing nonce or a non-success response refund and pause", async () => {
+test.each([gatewayReport, taggedReport])("ineligible responses refund and pause for %s", async receipt => {
   for (const [route, status, responseNonce, encoding] of [
     ["router", 200, nonce], ["gateway", 200, ""], ["gateway", 200, nonce, "gzip"],
     ["gateway", 400, nonce], ["gateway", 412, ""],
   ] as const) {
     const before = metrics.snapshot();
     const f = await fixture((_req, res) => {
-      res.writeHead(status, { [usageHeader]: gatewayReport, "content-type": "application/json", "x-tinfoil-seal": replicas[1],
+      res.writeHead(status, { [usageHeader]: receipt, "content-type": "application/json", "x-tinfoil-seal": replicas[1],
         ...(responseNonce ? { [nonceHeader]: responseNonce } : {}), ...(encoding ? { "content-encoding": encoding } : {}) });
       res.end(frame);
     }, { isReplica: route === "gateway" ? isReplica : undefined });
