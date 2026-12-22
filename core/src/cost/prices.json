@@ -113,6 +113,14 @@
     "cache_write": 5,
     "cache_write_1h": 8
   },
+  "claude-opus-5-6": {
+    "provider": "anthropic",
+    "input": 4,
+    "output": 20,
+    "cache_read": 0.2,
+    "cache_write": 5,
+    "cache_write_1h": 8
+  },
   "claude-sonnet-4-6": {
     "provider": "anthropic",
     "input": 3,
@@ -130,6 +138,14 @@
     "cache_write_1h": 4
   },
   "claude-sonnet-5-5": {
+    "provider": "anthropic",
+    "input": 2,
+    "output": 10,
+    "cache_read": 0.1,
+    "cache_write": 2.5,
+    "cache_write_1h": 4
+  },
+  "claude-sonnet-5-6": {
     "provider": "anthropic",
     "input": 2,
     "output": 10,
