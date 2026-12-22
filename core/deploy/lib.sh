@@ -939,7 +939,7 @@ restore_caddy_snapshot() {  # $1=snapshot — validate prior bytes before replac
   [ "$HOST_CONFIG_OWNER" = release ] || return 0
   if [ ! -f "$snapshot/caddy.present" ]; then
     rm -f "$CADDYFILE_PATH"
-    return
+    return "$?"  # A bare return can inherit the EXIT trap status in Bash 5.2.
   fi
   directory="$(dirname "$CADDYFILE_PATH")"
   candidate="$(mktemp "$directory/.Caddyfile.rollback.XXXXXX")" || return 1
@@ -1117,7 +1117,7 @@ edge_fetch() {  # $1=origin-relative path $2=output — fetch through Caddy, nev
       # Preserve ordinary proxy handling for an explicit remote override.
       curl -fsS --max-time 5 -o "$output" "$base$path"
     fi
-    return
+    return "$?"  # Preserve the curl status even inside the rollback EXIT trap.
   fi
   domain="$(env_val_from "$MONITOR_ENV_FILE" NULLSINK_DOMAIN)"
   [ -n "$domain" ] || {

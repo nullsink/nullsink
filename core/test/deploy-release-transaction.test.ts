@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 const LIB = fileURLToPath(new URL("../deploy/lib.sh", import.meta.url));
+const DEPLOY = fileURLToPath(new URL("../deploy/deploy.sh", import.meta.url));
 const HARNESS = fileURLToPath(new URL("./fixtures/deploy-release-transaction.sh", import.meta.url));
 
 const UNIT_INSTALL_HARNESS = String.raw`
@@ -147,3 +148,42 @@ test("a failed unit copy propagates even when the deploy caller uses an OR-list"
   expect(output).toContain("result=refused");
   expect(output).toContain("calls=1");
 });
+
+// Bash 5.2 can give a bare return the EXIT trap's status, even after a successful command.
+// Keep the real exit handler and exercise only the two affected rollback operations.
+const EXIT_STATUS_HARNESS = String.raw`
+source "$1"
+root="$(mktemp -d)"
+HOST_CONFIG_OWNER_FILE="$root/owner"
+CADDYFILE_PATH="$root/Caddyfile"
+EDGE_HEALTH_BASE_URL=http://127.0.0.1:8083
+curl() { return "$fetch_status"; }
+rollback_deploy_transaction() {
+  for fetch_status in 0 22; do
+    edge_fetch / "$root/index.html"
+    printf 'fetch=%s\n' "$?"
+  done
+  # No Caddyfile in the snapshot. Removing the candidate file must succeed, removing a directory must fail.
+  : > "$CADDYFILE_PATH"
+  restore_caddy_snapshot "$root"
+  printf 'remove=%s\n' "$?"
+  mkdir "$CADDYFILE_PATH" || exit 99
+  restore_caddy_snapshot "$root"
+  printf 'refused=%s\n' "$?"
+  rm -rf -- "$root"
+}
+trap deploy_exit_trap EXIT
+exit "$2"
+`;
+
+for (const status of [1, 143]) {
+  test(`rollback helpers preserve their own results during EXIT ${status}`, () => {
+    const result = Bun.spawnSync({
+      cmd: ["bash", "-c", EXIT_STATUS_HARNESS, "rollback-exit", DEPLOY, String(status)],
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(status);
+    expect(result.stdout.toString()).toBe("fetch=0\nfetch=22\nremove=0\nrefused=1\n");
+  });
+}
