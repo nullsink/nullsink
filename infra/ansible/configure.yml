@@ -1,0 +1,220 @@
+---
+- name: Configure Caddy on a new disposable clearnet edge
+  hosts: nullsink_edge
+  gather_facts: true
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    nullsink_caddy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../core/deploy/Caddyfile') }}"
+  tasks:
+    - name: Require the supported edge image and explicit inventory
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '26.04'
+          - ansible_facts.service_mgr == 'systemd'
+          - nullsink_domain is defined
+          - nullsink_proxy_upstream is defined
+          - nullsink_payments_upstream is defined
+        fail_msg: Use a new Ubuntu 26.04 systemd edge with an explicit domain and private upstreams.
+
+    - name: Require a hostname without Caddyfile syntax
+      ansible.builtin.assert:
+        that:
+          - nullsink_domain is match('^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z')
+
+    - name: Require explicit private IPv4 upstream addresses and ports
+      ansible.builtin.assert:
+        that:
+          - item is match('^(?:10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}):[0-9]{1,5}\Z')
+          - item.split(':')[0].split('.') | map('int') | max <= 255
+          - item.split(':')[-1] | int >= 1
+          - item.split(':')[-1] | int <= 65535
+        fail_msg: Each upstream must be an already qualified private IPv4 address and port.
+      loop:
+        - "{{ nullsink_proxy_upstream }}"
+        - "{{ nullsink_payments_upstream }}"
+
+    - name: Inspect paths that identify an existing application host
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /opt/nullsink
+        - /etc/nullsink-host-config-owner
+        - /etc/systemd/system/caddy.service.d/nullsink.conf
+      register: nullsink_app_paths
+
+    - name: Refuse existing application hosts and their Caddy environment
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: This playbook does not adopt an application host or its existing Caddy ownership.
+      loop: "{{ nullsink_app_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Inspect the preinstalled verified UI
+      ansible.builtin.stat:
+        path: "/var/www/nullsink/current-web/{{ item }}"
+        follow: true
+      loop:
+        - index.html
+        - fund/index.html
+        - 404.html
+      register: nullsink_web_files
+
+    - name: Require the UI to be installed before configuring Caddy
+      ansible.builtin.assert:
+        that:
+          - item.stat.isreg | default(false)
+        fail_msg: Install the verified UI at /var/www/nullsink/current-web before applying this playbook.
+      loop: "{{ nullsink_web_files.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Explain the scope of a fresh-host check
+      ansible.builtin.debug:
+        msg: >-
+          Prerequisite checks passed. Check mode does not install repository dependencies or Caddy,
+          validate the rendered file on the host, activate services, or probe HTTPS.
+          Use tests/render.yml for controller rendering and Caddy validation.
+      when: ansible_check_mode
+
+    - name: Install and reconcile the edge
+      when: not ansible_check_mode
+      block:
+        - name: Install repository and health-probe prerequisites
+          ansible.builtin.apt:
+            name:
+              - ca-certificates
+              - curl
+              - python3-debian
+            state: present
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Configure the official signed Caddy package repository
+          ansible.builtin.deb822_repository:
+            name: caddy-stable
+            types: [deb]
+            uris: https://dl.cloudsmith.io/public/caddy/stable/deb/debian
+            suites: [any-version]
+            components: [main]
+            signed_by: https://dl.cloudsmith.io/public/caddy/stable/gpg.key
+            state: present
+
+        - name: Refresh package metadata after repository reconciliation
+          ansible.builtin.apt:
+            update_cache: true
+          changed_when: false
+
+        - name: Install the Caddy version exercised by CI
+          ansible.builtin.apt:
+            name: caddy=2.11.4
+            state: present
+            # The package must not start its stock site before our configuration exists.
+            policy_rc_d: 101
+          register: nullsink_caddy_package
+
+        - name: Render and validate the shared public route policy
+          ansible.builtin.template:
+            src: templates/Caddyfile.j2
+            dest: /etc/caddy/Caddyfile
+            owner: root
+            group: root
+            mode: '0644'
+            backup: true
+            validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+
+        - name: Create the Caddy service drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/caddy.service.d
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Retain the Caddy shutdown window
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../core/deploy/caddy-drain.conf"
+            dest: /etc/systemd/system/caddy.service.d/nullsink-drain.conf
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Enable Caddy and load service settings
+          ansible.builtin.systemd_service:
+            name: caddy
+            daemon_reload: true
+            enabled: true
+            state: "{{ 'restarted' if nullsink_caddy_package.changed else 'started' }}"
+
+        - name: Adapt the desired Caddy policy
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/caddy
+              - adapt
+              - --adapter
+              - caddyfile
+              - --config
+              - /etc/caddy/Caddyfile
+          register: nullsink_caddy_desired
+          changed_when: false
+          no_log: true
+
+        - name: Read the active policy through the loopback admin endpoint
+          ansible.builtin.uri:
+            url: http://127.0.0.1:2019/config/
+            return_content: true
+            use_proxy: false
+            timeout: 5
+          register: nullsink_caddy_active
+          no_log: true
+
+        - name: Compare running and desired policy, including after an interrupted apply
+          ansible.builtin.debug:
+            msg: Caddy's running policy needs a reload from the validated file.
+          when: nullsink_caddy_active.json != (nullsink_caddy_desired.stdout | from_json)
+          changed_when: true
+          notify: Reload Caddy
+
+        - name: Apply any required reload before checking the edge
+          ansible.builtin.meta: flush_handlers
+
+        - name: Check the actual edge HTTPS routes without DNS hairpinning
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/curl
+              - --silent
+              - --show-error
+              - --max-time
+              - '10'
+              - --noproxy
+              - '*'
+              - --resolve
+              - "{{ nullsink_domain }}:443:127.0.0.1"
+              - --output
+              - /dev/null
+              - --write-out
+              - '%{http_code}'
+              - "https://{{ nullsink_domain }}{{ item.path }}"
+          loop:
+            - {path: /rails, status: '200'}
+            - {path: /v1/models, status: '200'}
+            - {path: /fund/, status: '200'}
+            - {path: /healthz, status: '404'}
+          loop_control:
+            label: "{{ item.path }}"
+          register: nullsink_edge_probe
+          changed_when: false
+          until: nullsink_edge_probe.rc == 0 and nullsink_edge_probe.stdout == item.status
+          retries: 6
+          delay: 5
+
+  handlers:
+    - name: Reload Caddy
+      ansible.builtin.systemd_service:
+        name: caddy
+        state: reloaded

@@ -9,9 +9,10 @@ import { hashToken, openDb } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import * as metrics from "../src/metrics";
+import { OPENAI_MODEL, OPENAI_RATES } from "./support/openai-fixture";
 
 type Terminal = "cancel" | "drain" | "deadline";
-type Evidence = "none" | "estimated" | "reported";
+type Evidence = "frameless" | "none" | "estimated" | "reported";
 const INITIAL = 10_000_000_000;
 const enc = new TextEncoder();
 
@@ -24,9 +25,8 @@ const terminalOrders: Terminal[][] = [
   ["deadline", "drain", "cancel"],
 ];
 
-// Independent gpt-5 acceptance oracle: $1.25/M input and $10/M output become the same number of
-// microdollars per token. Deliberately does not call production pricing code.
-const gpt5Cost = (input: number, output: number) => Math.floor(input * 1.25 + output * 10);
+const openaiCost = (input: number, output: number) =>
+  Math.floor(input * OPENAI_RATES.input + output * OPENAI_RATES.output);
 
 function makeHandler(
   upstreamFetch: typeof fetch,
@@ -54,7 +54,7 @@ function makeHandler(
     },
     rails: new Map<string, RailView>([["monero", {
       name: "monero",
-      createAddress: async () => ({ address: "8property", orderIndex: 0 }),
+      paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8property", orderIndex: 0 }),
       rateUsd: async () => 150,
       scale: 1_000_000_000_000,
       unit: "XMR",
@@ -66,18 +66,18 @@ function makeHandler(
   return { handler: createHandler(deps), balances };
 }
 
-function eventFor(evidence: Evidence): string {
+function eventFor(evidence: Exclude<Evidence, "frameless">): string {
   const event = evidence === "none"
-    ? { model: "gpt-5", choices: [{ delta: { role: "assistant", content: "" } }] }
+    ? { model: OPENAI_MODEL, choices: [{ delta: { role: "assistant", content: "" } }] }
     : evidence === "estimated"
-      ? { model: "gpt-5", choices: [{ delta: { content: "12345678" } }] }
-      : { model: "gpt-5", choices: [], usage: { prompt_tokens: 37, completion_tokens: 11 } };
+      ? { model: OPENAI_MODEL, choices: [{ delta: { content: "12345678" } }] }
+      : { model: OPENAI_MODEL, choices: [], usage: { prompt_tokens: 37, completion_tokens: 11 } };
   return `data: ${JSON.stringify(event)}\n\n`;
 }
 
 test("property · first terminal event wins across real handler cancel/drain/deadline permutations", async () => {
   await fc.assert(fc.asyncProperty(
-    fc.constantFrom<Evidence>("none", "estimated", "reported"),
+    fc.constantFrom<Evidence>("frameless", "none", "estimated", "reported"),
     async (evidence) => {
       for (const order of terminalOrders) {
         metrics.reset(0);
@@ -86,7 +86,7 @@ test("property · first terminal event wins across real handler cancel/drain/dea
         const upstreamFetch = (async () => new Response(new ReadableStream<Uint8Array>({
           start(controller) { (controller as any)._sent = false; },
           pull(controller) {
-            if (!(controller as any)._sent) {
+            if (evidence !== "frameless" && !(controller as any)._sent) {
               (controller as any)._sent = true;
               controller.enqueue(enc.encode(eventFor(evidence)));
             }
@@ -95,7 +95,7 @@ test("property · first terminal event wins across real handler cancel/drain/dea
         const { handler, balances } = makeHandler(upstreamFetch, inflight, (fire) => { fireDeadline = fire; });
         const token = `pr_terminal_${evidence}_${order.join("_")}`;
         const body = {
-          model: "gpt-5",
+          model: OPENAI_MODEL,
           max_completion_tokens: 40_000,
           stream: true,
           messages: [{ role: "user", content: "x".repeat(800) }],
@@ -107,7 +107,7 @@ test("property · first terminal event wins across real handler cancel/drain/dea
           body: JSON.stringify(body),
         }));
         const reader = response.body!.getReader();
-        await reader.read(); // make the chosen evidence visible to the production scanner
+        if (evidence !== "frameless") await reader.read(); // make the chosen evidence visible to the scanner
 
         for (const terminal of order) {
           if (terminal === "cancel") await reader.cancel("property cancel").catch(() => {});
@@ -118,14 +118,16 @@ test("property · first terminal event wins across real handler cancel/drain/dea
 
         const estimatedInput = Math.ceil(Buffer.byteLength(JSON.stringify(body), "utf8") / 4);
         const expected = evidence === "reported"
-          ? gpt5Cost(37, 11)
+          ? openaiCost(37, 11)
           : evidence === "estimated"
-            ? gpt5Cost(estimatedInput, 2)
-            : order[0] === "drain" ? 0 : gpt5Cost(estimatedInput, 0);
+            ? openaiCost(estimatedInput, 2)
+            : order[0] === "drain" ? 0 : openaiCost(estimatedInput, 0);
         const debit = INITIAL - balances.getBalance(hashToken(token))!;
         const snapshot = metrics.snapshot();
         const primaryOutcomes = snapshot.served + snapshot.servedPartial + snapshot.streamAborted
           + snapshot.bill.refundedInFull + Object.values(snapshot.upstream).reduce((sum, n) => sum + n, 0);
+        const partialCauses = Object.values(snapshot.streamPartial.cause).reduce((sum, n) => sum + n, 0);
+        const partialEvidence = Object.values(snapshot.streamPartial.evidence).reduce((sum, v) => sum + v.count, 0);
         const holds = (balances.db.query("SELECT COUNT(*) AS n FROM holds").get() as { n: number }).n;
 
         expect(debit).toBe(expected);
@@ -138,7 +140,16 @@ test("property · first terminal event wins across real handler cancel/drain/dea
         expect(holds).toBe(0);
         expect(primaryOutcomes).toBe(1);
         expect(snapshot.requests).toBe(1);
+        expect(partialCauses).toBe(snapshot.servedPartial);
+        expect(partialEvidence).toBe(snapshot.servedPartial);
+        if (snapshot.servedPartial === 1) {
+          const cause = order[0] === "cancel" ? "client_cancel" : order[0] === "deadline" ? "deadline" : "shutdown_drain";
+          // Both metadata-only and frameless input floors are local estimates.
+          const evidenceKind = evidence === "reported" ? "reported" : "estimated";
+          expect(snapshot.streamPartial.cause[cause]).toBe(1);
+          expect(snapshot.streamPartial.evidence[evidenceKind]).toEqual({ count: 1, micros: expected });
+        }
       }
     },
-  ), { examples: [["none"], ["estimated"], ["reported"]], numRuns: 12 });
+  ), { examples: [["frameless"], ["none"], ["estimated"], ["reported"]], numRuns: 12 });
 });

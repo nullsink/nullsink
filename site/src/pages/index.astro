@@ -1,0 +1,143 @@
+---
+import TerminalLayout from "../layouts/TerminalLayout.astro";
+import { createApiReference } from "../lib/contracts/api";
+import { modelCount, modelProviderList } from "../lib/models/catalog";
+import "../styles/pages/home.css";
+
+const api = createApiReference(Astro.site?.origin ?? "https://nullsink.is");
+const wireOrder = ["openAIChat", "openAIResponses", "anthropicMessages"] as const;
+
+const wires = wireOrder.map((id, index) => {
+  const endpoint = api.endpoints.find((candidate) => candidate.id === id);
+  if (!endpoint) throw new Error(`home: missing public API endpoint ${id}`);
+
+  const key = id === "openAIChat" ? "chat" : id === "openAIResponses" ? "responses" : "messages";
+  return { ...endpoint, key, ordinal:String(index + 1).padStart(2, "0") };
+});
+
+const entryPoints = [
+  {
+    ordinal: "01",
+    label: "Models",
+    title: "Choose a model",
+    detail: `Compare ${modelCount} models by price, supported request formats, and where your requests are processed.`,
+    action: "Browse models",
+    href: "/models/",
+  },
+  {
+    ordinal: "02",
+    label: "Fund",
+    title: "Add API credit",
+    detail: "Pay with Monero, Bitcoin or Lightning. Checkout shows current payment methods, limits, and the funding fee.",
+    action: "Open fund",
+    href: "/fund/",
+  },
+  {
+    ordinal: "03",
+    label: "Docs",
+    title: "Send a request",
+    detail: "Connect your client or try a curl example. Learn how authentication, usage charges, and retries work.",
+    action: "Read API docs",
+    href: "/api/",
+  },
+] as const;
+
+const providers = modelProviderList;
+---
+
+<TerminalLayout
+  title="Privacy-first AI API access"
+  description="Privacy-first AI API access to Anthropic, OpenAI and Tinfoil models. No account or email required. Fund a prepaid key with Monero, Bitcoin or Lightning."
+  productLabel="PREPAID AI API"
+  headingId="home-title"
+  currentPrimary="home"
+>
+  <Fragment slot="hero">
+    <h1 id="home-title">Privacy-first<br />AI API access</h1>
+    <p class="deck">
+      No account or email required. Use selected {providers} models with one prepaid API key.
+      Add credit, connect your tools, and pay for what you use.
+    </p>
+    <a class="home-trust-link" href="/trust/">How privacy works <span aria-hidden="true">→</span></a>
+  </Fragment>
+
+  <nav slot="mastheadAfter" class="wire-strip" aria-label="API request formats">
+    {wires.map((wire) => (
+      <a href={`/api/?wire=${wire.key}#first-request`}>
+        <span>{wire.ordinal}</span>
+        <strong>{wire.label}</strong>
+        <code>{wire.path}</code>
+      </a>
+    ))}
+  </nav>
+
+  <section id="start" class="home-section" aria-labelledby="start-title">
+    <header class="section-head">
+      <h2 id="start-title">Start here</h2>
+      <p>Create an API key, add credit, then connect your client to a supported model.</p>
+    </header>
+    <div class="start-grid">
+      {entryPoints.map((entry) => (
+        <a class="start-card" href={entry.href}>
+          <span>{entry.ordinal} / {entry.label}</span>
+          <h3>{entry.title}</h3>
+          <p>{entry.detail}</p>
+          <strong class="start-card__action">
+            {entry.action} <span aria-hidden="true">→</span>
+          </strong>
+        </a>
+      ))}
+    </div>
+    <p class="home-pricing">A service fee is added when you fund. API usage is charged at the <a href="/models/">listed model rates</a>.</p>
+  </section>
+
+  <aside class="home-guides" aria-labelledby="home-guides-title">
+    <div><h2 id="home-guides-title">Connect a tool you already use.</h2><p>Follow a guide from your first top-up to a working session.</p></div>
+    <a href="/guides/">Explore articles <span aria-hidden="true">→</span></a>
+  </aside>
+
+  <div class="contract-grid">
+    <section class="contract-panel" aria-labelledby="data-title">
+      <header class="contract-panel__head">
+        <span>Privacy overview</span>
+        <h2 id="data-title">Data handling at a glance</h2>
+      </header>
+      <p class="contract-note">See our <a href="/privacy/">Privacy Policy</a> for the full details of stored records, backups, and retention.</p>
+      <dl class="data-list">
+        <div>
+          <dt>Stored</dt>
+          <dd>A SHA-256 hash of the API key, its prepaid balance, and temporary payment state while credit is being delivered.</dd>
+        </div>
+        <div>
+          <dt>Not stored</dt>
+          <dd>Accounts or customer identity; access or request logs; retained copies of prompts or responses; tracking cookies or analytics.</dd>
+        </div>
+        <div>
+          <dt>Request path</dt>
+          <dd>nullsink reads request content in process to validate and meter it, then sends it to the selected model provider.</dd>
+        </div>
+      </dl>
+      <p class="contract-note">
+        Network infrastructure can still observe connection metadata. Provider terms and data handling still
+        apply. <a href="/trust/">Understand the trust model <span aria-hidden="true">→</span></a>
+      </p>
+    </section>
+
+    <section class="contract-panel funding-panel" aria-labelledby="funding-title">
+      <header class="contract-panel__head">
+        <span>Your API key</span>
+        <h2 id="funding-title">Before funding</h2>
+      </header>
+      <ul class="funding-rules">
+        <li><strong>Anyone with your API key can spend its balance.</strong>Keep it private and save it securely.</li>
+        <li><strong>There is no key recovery.</strong>nullsink cannot reset, recover, transfer, or reissue a lost key.</li>
+        <li><strong>Credit is API-only.</strong>Unused credit is non-transferable, non-cash, and non-refundable. Crypto payments are final.</li>
+        <li><strong>The service is experimental.</strong>Start with only the amount you are prepared to lose.</li>
+      </ul>
+      <div class="panel-actions">
+        <a href="/fund/">Open Fund</a>
+        <a href="/terms/">Read Terms</a>
+      </div>
+    </section>
+  </div>
+</TerminalLayout>

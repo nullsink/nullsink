@@ -1,0 +1,27 @@
+{% if nullsink_origin_mode == 'private' %}
+{# Only the listener changes; use the same website, API and error handlers. #}
+{% set nullsink_caddy_source = nullsink_caddy_source
+   | replace('\n{$NULLSINK_DOMAIN} {\n', '\nhttp://:8083 {\n\tbind 127.0.0.1\n') %}
+{% endif %}
+{% include 'Caddyfile.j2' %}
+
+# HTTP stays inside authenticated WireGuard. No public listener on this port.
+http://:8082 {
+	bind {{ nullsink_wg_address.split('/')[0] }}
+	import security_headers
+
+	# Explicit route order keeps the peer check ahead of every API handler.
+	# Check the immediate connection address, never a forwarded client header.
+	route {
+		@wrong_peer not remote_ip {{ nullsink_wg_peer_address }}
+		respond @wrong_peer 403
+		import nullsink_api_routes
+		handle {
+			respond 404
+		}
+	}
+	handle_errors {
+		import security_headers
+		import nullsink_api_errors
+	}
+}

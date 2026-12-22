@@ -1,6 +1,7 @@
 // PAYMENTS TRUST DOMAIN read endpoints — /order-status and /rails. Split out of reads.ts so the attested proxy binary,
 // which imports only the prompt reads (/balance, /v1/models), never carries this payment-endpoint source. Both
 // are cheap reads behind the shared, identity-free read throttle (no money gate), each `(req) => Promise<Response>`.
+import { RAIL_META } from "../rails/catalog";
 import { deny, readJsonBody } from "../http";
 import { decimalsOf, type PaymentsEndpointDeps } from "./types";
 import { readThrottled } from "./read-throttle";
@@ -17,7 +18,7 @@ const MAX_ADDRESS_LEN = 128;
 // (settle.ts), so a credited/reaped/never-existed order all read `closed` — the dropped-link privacy
 // property. The client confirms the actual credit via /balance.
 export function makeOrderStatus(d: PaymentsEndpointDeps) {
-  const { rails: RAILS, defaultRail: DEFAULT_RAIL, maxBuyBodyBytes: MAX_BUY_BODY_BYTES, orderTtlMs: ORDER_TTL_MS, latestOpenOrderByHash, openOrderByHashAddress, orderStatus, readRateLimit } = d;
+  const { rails: RAILS, maxBuyBodyBytes: MAX_BUY_BODY_BYTES, orderTtlMs: ORDER_TTL_MS, latestOpenOrderByHash, openOrderByHashAddress, openOrderByHashPaymentRef, orderStatus, readRateLimit } = d;
   return async (req: Request): Promise<Response> => {
     const throttled = readThrottled(readRateLimit);
     if (throttled) return throttled;
@@ -36,12 +37,30 @@ export function makeOrderStatus(d: PaymentsEndpointDeps) {
       if (typeof body.address !== "string" || body.address.length > MAX_ADDRESS_LEN) return deny(400, "invalid_address");
       address = body.address;
     }
-    const order = address !== null ? openOrderByHashAddress(hash, address) : latestOpenOrderByHash(hash);
+    let paymentRef: string | null = null;
+    if (body?.payment_ref !== undefined) {
+      if (typeof body.payment_ref !== "string" || !/^[0-9a-f]{64}$/.test(body.payment_ref)) return deny(400, "invalid_payment_ref");
+      if (address !== null) return deny(400, "conflicting_selectors");
+      paymentRef = body.payment_ref;
+    }
+    const order = paymentRef !== null ? openOrderByHashPaymentRef(hash, paymentRef)
+      : address !== null ? openOrderByHashAddress(hash, address) : latestOpenOrderByHash(hash);
     if (!order) return Response.json({ state: "closed" });
-    // Format by the ORDER's rail (a BTC order shows BTC sats/unit even while Monero is also active).
-    // Fallback fires only if a rail is dropped from PAY_RAILS with open orders still live — it would then
-    // render in the WRONG coin's scale/unit, so drain a rail's open orders before removing it.
-    const r = RAILS.get(order.rail) ?? RAILS.get(DEFAULT_RAIL)!;
+    // Static denomination belongs to the stored rail, including when creation is disabled. Confirmation
+    // policy belongs to a live address rail; never borrow the default rail's scale or policy.
+    const meta = Object.hasOwn(RAIL_META, order.rail) ? RAIL_META[order.rail] : undefined;
+    if (!meta) return deny(503, "payment_status_unavailable");
+    const lightning = meta.payment_kind === "lightning_invoice";
+    if (lightning && address !== null) return Response.json({ state: "closed" });
+    const r = RAILS.get(order.rail);
+    if (!lightning && (!r || r.paymentKind !== "address" || !Number.isSafeInteger(r.confirmations) || r.confirmations < 0)) {
+      return deny(503, "payment_status_unavailable");
+    }
+    if (lightning && (!order.payment_ref || !/^[0-9a-f]{64}$/.test(order.payment_ref) ||
+        !Number.isSafeInteger(order.expires_at) || order.expires_at! <= 0)) {
+      return deny(503, "payment_status_unavailable");
+    }
+    const required = lightning ? 0 : r!.confirmations;
     const progress = orderStatus?.(order.order_index, order.rail);
     const received = progress?.received_atomic ?? 0;
     const confirmations = progress?.confirmations ?? 0;
@@ -57,9 +76,10 @@ export function makeOrderStatus(d: PaymentsEndpointDeps) {
     // confirming: seen, still gaining confirmations.
     // finalizing: confirmations met but the poller hasn't credited+closed it yet (e.g. the output is still
     //             locked) — the client should now check /balance for the authoritative credit.
-    const state =
-      received > 0
-        ? confirmations < r.confirmations
+    const state = lightning
+      ? order.seen_at != null ? "detected" : "waiting"
+      : received > 0
+        ? confirmations < required
           ? "confirming"
           : "finalizing"
         : order.seen_at != null
@@ -68,26 +88,44 @@ export function makeOrderStatus(d: PaymentsEndpointDeps) {
     return Response.json({
       state,
       confirmations,
-      required: r.confirmations,
-      received: (received / r.scale).toFixed(decimalsOf(r.scale)),
-      expected: (order.expected_atomic / r.scale).toFixed(decimalsOf(r.scale)),
-      unit: r.unit,
-      expires_at: order.created_at + ORDER_TTL_MS,
+      required,
+      rail: order.rail,
+      payment_kind: meta.payment_kind,
+      ...(lightning ? { payment_ref: order.payment_ref } : {}),
+      received: (received / meta.scale).toFixed(decimalsOf(meta.scale)),
+      expected: (order.expected_atomic / meta.scale).toFixed(decimalsOf(meta.scale)),
+      unit: meta.unit,
+      expires_at: order.expires_at ?? order.created_at + ORDER_TTL_MS,
     });
   };
 }
 
-// GET /rails: the active pay rails (name + display unit + confirmations) and which one /buy defaults to.
-// Lets the client render a coin picker without hardcoding the set; privacy-neutral (reveals only which coins
-// we accept, already public). A cheap read — the shared read limit applies.
+// GET /rails: the active pay rails (name + display unit + confirmations), which one /buy defaults to, and
+// the live purchase terms enforced by /buy. Limits and markup belong here rather than in a static browser
+// bundle: deployments can configure them independently, and a stale UI must neither invite an amount the
+// payment service will reject nor advertise a different markup from the one it quotes. Privacy-neutral (all
+// fields describe public service capability). No-store keeps this configured-at-boot answer from surviving a
+// deployment. A cheap read — the shared read limit applies.
 export function makeRails(d: PaymentsEndpointDeps) {
-  const { rails: RAILS, defaultRail: DEFAULT_RAIL, readRateLimit } = d;
+  const { rails: RAILS, defaultRail: DEFAULT_RAIL, margin: MARGIN, buyMinUsd: BUY_MIN_USD, buyMaxUsd: BUY_MAX_USD, readRateLimit, lightningAdmission } = d;
   return async (_req: Request): Promise<Response> => {
     const throttled = readThrottled(readRateLimit);
-    if (throttled) return throttled;
-    return Response.json({
-      default: DEFAULT_RAIL,
-      rails: [...RAILS.values()].map((rv) => ({ name: rv.name, unit: rv.unit, confirmations: rv.confirmations })),
-    });
+    if (throttled) {
+      throttled.headers.set("cache-control", "no-store");
+      return throttled;
+    }
+    return Response.json(
+      {
+        default: DEFAULT_RAIL,
+        // Publicly expose the exact multiplier /buy uses, not a rounded display percentage. 1.10 means the
+        // buyer pays 1.10 USD of coin for each 1.00 USD of credit (a 10% funding markup).
+        purchase: { min_usd: BUY_MIN_USD, max_usd: BUY_MAX_USD, markup_multiplier: MARGIN },
+        rails: [...RAILS.values()].map((rv) => ({
+          name: rv.name, unit: rv.unit, confirmations: rv.confirmations, payment_kind: rv.paymentKind,
+          available: rv.paymentKind === "address" || lightningAdmission?.available() === true,
+        })),
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
   };
 }

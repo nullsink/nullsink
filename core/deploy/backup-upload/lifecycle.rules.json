@@ -1,0 +1,8 @@
+[
+  {
+    "fileNamePrefix": "production/",
+    "daysFromUploadingToHiding": 89,
+    "daysFromHidingToDeleting": 1,
+    "daysFromStartingToCancelingUnfinishedLargeFiles": 1
+  }
+]

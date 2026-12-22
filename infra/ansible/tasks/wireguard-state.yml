@@ -1,0 +1,12 @@
+---
+- name: Read only public WireGuard settings
+  ansible.builtin.command:
+    argv: [wg, show, wg-edge, "{{ item }}"]
+  loop: [public-key, peers, fwmark, listen-port, endpoints, allowed-ips, persistent-keepalive]
+  register: nullsink_wg_state_commands
+  changed_when: false
+  check_mode: false
+
+- name: Index the public settings by field name
+  ansible.builtin.set_fact:
+    nullsink_wg_live: "{{ dict(nullsink_wg_state_commands.results | map(attribute='item') | zip(nullsink_wg_state_commands.results | map(attribute='stdout'))) }}"

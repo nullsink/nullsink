@@ -12,6 +12,7 @@ import { hashToken, openDb, type BalanceStore } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import * as metrics from "../src/metrics";
+import { OPENAI_MODEL, OPENAI_RATES } from "./support/openai-fixture";
 
 type Upstream = (url: string, init: RequestInit) => Promise<Response>;
 const INITIAL = 10_000_000_000;
@@ -22,7 +23,7 @@ const enc = new TextEncoder();
 // contract can calculate its expected ledger debit directly and catch a shared pricing-code regression.
 const CONTRACT_RATES = {
   "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, cacheWrite1h: 10 },
-  "gpt-5": { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0, cacheWrite1h: 0 },
+  [OPENAI_MODEL]: OPENAI_RATES,
 } as const;
 
 function contractCost(model: string, usage: Usage): number {
@@ -57,7 +58,7 @@ function makeHandler(upstreamFetch: Upstream, over: Partial<HandlerDeps> = {}) {
     upstreamFetch: upstreamFetch as typeof fetch,
     rails: new Map<string, RailView>([["monero", {
       name: "monero",
-      createAddress: async () => ({ address: "8contract", orderIndex: 0 }),
+      paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8contract", orderIndex: 0 }),
       rateUsd: async () => 150,
       scale: 1_000_000_000_000,
       unit: "XMR",
@@ -185,6 +186,9 @@ test("HTTP contract · provider sends 200 headers then its buffered body breaks 
     expect(debit(balances, token)).toBe(expected);
     expect(holdsCount(balances)).toBe(0);
     expect(metrics.snapshot().failure.bufferedInputFloor).toEqual({ count: 1, micros: expected });
+    expect(metrics.snapshot().billingEvidence).toEqual({
+      reported: { count: 0, micros: 0 }, estimated: { count: 1, micros: expected },
+    });
     expect(reconciledOutcomeCount()).toBe(metrics.snapshot().requests);
   } finally {
     logSpy.mockRestore();
@@ -201,14 +205,14 @@ test("HTTP cancellation contract · caller leaves before headers → accepted up
   const upstream: Upstream = async (_url, init) => {
     markStarted(init.signal as AbortSignal);
     await released;
-    return new Response(JSON.stringify({ model: "gpt-5", usage: reported }), {
+    return new Response(JSON.stringify({ model: OPENAI_MODEL, usage: reported }), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
   };
   const { handler, balances } = makeHandler(upstream);
   const token = "pr_contract_http_cancel";
-  const body = { model: "gpt-5", max_completion_tokens: 100, messages: [{ role: "user", content: "hello" }] };
+  const body = { model: OPENAI_MODEL, max_completion_tokens: 100, messages: [{ role: "user", content: "hello" }] };
   const caller = new AbortController();
   fund(balances, token);
 
@@ -276,8 +280,11 @@ test("SSE contract · Anthropic reports cumulative usage then transport breaks �
     const expected = contractCost(model, reported);
     expect(debit(balances, token)).toBe(expected);
     expect(holdsCount(balances)).toBe(0);
-    expect(metrics.snapshot().failure.streamReported).toEqual({ count: 1, micros: expected });
-    expect(reconciledOutcomeCount()).toBe(metrics.snapshot().requests);
+    const snapshot = metrics.snapshot();
+    expect(snapshot.failure.streamReported).toEqual({ count: 1, micros: expected });
+    expect(snapshot.streamPartial.cause.upstream_error).toBe(1);
+    expect(snapshot.streamPartial.evidence.reported).toEqual({ count: 1, micros: expected });
+    expect(reconciledOutcomeCount()).toBe(snapshot.requests);
   } finally {
     logSpy.mockRestore();
   }
@@ -314,6 +321,8 @@ test("SSE observability · timeout after reported usage is concise, private, and
     expect(snapshot.failure.streamReported).toEqual({ count: 1, micros: expected });
     expect(snapshot.failure.streamTimeout).toBe(1);
     expect(snapshot.upstream.timeout).toBe(0); // secondary annotation: the request is already stream:partial
+    expect(snapshot.streamPartial.cause.upstream_timeout).toBe(1);
+    expect(snapshot.streamPartial.evidence.reported).toEqual({ count: 1, micros: expected });
     expect(reconciledOutcomeCount()).toBe(snapshot.requests);
     expect(String(downstreamReason)).not.toContain(rawReason);
 
@@ -331,7 +340,7 @@ test("SSE observability · timeout with visible OpenAI output identifies estimat
   try {
     metrics.reset(0);
     const visible = "12345678";
-    const body = { model: "gpt-5", max_completion_tokens: 1000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
+    const body = { model: OPENAI_MODEL, max_completion_tokens: 1000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
     const events = sseData([{ model: body.model, choices: [{ delta: { content: visible } }] }]);
     const { handler, balances } = makeHandler(
       transportFailureAfter([events], new DOMException("private timeout detail", "TimeoutError")),
@@ -352,6 +361,8 @@ test("SSE observability · timeout with visible OpenAI output identifies estimat
     expect(debit(balances, token)).toBe(expected);
     expect(snapshot.failure.streamEstimated).toEqual({ count: 1, micros: expected });
     expect(snapshot.failure.streamTimeout).toBe(1);
+    expect(snapshot.streamPartial.cause.upstream_timeout).toBe(1);
+    expect(snapshot.streamPartial.evidence.estimated).toEqual({ count: 1, micros: expected });
     expect(reconciledOutcomeCount()).toBe(snapshot.requests);
     expect(logSpy.mock.calls.map((call) => String(call[0])).join("\n"))
       .toContain("stream timed out after 600s (provider=openai path=/v1/chat/completions) — billed estimated partial");
@@ -392,7 +403,7 @@ test("SSE contract · OpenAI reasoning stream emits visible text then fails → 
   try {
     metrics.reset(0);
     const visible = "12345678";
-    const body = { model: "gpt-5", max_completion_tokens: 10_000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
+    const body = { model: OPENAI_MODEL, max_completion_tokens: 10_000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
     const events = sseData([
       { model: body.model, choices: [{ delta: { content: visible } }] },
       { type: "error", error: { type: "server_error", message: "failed after output" } },
@@ -421,7 +432,7 @@ test("Cancellation contract · client cancels an OpenAI reasoning stream → ups
   metrics.reset(0);
   let upstreamCancelled = false;
   const visible = "12345678";
-  const body = { model: "gpt-5", max_completion_tokens: 1000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
+  const body = { model: OPENAI_MODEL, max_completion_tokens: 1000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
   const chunks = [
     sseData([{ model: body.model, choices: [{ delta: { role: "assistant", content: "" } }] }]),
     sseData([{ model: body.model, choices: [{ delta: { content: visible } }] }]),
@@ -458,7 +469,7 @@ test("Race contract · upstream failure observed before client cancellation wins
     metrics.reset(0);
     let upstreamCancelled = false;
     const visible = "12345678";
-    const body = { model: "gpt-5", max_completion_tokens: 10_000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
+    const body = { model: OPENAI_MODEL, max_completion_tokens: 10_000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
     const firstChunk = sseData([
       { model: body.model, choices: [{ delta: { content: visible } }] },
       { type: "error", error: { type: "server_error", message: "failed" } },
@@ -495,7 +506,7 @@ test("Race matrix · observed upstream failure wins over deadline and shutdown d
       const inflight = new Set<(reason?: "drain") => Promise<void>>();
       let fireDeadline: (() => void) | undefined;
       const visible = "12345678";
-      const body = { model: "gpt-5", max_completion_tokens: 10_000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
+      const body = { model: OPENAI_MODEL, max_completion_tokens: 10_000, stream: true, messages: [{ role: "user", content: "x".repeat(8000) }] };
       const firstChunk = sseData([
         { model: body.model, choices: [{ delta: { content: visible } }] },
         { type: "error", error: { type: "server_error", message: "failed" } },
@@ -533,7 +544,7 @@ test("Metrics contract · failure charge dollars equal the hold-clamped ledger d
   const logSpy = spyOn(console, "error").mockImplementation(() => {});
   try {
     metrics.reset(0);
-    const body = { model: "gpt-5", max_completion_tokens: 1, stream: true, messages: [{ role: "user", content: "hi" }] };
+    const body = { model: OPENAI_MODEL, max_completion_tokens: 1, stream: true, messages: [{ role: "user", content: "hi" }] };
     const events = sseData([
       { model: body.model, choices: [], usage: { prompt_tokens: 1_000_000, completion_tokens: 1_000_000 } },
       { type: "error", error: { type: "server_error", message: "late failure" } },
@@ -547,9 +558,12 @@ test("Metrics contract · failure charge dollars equal the hold-clamped ledger d
 
     const raw = JSON.stringify(body);
     const hold = byteBoundHold({ model: body.model, raw, body, maxTokens: body.max_completion_tokens }).micros;
+    const snapshot = metrics.snapshot();
     expect(debit(balances, token)).toBe(hold);
-    expect(metrics.snapshot().failure.streamReported).toEqual({ count: 1, micros: hold });
-    expect(metrics.snapshot().bill.holdExceeded).toBe(1);
+    expect(snapshot.failure.streamReported).toEqual({ count: 1, micros: hold });
+    expect(snapshot.streamPartial.cause.upstream_error).toBe(1);
+    expect(snapshot.streamPartial.evidence.reported).toEqual({ count: 1, micros: hold });
+    expect(snapshot.bill.holdExceeded).toBe(1);
     expect(holdsCount(balances)).toBe(0);
   } finally {
     logSpy.mockRestore();

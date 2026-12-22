@@ -1,0 +1,374 @@
+# GitLab CI replacement for the former GitHub Actions workflows. Ordinary MRs validate both workspaces
+# with E2E/deploy lint selected by changed paths; main always runs every check. Scheduled automation uses a typed input;
+# release preparation and price sync use CI_JOB_TOKEN repository pushes, so no personal access token is
+# stored in CI.
+
+spec:
+  inputs:
+    schedule_task:
+      description: "Scheduled maintenance job to run"
+      options:
+        - none
+        - sync-prices
+        - check-pins
+      default: none
+---
+
+stages:
+  - validate
+  - test
+  - automation
+  - release
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # A job-token push cannot emit another push pipeline. Keep explicit bot refresh pipelines.
+    - if: '$CI_PIPELINE_SOURCE == "pipeline"'
+    # Feature branches run CI when their MR opens (including drafts), avoiding push-then-MR duplicates.
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+default:
+  image: oven/bun:1.4.4-debian
+  interruptible: true
+
+variables:
+  GIT_DEPTH: "20"
+  BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.bun/install/cache"
+
+.code-job:
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends openssh-client python3 sqlite3 git
+    - bun install --frozen-lockfile
+  cache: &bun-cache
+    key:
+      prefix: bun
+      files:
+        - bun.lock
+    paths:
+      - .bun/install/cache
+  rules:
+    - &skip-schedule
+      if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - &skip-maintenance
+      if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" != "none"'
+      when: never
+    - if: &release-mr '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "release/main"'
+      when: never
+    - if: &release-refresh '$CI_PIPELINE_SOURCE == "pipeline" && $CI_COMMIT_BRANCH == "release/main"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+
+merge-request-title:
+  stage: validate
+  before_script: []
+  script:
+    - bash .gitlab/scripts/check-merge-request-title.sh "$CI_MERGE_REQUEST_TITLE"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# The branch name selects this gate, but never establishes that a release is safe. Regenerate from
+# current main and require an exact match; unexpected edits must go through an ordinary feature MR.
+release-metadata:
+  stage: test
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates git
+  script:
+    - bun .gitlab/scripts/check-release-metadata.ts
+  rules:
+    - if: *release-mr
+    - if: *release-refresh
+
+test:
+  extends: .code-job
+  stage: test
+  script:
+    # Site tests already typecheck and build with the production mock-exclusion guard.
+    - bun --filter './core' typecheck
+    - bun run test
+    - bun --filter './core' build
+    - bun run build:nsk
+
+# The Go client fault tests start the actual sealed handler with this pipeline's pinned Bun.
+sealed-client:
+  stage: test
+  script:
+    - apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+    - curl --fail --silent --show-error --location https://go.dev/dl/go1.27.5.linux-amd64.tar.gz -o /tmp/sealed-go.tar.gz
+    - echo '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  /tmp/sealed-go.tar.gz' | sha256sum --check
+    - tar -xzf /tmp/sealed-go.tar.gz -C /tmp
+    - cd examples/sealed-tinfoil && GOTOOLCHAIN=local /tmp/go/bin/go test -mod=readonly -count=1 ./...
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - examples/sealed-tinfoil/**/*
+        - core/src/sealed-*.ts
+        - core/test/support/sealed-chaos-service.ts
+        - .gitlab-ci.yml
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
+edge-web:
+  stage: test
+  image: python:3.14-slim
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends bash curl tar gzip diffutils coreutils findutils
+    - pip install -r infra/ansible/requirements.txt
+  script:
+    - python3 -m unittest discover -s infra/ansible/tests -p test_web_release.py -v
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - infra/ansible/**/*
+        - core/deploy/lib.sh
+        - core/deploy/verify-release.sh
+        - core/deploy/install-cosign.sh
+        - core/test/fixtures/release-verification.sh
+        - .gitlab-ci.yml
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
+e2e:
+  extends: .code-job
+  stage: test
+  variables:
+    PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"
+  cache:
+    - *bun-cache
+    # Keep browsers separate so the test/lint Bun cache uploads cannot overwrite them.
+    - key:
+        prefix: playwright
+        files:
+          - bun.lock
+      paths:
+        - .cache/ms-playwright
+  before_script:
+    - bun install --frozen-lockfile
+    - bun run --cwd site playwright install --with-deps --only-shell chromium
+  script:
+    - bun --filter './site' test:e2e
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - site/**/*
+        # The site imports core contracts, token formats, rail metadata, and the pricebook.
+        # Keep all core source here so new shared imports cannot silently escape browser validation.
+        - core/src/**/*
+        - core/package.json
+        - package.json
+        - bun.lock
+        - bunfig.toml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    # An unrelated MR has no browser job; main, manual, and bot-refresh pipelines still run it.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+  artifacts:
+    when: on_failure
+    expire_in: 7 days
+    paths:
+      - site/playwright-report/
+      - site/test-results/
+
+lint:
+  extends: .code-job
+  stage: test
+  cache:
+    key:
+      prefix: linters
+      files:
+        - .gitlab/scripts/install-linters.sh
+    paths:
+      - .cache/linters/
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl xz-utils
+    - bash .gitlab/scripts/install-linters.sh
+  script:
+    - cd core
+    - scripts/lint.sh
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - infra/**/*
+        - core/deploy/**/*
+        - core/scripts/**/*
+        # The two-Caddy privacy test exercises the sealed relay, its diagnostics, and its loopback fixture.
+        - core/src/sealed-*.ts
+        - core/src/log.ts
+        - core/test/support/sealed-chaos-service.ts
+        - core/package.json
+        - package.json
+        - bun.lock
+        - bunfig.toml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
+# The infrastructure controller is independent of Bun and never receives live host credentials.
+infrastructure:
+  stage: test
+  image: python:3.14-slim
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl xz-utils
+    - bash .gitlab/scripts/install-linters.sh
+    - python -m pip install --disable-pip-version-check -r infra/ansible/requirements.txt
+  script:
+    - ansible-playbook -i infra/ansible/inventory.example.yml infra/ansible/configure.yml --syntax-check
+    - ansible-inventory -i infra/ansible/inventory.example.yml --list > /dev/null
+    - ansible-playbook -i localhost, -c local infra/ansible/tests/render.yml
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/adopt-wireguard.yml --syntax-check
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/configure-edge-firewall.yml --syntax-check
+    - python infra/ansible/tests/edge-firewall.py
+    - python infra/ansible/tests/wireguard.py
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/prepare-app-ingress.yml --syntax-check
+    - python infra/ansible/tests/app-ingress.py
+    - ansible-playbook -i infra/ansible/wireguard.example.yml infra/ansible/configure-app-ingress.yml --syntax-check
+    - python infra/ansible/tests/app-ingress-apply.py
+  rules:
+    - *skip-schedule
+    - *skip-maintenance
+    - if: *release-mr
+      when: never
+    - if: *release-refresh
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - infra/**/*
+        - core/deploy/**/*
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
+# Refresh the release MR after successful main validation. Bot refreshes use the same strict metadata
+# gate as new release MRs; merging a release still runs full main validation before publication.
+prepare-release:
+  stage: automation
+  resource_group: prepare-release
+  interruptible: false
+  variables:
+    # Release preparation needs the complete Conventional Commit range and imported tags.
+    GIT_DEPTH: "0"
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl git
+  script:
+    - bash .gitlab/scripts/check-release-base.sh
+    - version="$(bun .gitlab/scripts/prepare-release.ts)"
+    - if [ -z "$version" ]; then echo "no release-triggering commits since the current tag"; exit 0; fi
+    - MR_DESCRIPTION="$(bun .gitlab/scripts/release-notes.ts "$version")"
+    - export MR_DESCRIPTION
+    - bash .gitlab/scripts/check-release-base.sh
+    - 'bash .gitlab/scripts/push-merge-request.sh "release/main" "chore(main): release v${version}"'
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'
+
+# Create two schedules in GitLab's UI and choose the corresponding schedule_task input for each.
+sync-prices:
+  stage: automation
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl git
+  script:
+    - cd core
+    - bun run cli/sync-prices.ts
+    - cd ../site
+    - bun run sync:models
+    - cd ..
+    - if git diff --quiet -- core/src/cost/prices.json site/src/data/models.json; then echo "prices already current"; exit 0; fi
+    - bun install --frozen-lockfile
+    # Keep pricing verification before a bot push; the resulting MR runs the complete application suite.
+    - bun test core/test/pricing.property.test.ts core/test/catalog-projection.test.ts core/test/models-endpoint.test.ts site/tests/models-contract.test.ts
+    - 'bash .gitlab/scripts/push-merge-request.sh "bot/sync-prices" "chore(pricing): sync prices from models.dev" core/src/cost/prices.json site/src/data/models.json'
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" == "sync-prices"'
+
+# Notify-only without a broad API token: stale pins or failed lookups fail the job and leave a report in the log.
+check-pins:
+  stage: automation
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl
+  script:
+    - cd core
+    - scripts/check-pins.sh
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && "$[[ inputs.schedule_task ]]" == "check-pins"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && "$[[ inputs.schedule_task ]]" == "check-pins"'
+
+# Merging the generated release MR builds, signs, packages, and publishes the release in this same pipeline.
+# The exact release marker can be the commit subject after a squash/fast-forward or a line in a merge commit.
+# Accept the legacy unversioned marker for pending release MRs; versioned markers must match the package.
+# The Releases API creates the vX.Y.Z tag at this exact commit; tag pipelines are intentionally disabled to
+# avoid building twice. Generic Packages provide durable backing storage for the public release links.
+publish-release:
+  stage: release
+  interruptible: false
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl
+    - bun install --frozen-lockfile
+    - bash core/deploy/install-cosign.sh
+  script:
+    - TAG="v$(bun -e 'console.log((await Bun.file("core/package.json").json()).version)')"
+    - 'printf "%s\n" "$CI_COMMIT_MESSAGE" | grep -Fxq -e "chore(main): release" -e "chore(main): release ${TAG}"'
+    - printf 'export const BUILD_VERSION = "%s";\n' "$TAG" > core/src/version.ts
+    - bun --filter './core' build
+    - bun --filter './core' build:nsk
+    - mv core/nullsink-proxy-linux-x64 core/nullsink-ledger-linux-x64 core/nullsink-payments-linux-x64 core/nsk-linux-x64 .
+    - bun --filter './site' build
+    - tar --owner=0 --group=0 --numeric-owner --exclude='deploy/node-box' -czf "deploy-${TAG}.tar.gz" -C core deploy
+    - tar --owner=0 --group=0 --numeric-owner -czf "nullsink-node-box-${TAG}.tar.gz" -C core/deploy node-box
+    - tar --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -czf "nullsink-ui-${TAG}.tar.gz" -C site dist
+    - cp core/deploy/bootstrap-gitlab-release.sh .
+    - sha256sum nullsink-proxy-linux-x64 nullsink-ledger-linux-x64 nullsink-payments-linux-x64 nsk-linux-x64 "deploy-${TAG}.tar.gz" "nullsink-node-box-${TAG}.tar.gz" "nullsink-ui-${TAG}.tar.gz" bootstrap-gitlab-release.sh > SHA256SUMS
+    - COSIGN_YES=true cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json
+    - bash core/deploy/verify-release.sh "$TAG" "$PWD" nullsink-proxy-linux-x64 nullsink-ledger-linux-x64 nullsink-payments-linux-x64 nsk-linux-x64 "deploy-${TAG}.tar.gz" "nullsink-node-box-${TAG}.tar.gz" "nullsink-ui-${TAG}.tar.gz" bootstrap-gitlab-release.sh
+    - bun .gitlab/scripts/publish-release.ts "$TAG"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE =~ /(^|\n)chore\(main\): release( v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?(\n|$)/'

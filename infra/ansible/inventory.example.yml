@@ -1,0 +1,13 @@
+---
+# Copy outside the source tree. This example cannot reach a real host.
+nullsink_edge:
+  hosts:
+    edge_test:
+      ansible_host: staging-edge.example.invalid
+      ansible_user: operator
+      ansible_python_interpreter: /usr/bin/python3
+      nullsink_domain: service.example.invalid
+      # Already qualified ingress over a private link, not the app's loopback listeners.
+      # The playbook does not create these listeners, WireGuard, or firewall rules.
+      nullsink_proxy_upstream: 10.77.0.1:8082
+      nullsink_payments_upstream: 10.77.0.1:8082

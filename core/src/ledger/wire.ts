@@ -7,12 +7,19 @@ export const LEDGER_START_SESSION_PATH = "/session/start";
 export const LEDGER_BALANCE_PATH = "/balance";
 export const LEDGER_OPEN_HOLD_PATH = "/hold/open";
 export const LEDGER_SETTLE_HOLD_PATH = "/hold/settle";
+// Separate verbs keep an old ledger from silently dropping a gateway field on an ordinary mutation.
+export const GATEWAY_START_SESSION_PATH = "/gateway/session/start";
+export const GATEWAY_OPEN_HOLD_PATH = "/gateway/hold/open";
+export const GATEWAY_SETTLE_HOLD_PATH = "/gateway/hold/settle";
 export const LEDGER_MAX_BODY_BYTES = 4 * 1024;
 
 export type StartSessionRequest = { session_id: string };
 export type BalanceRequest = { session_id: string; hash: string };
 export type OpenHoldRequest = { session_id: string; hold_id: string; hash: string; micros: number };
-export type SettleHoldRequest = { session_id: string; hold_id: string; charged_micros: number };
+export type GatewayDisposition = "reported" | "unsent" | "unresolved" | "fault";
+export type SettleHoldRequest = {
+  session_id: string; hold_id: string; charged_micros: number; disposition: GatewayDisposition | null;
+};
 
 export type LedgerErrorCode =
   | "wire_version_mismatch"
@@ -21,6 +28,8 @@ export type LedgerErrorCode =
   | "conflict"
   | "unknown_token"
   | "insufficient_balance"
+  | "gateway_blocked"
+  | "gateway_mismatch"
   | "unknown_hold";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -29,7 +38,7 @@ const bag = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-const safeMicros = (value: unknown): value is number =>
+export const safeMicros = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 export const validSessionId = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
@@ -59,12 +68,14 @@ export function parseOpenHoldRequest(value: unknown): OpenHoldRequest | null {
     : null;
 }
 
-export function parseSettleHoldRequest(value: unknown): SettleHoldRequest | null {
+export function parseSettleHoldRequest(value: unknown, gateway = false): SettleHoldRequest | null {
   const body = bag(value);
-  return body
-    && validSessionId(body.session_id)
-    && validHoldId(body.hold_id)
-    && safeMicros(body.charged_micros)
-    ? { session_id: body.session_id, hold_id: body.hold_id, charged_micros: body.charged_micros }
-    : null;
+  if (!body || !validSessionId(body.session_id) || !validHoldId(body.hold_id) || !safeMicros(body.charged_micros))
+    return null;
+  const disposition = body.disposition;
+  if (gateway) {
+    if (disposition !== "reported" && disposition !== "unsent" && disposition !== "unresolved" && disposition !== "fault")
+      return null;
+  } else if (disposition !== undefined) return null;
+  return { session_id: body.session_id, hold_id: body.hold_id, charged_micros: body.charged_micros, disposition: disposition ?? null };
 }

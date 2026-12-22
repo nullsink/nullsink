@@ -1,0 +1,155 @@
+---
+import corePackage from "../../../core/package.json";
+import BrandMark from "../components/chrome/BrandMark.astro";
+import {
+  launchLinks,
+  launchRoutes,
+  type LaunchRouteId,
+} from "../data/launch-site";
+import "../styles/terminal-shell.css";
+
+interface Props {
+  // Page-specific wording. Add the brand only when absent; social cards keep the supplied title.
+  title: string;
+  description: string;
+  productLabel: string;
+  headingId: string;
+  currentPrimary?: LaunchRouteId;
+  currentFooter?: LaunchRouteId;
+  noindex?: boolean;
+  ogType?: "website" | "article";
+  ogImage?: { src: string; width: number; height: number; alt: string; type: string };
+  heroTone?: "cobalt" | "ink";
+}
+
+const {
+  title,
+  description,
+  productLabel,
+  headingId,
+  currentPrimary,
+  currentFooter,
+  noindex = false,
+  ogType = "website",
+  ogImage = { src: "/og.png", width: 1200, height: 630, alt: "nullsink logo", type: "image/png" },
+  heroTone = "cobalt",
+} = Astro.props;
+
+const pageUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site) : undefined;
+const documentTitle = /\bnullsink\b/i.test(title) ? title : `${title} | nullsink`;
+const canonical = !noindex ? pageUrl : undefined;
+const socialImage = Astro.site ? new URL(ogImage.src, Astro.site) : undefined;
+const version = `v${corePackage.version}`;
+const primaryRoutes = launchRoutes.filter((route) => route.placement === "primary");
+const footerRoutes = launchRoutes.filter((route) => route.placement === "footer");
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#09090a" />
+    <meta name="description" content={description} />
+    <meta name="robots" content={noindex ? "noindex,nofollow" : "index,follow,max-image-preview:large"} />
+    {canonical && <link rel="canonical" href={canonical} />}
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:site_name" content="nullsink" />
+    <meta property="og:locale" content="en_US" />
+    {pageUrl && <meta property="og:url" content={pageUrl} />}
+    {socialImage && <meta property="og:image" content={socialImage} />}
+    <meta property="og:image:type" content={ogImage.type} />
+    <meta property="og:image:width" content={String(ogImage.width)} />
+    <meta property="og:image:height" content={String(ogImage.height)} />
+    <meta property="og:image:alt" content={ogImage.alt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    {socialImage && <meta name="twitter:image" content={socialImage} />}
+    <meta name="twitter:image:alt" content={ogImage.alt} />
+    <title>{documentTitle}</title>
+    <slot name="head" />
+  </head>
+  <body>
+    <a class="skip" href="#main-content">Skip to content</a>
+    <div class="page-shell">
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a class="nav-brand" href="/" aria-label="nullsink home">
+          <span class="nav-mark" aria-hidden="true"><BrandMark /></span>
+          <span class="nav-wordmark">nullsink</span>
+        </a>
+        <ul>
+          {primaryRoutes.map((route) => (
+            <li>
+              <a
+                href={route.canonicalHref}
+                aria-current={currentPrimary === route.id ? "page" : undefined}
+              >
+                {route.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
+      <main id="main-content" tabindex="-1">
+        <header class="masthead" aria-labelledby={headingId}>
+          <div class="masthead-top">
+            <span class="product-label">{productLabel}</span>
+            <span class="build-version">{version}</span>
+          </div>
+          <div class:list={["masthead-main", { "masthead-main-ink": heroTone === "ink" }]}><slot name="hero" /></div>
+          <slot name="mastheadAfter" />
+        </header>
+
+        <slot />
+      </main>
+
+      <footer class="site-footer">
+        <nav class="footer-links" aria-label="Footer navigation">
+          <div class="footer-links__row" role="group" aria-label="Community links">
+            <a
+              href={launchLinks.telegram}
+              rel="noreferrer noopener"
+            >Telegram support ↗</a>
+            <a
+              href={launchLinks.discord}
+              rel="noreferrer noopener"
+              aria-label="Join nullsink on Discord"
+            >Discord</a>
+            <a
+              href={launchLinks.matrix}
+              rel="noreferrer noopener"
+              aria-label="Join nullsink on Matrix"
+            >Matrix</a>
+            <a
+              href={launchLinks.x}
+              rel="noreferrer noopener"
+              aria-label="Follow nullsink on X (@usenullsink)"
+            >X</a>
+          </div>
+          <div class="footer-links__row footer-links__row--site" role="group" aria-label="Site links">
+            {footerRoutes.map((route) => (
+              <a
+                href={route.canonicalHref}
+                aria-current={currentFooter === route.id ? "page" : undefined}
+              >
+                {route.label}
+              </a>
+            ))}
+            <a href={launchLinks.gitlab} rel="noreferrer noopener">GitLab</a>
+            <a href={launchLinks.contact}>Contact</a>
+            <a href={launchLinks.security}>Security</a>
+          </div>
+        </nav>
+      </footer>
+    </div>
+    <slot name="scripts" />
+  </body>
+</html>

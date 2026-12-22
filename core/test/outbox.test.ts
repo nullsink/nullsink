@@ -129,3 +129,23 @@ test("commitSettlement books no second sale when the outbox key already exists (
   expect(store.listUnackedCredits()).toEqual([{ idempotency_key: "k", hash: HASH, micros: 5_000_000 }]); // original row intact
   expect(store.openOrders()).toHaveLength(0); // order still closed regardless
 });
+
+test("commitSettlement rolls the outbox enqueue and order close back if revenue booking fails", () => {
+  const store = openOrderStore(":memory:");
+  store.tryAddOrder({ rail: "monero", order_index: 5, address: "a5", hash: HASH, expected_atomic: 1_000_000, credit_micros: 5_000_000, received_atomic: 0, created_at: 100, rate_usd: 0 }, Number.MAX_SAFE_INTEGER);
+  const revenue = { asset: "monero", assetAtomic: 1_000_000, scale: ATOMIC_PER_XMR, grossMicros: 5_500_000 };
+  store.db.run("CREATE TRIGGER reject_revenue BEFORE INSERT ON revenue BEGIN SELECT RAISE(ABORT, 'forced revenue failure'); END");
+
+  expect(() => store.commitSettlement("retryable:5", HASH, 5_000_000, 200, revenue, 5, "monero")).toThrow();
+  expect(store.openOrders().map((o) => o.order_index)).toEqual([5]);
+  expect(store.listUnackedCredits()).toEqual([]); // enqueue rolled back with it
+  expect(store.listRevenue()).toEqual([]);
+
+  store.db.run("DROP TRIGGER reject_revenue");
+  expect(store.commitSettlement("retryable:5", HASH, 5_000_000, 201, revenue, 5, "monero")).toBe(true);
+  expect(store.openCount()).toBe(0);
+  expect(store.listUnackedCredits()).toEqual([
+    { idempotency_key: "retryable:5", hash: HASH, micros: 5_000_000 },
+  ]);
+  expect(store.listRevenue()).toHaveLength(1);
+});

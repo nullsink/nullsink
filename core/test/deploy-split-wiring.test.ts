@@ -10,7 +10,11 @@ import { fileURLToPath } from "node:url";
 const deploy = (name: string) => fileURLToPath(new URL(`../deploy/${name}`, import.meta.url));
 const src = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.meta.url));
 const releaseWorkflow = readFileSync(
-  fileURLToPath(new URL("../../.github/workflows/release.yml", import.meta.url)),
+  fileURLToPath(new URL("../../.gitlab-ci.yml", import.meta.url)),
+  "utf8",
+);
+const releasePublisher = readFileSync(
+  fileURLToPath(new URL("../../.gitlab/scripts/publish-release.ts", import.meta.url)),
   "utf8",
 );
 
@@ -42,18 +46,18 @@ function upstreamFor(path: string): string | null {
   // Caddy's exact-path `handle` blocks are the deploy contract. Stop at the next handle block so a
   // later reverse_proxy cannot make a missing route falsely pass.
   const block = caddy.match(new RegExp(`handle ${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([\\s\\S]*?)(?=\\n\\thandle |\\n\\t# --- Everything else|$)`));
-  return block?.[1].match(/reverse_proxy 127\.0\.0\.1:(\d+)/)?.[1] ?? null;
+  return block?.[1].match(/reverse_proxy (\S+)/)?.[1] ?? null;
 }
 
 function namedMatcher(name: string): string {
-  const startMarker = `\t\t@${name} {\n`;
+  const startMarker = `\t@${name} {\n`;
   const start = caddy.indexOf(startMarker);
   if (start === -1) return "";
-  const end = caddy.indexOf("\n\t\t}\n", start + startMarker.length);
-  return end === -1 ? "" : caddy.slice(start, end + "\n\t\t}".length);
+  const end = caddy.indexOf("\n\t}\n", start + startMarker.length);
+  return end === -1 ? "" : caddy.slice(start, end + "\n\t}".length);
 }
 
-test("the HTTP roots, Caddy routes, and service units agree on the split ports", () => {
+test("the HTTP roots, Caddy upstream defaults, and service units agree on the split ports", () => {
   expect(proxy).toContain('numEnv("PORT", 8080');
   expect(payments).toContain('numEnv("PAYMENTS_PORT", 8081');
   expect(migration).toContain("PORT=8080");
@@ -62,8 +66,9 @@ test("the HTTP roots, Caddy routes, and service units agree on the split ports",
   expect(paymentsUnit).toContain("EnvironmentFile=/etc/nullsink-payments.env");
 
   for (const path of ["/v1/messages", "/v1/chat/completions", "/v1/responses", "/v1/models", "/balance"])
-    expect(upstreamFor(path)).toBe("8080");
-  for (const path of ["/buy", "/order-status", "/rails"]) expect(upstreamFor(path)).toBe("8081");
+    expect(upstreamFor(path)).toBe("{$NULLSINK_PROXY_UPSTREAM:127.0.0.1:8080}");
+  for (const path of ["/buy", "/order-status", "/rails"])
+    expect(upstreamFor(path)).toBe("{$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081}");
 });
 
 test("the proxy proves a fresh ledger session before opening its HTTP listener", () => {
@@ -211,11 +216,11 @@ test("edge body caps and outages are disjoint, status-aware contracts", () => {
   expect(proxy).not.toContain('numEnv("MAX_MESSAGES_BODY_BYTES"');
   expect(payments).not.toContain('numEnv("MAX_BUY_BODY_BYTES"');
 
-  expect(caddy).toMatch(/header x-should-retry "false"\n\t\t\trespond `\{"type":"error","error":\{"type":"request_too_large","message":"payload_too_large"\}\}` 413/);
-  expect(caddy).toMatch(/header x-should-retry "false"\n\t\t\trespond `\{"error":\{"message":"payload_too_large","type":"invalid_request_error","code":"payload_too_large"\}\}` 413/);
+  expect(caddy).toMatch(/header x-should-retry "false"\n[\t ]+respond `\{"type":"error","error":\{"type":"request_too_large","message":"payload_too_large"\}\}` 413/);
+  expect(caddy).toMatch(/header x-should-retry "false"\n[\t ]+respond `\{"error":\{"message":"payload_too_large","type":"invalid_request_error","code":"payload_too_large"\}\}` 413/);
   expect(caddy).toContain('respond `{"error":"payload_too_large"}` 413');
-  expect(caddy).toMatch(/header x-should-retry "true"\n\t\t\trespond `\{"type":"error","error":\{"type":"api_error","message":"service_unavailable"\}\}` 503/);
-  expect(caddy).toMatch(/header x-should-retry "true"\n\t\t\trespond `\{"error":\{"message":"service_unavailable","type":"server_error","code":"service_unavailable"\}\}` 503/);
+  expect(caddy).toMatch(/header x-should-retry "true"\n[\t ]+respond `\{"type":"error","error":\{"type":"api_error","message":"service_unavailable"\}\}` 503/);
+  expect(caddy).toMatch(/header x-should-retry "true"\n[\t ]+respond `\{"error":\{"message":"service_unavailable","type":"server_error","code":"service_unavailable"\}\}` 503/);
   expect(caddy).toContain('respond `{"error":"proxy_error"}` 503');
   expect(caddy).toContain('respond `{"error":"payments_error"}` 503');
 });
@@ -224,8 +229,30 @@ test("balance responses are never stored by an intermediary", () => {
   // /balance is a GET keyed by the bearer-like x-api-key header. Caddy's deferred set means an upstream
   // response cannot overwrite no-store while its headers are copied to the client. An error route is a new
   // handler chain, so its Caddy-generated proxy outage also sets no-store explicitly.
-  expect(caddy).toMatch(/handle \/balance \{[\s\S]*?header >Cache-Control "no-store"[\s\S]*?reverse_proxy 127\.0\.0\.1:8080/);
-  expect(caddy).toMatch(/handle @balance_outage \{\n\t\t\theader Cache-Control "no-store"/);
+  expect(caddy).toMatch(/handle \/balance \{[\s\S]*?header >Cache-Control "no-store"[\s\S]*?reverse_proxy \{\$NULLSINK_PROXY_UPSTREAM:127\.0\.0\.1:8080\}/);
+  expect(caddy).toMatch(/handle @balance_outage \{\n\t\theader Cache-Control "no-store"/);
+  expect(caddy).toMatch(/handle @proxy_outage \{\n\t\theader Cache-Control "no-store"/);
+});
+
+test("static documents revalidate while both fingerprinted asset namespaces are immutable", () => {
+  const staticStart = caddy.indexOf("\t# --- Everything else");
+  const errorsStart = caddy.indexOf("\t# --- Edge error contract", staticStart);
+  const staticRoute = caddy.slice(staticStart, errorsStart);
+  const errorRoute = caddy.slice(errorsStart);
+  const revalidated = 'Cache-Control "no-cache, max-age=0, must-revalidate"';
+  const immutable = 'Cache-Control "public, max-age=31536000, immutable"';
+
+  expect(staticStart).toBeGreaterThan(-1);
+  expect(errorsStart).toBeGreaterThan(staticStart);
+  expect(staticRoute).toContain("@immutable_assets path /assets/* /_assets/*");
+  expect(staticRoute).toContain(`header @immutable_assets ${immutable}`);
+  expect(staticRoute).toContain("@revalidated_static not path /assets/* /_assets/*");
+  expect(staticRoute).toContain(`header @revalidated_static ${revalidated}`);
+  expect(errorRoute).toMatch(new RegExp(`handle @404 \\{[\\s\\S]*?header ${revalidated.replaceAll(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}`));
+
+  // The fallback handle begins only after every public API route, so these policies cannot rewrite API caching.
+  expect(caddy.slice(0, staticStart)).not.toContain(immutable);
+  expect(caddy.slice(0, staticStart)).not.toContain(revalidated);
 });
 
 test("backup and restore preserve the scrubbed-outbox money invariant", () => {
@@ -261,9 +288,11 @@ test("control-plane storage paths are isolated while retaining an explicit legac
 test("redeploy requires the finalized three-service release floor before any mutation", () => {
   const binary = deployScript.indexOf('install_binary "$REF"');
   const suspend = deployScript.indexOf("suspend_control_timers");
-  const tree = deployScript.indexOf('install_deploy_tree "$REF" "$APP_DIR"');
+  const stageTree = deployScript.indexOf('stage_deploy_tree "$REF" "$APP_DIR"');
+  const tree = deployScript.indexOf('activate_deploy_tree "$REF" "$APP_DIR"');
   const marker = deployScript.indexOf("if [ ! -f /etc/nullsink-service-isolation.prepared ]");
   const finalizedLedger = deployScript.indexOf("if [ ! -f /etc/nullsink-ledger-extraction.finalized ]");
+  const transaction = deployScript.indexOf("begin_deploy_transaction               #");
   const apply = deployScript.indexOf("apply_repo_config                      #");
   const restart = deployScript.indexOf("restart_app", apply);
   const timers = deployScript.indexOf("enable_timers", restart);
@@ -272,16 +301,19 @@ test("redeploy requires the finalized three-service release floor before any mut
   expect(suspend).toBeGreaterThan(finalizedLedger);
   expect(suspend).toBeGreaterThan(marker);
   expect(binary).toBeGreaterThan(suspend);
-  expect(tree).toBeGreaterThan(-1);
+  expect(stageTree).toBeGreaterThan(transaction);
+  expect(stageTree).toBeLessThan(suspend);
   expect(tree).toBeGreaterThan(binary);
   expect(apply).toBeGreaterThan(tree);
   expect(restart).toBeGreaterThan(apply);
   expect(timers).toBeGreaterThan(restart);
+  expect(transaction).toBeGreaterThan(finalizedLedger);
+  expect(transaction).toBeLessThan(binary);
   expect(deployScript.slice(marker, suspend)).toContain(
     "no release artifact, unit, or service was changed",
   );
   expect(deployScript.slice(marker, suspend)).not.toContain("prepare_service_isolation");
-  expect(deployScript.indexOf("trap restore_deploy_on_exit EXIT")).toBeLessThan(binary);
+  expect(deployScript).toContain("trap deploy_exit_trap EXIT");
   expect(deployScript).not.toContain("migrate-ledger-service");
   expect(deployScript).not.toContain("CUTOVER_MIGRATION");
   expect(deployScript).not.toContain("rollback_initial_cutover");
@@ -294,9 +326,6 @@ test("redeploy requires the finalized three-service release floor before any mut
   expect(setup).toContain("v1.14.0 is the permanent migration bridge");
   expect(setup).toContain("prepare_ledger_topology");
   expect(setup).not.toContain("migrate-ledger-service");
-  expect(readFileSync(deploy("README.md"), "utf8")).toContain(
-    "not** the old `/opt/nullsink/deploy/deploy.sh`",
-  );
 });
 
 test("Caddy changes are staged and validated before the live file is replaced", () => {
@@ -322,11 +351,11 @@ test("release archives and root extraction cannot inherit the CI runner identity
   ).toBe(3);
   expect(deployLib.match(/tar --no-same-owner -x/g)?.length).toBe(2);
   expect(deployLib).toContain('chown -R root:root "$staging/deploy"');
-  expect(deployLib).toContain('chown -R root:root "$staging"');
+  expect(deployLib).toContain('normalize_client_ui_permissions "$staging"');
 
   const installTree = deployLib.slice(
-    deployLib.indexOf("install_deploy_tree()"),
-    deployLib.indexOf("install_client_ui()"),
+    deployLib.indexOf("stage_deploy_tree()"),
+    deployLib.indexOf("client_ui_contract_for_tag()"),
   );
   expect(installTree.indexOf('tar --no-same-owner')).toBeGreaterThan(-1);
   expect(installTree.indexOf('chown -R root:root')).toBeGreaterThan(
@@ -337,10 +366,8 @@ test("release archives and root extraction cannot inherit the CI runner identity
   );
 });
 
-test("the release publishes and attests all three service binaries", () => {
-  const checksum = releaseWorkflow.match(/- name: checksum[\s\S]*?(?=\n\s+- name:)/)?.[0] ?? "";
-  const attestation = releaseWorkflow.match(/- name: attest build provenance[\s\S]*?(?=\n\s+- name:)/)?.[0] ?? "";
-  const upload = releaseWorkflow.match(/gh release upload "\$TAG"[\s\S]*?--clobber/)?.[0] ?? "";
+test("the release publishes all three service binaries and signs their checksum manifest", () => {
+  const checksum = releaseWorkflow.match(/sha256sum nullsink-[^\n]+/)?.[0] ?? "";
 
   for (const binary of [
     "nullsink-ledger-linux-x64",
@@ -348,18 +375,23 @@ test("the release publishes and attests all three service binaries", () => {
     "nullsink-payments-linux-x64",
   ]) {
     expect(checksum).toContain(binary);
-    expect(attestation).toContain(binary);
-    expect(upload).toContain(binary);
+    expect(releasePublisher).toContain(`"${binary}"`);
   }
+  expect(releaseWorkflow).toContain("cosign sign-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json");
+  expect(releasePublisher).toContain('"SHA256SUMS.sigstore.json"');
   expect(releaseWorkflow).toContain(
     'mv core/nullsink-proxy-linux-x64 core/nullsink-ledger-linux-x64 core/nullsink-payments-linux-x64 core/nsk-linux-x64 .',
   );
   expect(releaseWorkflow).toContain(
-    "ledger + proxy + payments services",
+    "nullsink-ledger-linux-x64",
   );
 });
 
 test("deploy drains root one-shots around the live tree and restores only prior active timers on failure", () => {
+  const drain = deployLib.slice(
+    deployLib.indexOf("wait_control_service_inactive()"),
+    deployLib.indexOf("suspend_control_timers()"),
+  );
   const suspend = deployLib.slice(
     deployLib.indexOf("suspend_control_timers()"),
     deployLib.indexOf("restore_control_timers()"),
@@ -368,13 +400,17 @@ test("deploy drains root one-shots around the live tree and restores only prior 
     deployLib.indexOf("restore_control_timers()"),
     deployLib.indexOf("enable_timers()"),
   );
-  expect(suspend).toContain("systemctl is-active --quiet");
-  expect(suspend.indexOf("systemctl stop status-check.timer backup.timer")).toBeLessThan(
-    suspend.indexOf("systemctl stop status-check.service backup.service"),
-  );
-  expect(restore).toContain('systemctl start "${CONTROL_TIMERS_WERE_ACTIVE[@]}"');
-  expect(deployScript).toContain("trap restore_deploy_on_exit EXIT");
-  expect(deployScript).toContain("trap - EXIT");
+  expect(suspend).toContain("--property=ActiveState --value --no-pager");
+  expect(suspend).toContain('bounded_control_systemctl "$deadline" stop status-check.timer backup.timer');
+  expect(suspend).toContain('wait_control_service_inactive "$unit"');
+  expect(suspend).not.toContain("systemctl stop status-check.service backup.service");
+  expect(suspend).toContain("nullsink-bitcoin-label-export.service");
+  expect(suspend).not.toContain("systemctl stop nullsink-bitcoin-label-export.service");
+  expect(drain).toContain("--property=ActiveState --property=Job --all --no-pager");
+  expect(restore).toContain('bounded_control_systemctl "$deadline" start "${CONTROL_TIMERS_WERE_ACTIVE[@]}"');
+  expect(deployScript).toContain("trap deploy_exit_trap EXIT");
+  expect(deployScript).toContain("trap - EXIT INT TERM HUP");
+  expect(deployScript).toContain("rollback_deploy_transaction");
 });
 
 test("backup publication and routine reporting follow the Step 2 egress contract", () => {

@@ -1,0 +1,96 @@
+---
+- name: Deliver a verified website release to a dedicated edge
+  hosts: nullsink_edge
+  gather_facts: true
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    nullsink_web_base: /var/www/nullsink
+    nullsink_web_cache: /var/lib/nullsink-edge/releases
+    nullsink_web_tools: /usr/local/lib/nullsink-edge
+    nullsink_web_owner: root
+    nullsink_web_group: root
+    nullsink_web_release_url: https://gitlab.com/c99e/nullsink/-/releases
+    nullsink_web_probe_url: "https://{{ nullsink_domain }}"
+    nullsink_web_probe_resolve: "{{ nullsink_domain }}:443:127.0.0.1"
+    nullsink_web_initial_install: false
+  tasks:
+    - name: Require an explicit release and supported edge
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '26.04'
+          - ansible_facts.architecture == 'x86_64'
+          - nullsink_web_tag is defined
+          - nullsink_domain is defined
+          - nullsink_web_initial_install is boolean
+          - nullsink_domain is match('^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z')
+
+    - name: Refuse an application host
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /opt/nullsink
+        - /etc/nullsink-host-config-owner
+      register: nullsink_web_app_paths
+
+    - name: Require a dedicated edge
+      ansible.builtin.assert:
+        that: not item.stat.exists
+      loop: "{{ nullsink_web_app_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Inspect Caddy readiness without changing it
+      ansible.builtin.command: systemctl is-active caddy.service
+      register: nullsink_web_caddy
+      changed_when: false
+      failed_when: nullsink_web_caddy.rc not in [0, 3, 4]
+      check_mode: false
+
+    - name: Require explicit first-install mode only before Caddy starts
+      ansible.builtin.assert:
+        that: (nullsink_web_caddy.rc != 0) if nullsink_web_initial_install else (nullsink_web_caddy.rc == 0)
+        fail_msg: First installation precedes Caddy; routine releases require active Caddy for exact HTTP checks.
+
+    - name: Explain check-mode limits
+      ansible.builtin.debug:
+        msg: Preflight only; check mode does not download, verify, extract, activate or probe a release.
+      when: ansible_check_mode
+
+    - name: Prepare release tools and install the website
+      when: not ansible_check_mode
+      block:
+        - name: Install download, extraction and verification prerequisites
+          ansible.builtin.apt:
+            name: [ca-certificates, curl, tar, gzip, diffutils, coreutils, findutils]
+            state: present
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Create a root-controlled tools directory
+          ansible.builtin.file:
+            path: "{{ nullsink_web_tools }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Copy helpers from this reviewed checkout
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../core/deploy/{{ item }}"
+            dest: "{{ nullsink_web_tools }}/{{ item }}"
+            owner: root
+            group: root
+            mode: '0644'
+          loop: [lib.sh, verify-release.sh, install-cosign.sh]
+
+        - name: Provision the pinned Cosign if absent
+          ansible.builtin.command:
+            argv: [bash, "{{ nullsink_web_tools }}/install-cosign.sh"]
+            creates: /usr/local/bin/cosign
+
+        - name: Deliver the selected website
+          ansible.builtin.include_tasks: tasks/web-release.yml

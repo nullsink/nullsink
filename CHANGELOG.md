@@ -1,5 +1,430 @@
 # Changelog
 
+## [1.32.0](https://gitlab.com/c99e/nullsink/-/compare/v1.31.0...v1.32.0) (2026-12-22)
+
+### Features
+
+* **gateway:** let operators request a replica before sealing chat ([e8bf7bd](https://gitlab.com/c99e/nullsink/-/commit/e8bf7bdbe63566956a17eecd53bdbcf3b2444a91))
+
+### Bug Fixes
+
+* **gateway:** accept Tinfoil usage counts with a pinned model ([baba820](https://gitlab.com/c99e/nullsink/-/commit/baba82010b3f8647e7eeb12186897b2fbf8f2d4a))
+
+### Maintenance
+
+* **pricing:** sync prices from models.dev ([ad0a2f4](https://gitlab.com/c99e/nullsink/-/commit/ad0a2f4b318b2b0881543457252bc043c8a22f60))
+
+## [1.31.0](https://gitlab.com/c99e/nullsink/-/compare/v1.30.2...v1.31.0) (2026-12-17)
+
+### Features
+
+* **examples:** verify a direct-to-model Tinfoil replica ([0e61514](https://gitlab.com/c99e/nullsink/-/commit/0e61514d229906d4c40deb15b1638e573b5e2fb5))
+* **proxy:** add an operator-only sealed Tinfoil gateway ([46dcb36](https://gitlab.com/c99e/nullsink/-/commit/46dcb36f956c2bfdf2ada63db91ba89ea41624d7))
+* **sealed:** support Tinfoil Go v0.18.3 and hybrid encryption ([6e0004a](https://gitlab.com/c99e/nullsink/-/commit/6e0004ab877117b47cdb729f676fde08874c7111))
+* **sealed:** honor per-request output limits on the model gateway ([9adb132](https://gitlab.com/c99e/nullsink/-/commit/9adb13230f36aa2c576058f55aef4f7a662a3036))
+* **sealed:** bound unresolved gateway attempts in the ledger ([af63bb3](https://gitlab.com/c99e/nullsink/-/commit/af63bb357e5de8434a8b513956befbfc607a2664))
+
+### Bug Fixes
+
+* **billing:** price token-only receipts on the sealed gateway ([b90b442](https://gitlab.com/c99e/nullsink/-/commit/b90b442998d021a5f276c6f8ec6357b458eb0dbd))
+* **sealed:** pause on gateway recovery and limit client reroutes ([74d51b5](https://gitlab.com/c99e/nullsink/-/commit/74d51b5dd91cc55da593aab07953af4cd6446d19))
+
+### Maintenance
+
+* upgrade Bun to 1.4.4 ([8708f95](https://gitlab.com/c99e/nullsink/-/commit/8708f956da90af1372c8eafa948e24267b492e67))
+* **release:** classify price syncs and version bumps as maintenance ([f7cd6ca](https://gitlab.com/c99e/nullsink/-/commit/f7cd6cad8551470581cc6f2135ca1c97630c0521))
+
+## [1.30.2](https://gitlab.com/c99e/nullsink/-/compare/v1.30.1...v1.30.2) (2026-12-16)
+
+### Bug Fixes
+
+* **pricing:** restore price sync and support GPT-6.3 Astra ([ff9fa75](https://gitlab.com/c99e/nullsink/-/commit/ff9fa75f8249e1b3cba88f3ed744f4d237583842))
+
+## [1.30.1](https://gitlab.com/c99e/nullsink/-/compare/v1.30.0...v1.30.1) (2026-12-05)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([02e9ba9](https://gitlab.com/c99e/nullsink/-/commit/02e9ba929e38594968a52c438f65d717f09de5d4))
+
+## [1.30.0](https://gitlab.com/c99e/nullsink/-/compare/v1.29.0...v1.30.0) (2026-12-05)
+
+### Features
+
+* **proxy:** count sealed dispatches and confirmed debits ([84ec055](https://gitlab.com/c99e/nullsink/-/commit/84ec055a3c44262d87e5519ec60f6b99245c69a1))
+
+## [1.29.0](https://gitlab.com/c99e/nullsink/-/compare/v1.28.2...v1.29.0) (2026-11-28)
+
+### Features
+
+* **proxy:** add operator-only sealed Tinfoil transport ([dd56854](https://gitlab.com/c99e/nullsink/-/commit/dd56854ef453ef0b16b63a084ebc011128fbffbc))
+* **proxy:** settle sealed Tinfoil requests from provider usage ([2838fe4](https://gitlab.com/c99e/nullsink/-/commit/2838fe43113603a2fbd8d7acffc026ff8f48ab48))
+
+## [1.28.2](https://gitlab.com/c99e/nullsink/-/compare/v1.28.1...v1.28.2) (2026-11-25)
+
+### Bug Fixes
+
+* **pricing:** guard retired GPT-4o snapshot during price sync ([f993597](https://gitlab.com/c99e/nullsink/-/commit/f99359765d6e9fbc3d5f18450f1bf361cc9aba74))
+* **pricing:** sync prices from models.dev ([f57ec1c](https://gitlab.com/c99e/nullsink/-/commit/f57ec1c56132c1fb2bb5f1d7da3c4e2a3592679b))
+* **pricing:** verify GPT-6.2 healthcare rates during sync ([88ffbe0](https://gitlab.com/c99e/nullsink/-/commit/88ffbe0af7743b899b7ed75c8b0f433087caf83a))
+* **pricing:** sync prices from models.dev ([cbdc102](https://gitlab.com/c99e/nullsink/-/commit/cbdc102414157341331c85382c22d82d0aa4f10f))
+
+## [1.28.1](https://gitlab.com/c99e/nullsink/-/compare/v1.28.0...v1.28.1) (2026-11-18)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([9125200](https://gitlab.com/c99e/nullsink/-/commit/912520049146c69c09eab8c1206a801c93518208))
+* **pricing:** sync prices from models.dev ([07a7cbc](https://gitlab.com/c99e/nullsink/-/commit/07a7cbc8d18b9832eaaf562205571e76298d3538))
+* **pricing:** verify GPT-6.2 context tiers ([453632e](https://gitlab.com/c99e/nullsink/-/commit/453632e4712b21f00cb22165c2a708332fd0d853))
+* **pricing:** sync prices from models.dev ([d19b9d1](https://gitlab.com/c99e/nullsink/-/commit/d19b9d1871dd8020235354c0defaab4767344310))
+* **openai:** reject 12-hour Responses cache writes ([a6a59f0](https://gitlab.com/c99e/nullsink/-/commit/a6a59f096e4c1fd5af5504db7e3dd60fd829ae79))
+* **openai:** explain cache lifetime errors and verify standard rates ([cf1cf6c](https://gitlab.com/c99e/nullsink/-/commit/cf1cf6c1ad623b14f7a5a84fcbfb4e6c2a8612fa))
+
+## [1.28.0](https://gitlab.com/c99e/nullsink/-/compare/v1.27.4...v1.28.0) (2026-11-10)
+
+### Features
+
+* **billing:** support Anthropic fast mode ([8742107](https://gitlab.com/c99e/nullsink/-/commit/874210797c14cd31c8c7d57f534f75a410eee367))
+
+## [1.27.4](https://gitlab.com/c99e/nullsink/-/compare/v1.27.3...v1.27.4) (2026-11-10)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([a13f56e](https://gitlab.com/c99e/nullsink/-/commit/a13f56e0a8f9853664dd4ae1cb208dec032fdc03))
+* **billing:** reject Anthropic fast mode ([b14fa9d](https://gitlab.com/c99e/nullsink/-/commit/b14fa9d0488d2078642b31177f2a90d44bed07b6))
+
+## [1.27.3](https://gitlab.com/c99e/nullsink/-/compare/v1.27.2...v1.27.3) (2026-11-08)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([5aaa679](https://gitlab.com/c99e/nullsink/-/commit/5aaa6793accfb55af61bbf1590c8d62748ed50e4))
+
+## [1.27.2](https://gitlab.com/c99e/nullsink/-/compare/v1.27.1...v1.27.2) (2026-11-04)
+
+### Bug Fixes
+
+* **pricing:** verify GPT-6.1 Terra rates and restore price sync ([4d21f40](https://gitlab.com/c99e/nullsink/-/commit/4d21f406904839c8489036f6ccab92f1bad5e637))
+* **pricing:** sync prices from models.dev ([86c1ee2](https://gitlab.com/c99e/nullsink/-/commit/86c1ee26529d3b1c49caf28d813432413e406acf))
+
+## [1.27.1](https://gitlab.com/c99e/nullsink/-/compare/v1.27.0...v1.27.1) (2026-10-26)
+
+### Bug Fixes
+
+* **deploy:** allow longer Monero wallet startup ([99f3878](https://gitlab.com/c99e/nullsink/-/commit/99f38780875daf405e6cc577567af7789bd033da))
+* **lightning:** qualify LND 0.21.4 and monitor its pin ([10d8893](https://gitlab.com/c99e/nullsink/-/commit/10d8893c6cd318f19c3b99e1381e504362c100d5))
+* **deploy:** update Monero pin to 0.18.5.4 ([da3f3f4](https://gitlab.com/c99e/nullsink/-/commit/da3f3f4403a8e99ca040da00e3731c1b58d6fb4b))
+* **deploy:** update tinfoil-proxy pin to v0.2.8 ([e3719b7](https://gitlab.com/c99e/nullsink/-/commit/e3719b7ce967a8aa061f097166ef6aea4b806cc9))
+
+## [1.27.0](https://gitlab.com/c99e/nullsink/-/compare/v1.26.1...v1.27.0) (2026-10-23)
+
+### Features
+
+* **site:** add Telegram support to footer ([37540ef](https://gitlab.com/c99e/nullsink/-/commit/37540ef7c26d15611d690085889c0481aa4ad223))
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([a27717a](https://gitlab.com/c99e/nullsink/-/commit/a27717a16838db4f3cb37f12c0faba14de782911))
+* **deploy:** update Monero pin to 0.18.5.3 ([cf9ed2b](https://gitlab.com/c99e/nullsink/-/commit/cf9ed2b991dc592b66374aead145129b6efa1a66))
+
+## [1.26.1](https://gitlab.com/c99e/nullsink/-/compare/v1.26.0...v1.26.1) (2026-10-17)
+
+### Bug Fixes
+
+* **auth:** reject conflicting customer credentials consistently ([41ea91b](https://gitlab.com/c99e/nullsink/-/commit/41ea91bdf1a19ef9c17f8b277f2d1494edb092b0))
+* **billing:** charge billable Anthropic upfront refusals ([5bcb14a](https://gitlab.com/c99e/nullsink/-/commit/5bcb14ac4a236d3b98edeacef3dc3816c781e9e9))
+
+### Documentation
+
+* **infra:** clarify Ansible controller and WireGuard recovery setup ([04076b6](https://gitlab.com/c99e/nullsink/-/commit/04076b62277a04a3d497baad44c4b7800afb550c))
+
+## [1.26.0](https://gitlab.com/c99e/nullsink/-/compare/v1.25.2...v1.26.0) (2026-10-11)
+
+### Features
+
+* **infra:** support private origins and local release checks ([c1b3ee9](https://gitlab.com/c99e/nullsink/-/commit/c1b3ee9147358d31a6cedbb357be95699adad3c1))
+
+## [1.25.2](https://gitlab.com/c99e/nullsink/-/compare/v1.25.1...v1.25.2) (2026-10-11)
+
+### Bug Fixes
+
+* **ops:** harden setup and edge configuration ([e10b0a2](https://gitlab.com/c99e/nullsink/-/commit/e10b0a27eed1f58a0558163e8b78141e3dd40906))
+
+## [1.25.1](https://gitlab.com/c99e/nullsink/-/compare/v1.25.0...v1.25.1) (2026-10-11)
+
+### Bug Fixes
+
+* **pricing:** sync Haiku 5.5 context tiers ([6ec59ff](https://gitlab.com/c99e/nullsink/-/commit/6ec59ff9edc254f756298b16235ba03035434411))
+
+## [1.25.0](https://gitlab.com/c99e/nullsink/-/compare/v1.24.0...v1.25.0) (2026-10-07)
+
+### Features
+
+* **deploy:** preserve infrastructure-owned host configuration ([25f4a7c](https://gitlab.com/c99e/nullsink/-/commit/25f4a7c68fd1bf0587e28591278acf527fca13b3))
+* **infra:** configure dedicated Caddy edges with Ansible ([121ad25](https://gitlab.com/c99e/nullsink/-/commit/121ad25849d2b39ba07af863164f5951d38fc983))
+* **deploy:** verify signed release assets before installation ([4b564b9](https://gitlab.com/c99e/nullsink/-/commit/4b564b9a99fa1c4d4b2e7578ae1c968962142d56))
+* **infra:** deploy verified website releases to edges ([74973b9](https://gitlab.com/c99e/nullsink/-/commit/74973b98702840b2755ebdc02988c8c986404ef0))
+* **infra:** configure edge networking and private API ingress ([3c42c0a](https://gitlab.com/c99e/nullsink/-/commit/3c42c0aa51e0dcb703ca98ae46c1f6e9720eb805))
+
+### Bug Fixes
+
+* **deploy:** drain admitted control jobs ([85fcce7](https://gitlab.com/c99e/nullsink/-/commit/85fcce7291dd623ed41bfa6be706b7ac373ddfea))
+* **deploy:** bound control job draining and preserve admitted work ([91b0a0e](https://gitlab.com/c99e/nullsink/-/commit/91b0a0e056c763827acec538a02c89760aa3c6aa))
+* **deploy:** validate timer rollback state before activation ([cbae47b](https://gitlab.com/c99e/nullsink/-/commit/cbae47baebaae98052dd3bac49f5bcf014b89f97))
+
+### Documentation
+
+* **ops:** clarify host operations and configuration ownership ([eb71e83](https://gitlab.com/c99e/nullsink/-/commit/eb71e83fbf84d3ce83339860e01a042bb0b4039f))
+
+## [1.24.0](https://gitlab.com/c99e/nullsink/-/compare/v1.23.0...v1.24.0) (2026-09-30)
+
+### Features
+
+* **openai:** support GPT-6.1 Sol ([4eaca8e](https://gitlab.com/c99e/nullsink/-/commit/4eaca8eb7631ab27edbfb1cabfce11a52d842ab5))
+
+## [1.23.0](https://gitlab.com/c99e/nullsink/-/compare/v1.22.4...v1.23.0) (2026-09-29)
+
+### Features
+
+* **backups:** add verified B2 uploads ([6f418d9](https://gitlab.com/c99e/nullsink/-/commit/6f418d9d6a2fb589e2ebc71c6ea28a590a368d50))
+
+## [1.22.4](https://gitlab.com/c99e/nullsink/-/compare/v1.22.3...v1.22.4) (2026-09-29)
+
+### Bug Fixes
+
+* **pricing:** exclude inaccessible Daybreak aliases ([d79df2f](https://gitlab.com/c99e/nullsink/-/commit/d79df2f75e8ef1063267db1a64ae754b1a682126))
+* **pricing:** sync prices from models.dev ([e59f18c](https://gitlab.com/c99e/nullsink/-/commit/e59f18c6fcf6c2224f0262f86994358bdfeca93c))
+
+## [1.22.3](https://gitlab.com/c99e/nullsink/-/compare/v1.22.2...v1.22.3) (2026-09-23)
+
+### Bug Fixes
+
+* **pricing:** add verified GPT-6 Sol and Luna rates ([3881cef](https://gitlab.com/c99e/nullsink/-/commit/3881cef57e95aeb8de1c23f978cdaa6e315565b5))
+
+## [1.22.2](https://gitlab.com/c99e/nullsink/-/compare/v1.22.1...v1.22.2) (2026-09-22)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([c06b2e3](https://gitlab.com/c99e/nullsink/-/commit/c06b2e3e81876a7840e44834e058d9d309988555))
+
+## [1.22.1](https://gitlab.com/c99e/nullsink/-/compare/v1.22.0...v1.22.1) (2026-09-17)
+
+### Bug Fixes
+
+* **site:** lead homepage copy with privacy-first API access ([d64b065](https://gitlab.com/c99e/nullsink/-/commit/d64b065e78d640732d778b2d2438689969486626))
+
+## [1.22.0](https://gitlab.com/c99e/nullsink/-/compare/v1.21.0...v1.22.0) (2026-09-17)
+
+### Features
+
+* **site:** add an interactive trust model diagram ([dd07834](https://gitlab.com/c99e/nullsink/-/commit/dd0783428a9822241488a310a3f7531b623f87f5))
+
+### Bug Fixes
+
+* **site:** align API docs typography and link styling ([bbc1060](https://gitlab.com/c99e/nullsink/-/commit/bbc1060eaf0c29fcf03aeb68913bcf9ad3bbc5be))
+
+## [1.21.0](https://gitlab.com/c99e/nullsink/-/compare/v1.20.6...v1.21.0) (2026-09-16)
+
+### Features
+
+* **api:** expose confirmed billing outcomes on transport errors ([ff8a40a](https://gitlab.com/c99e/nullsink/-/commit/ff8a40a0f7b3c70a2b5c878b98615c4631e03fb9))
+
+### Bug Fixes
+
+* **site:** clarify accountless access and trust boundaries ([46a8d04](https://gitlab.com/c99e/nullsink/-/commit/46a8d0444632b37a5391c8356fc73a26c85efcdf))
+* **site:** step funding amounts by one dollar ([b3c0086](https://gitlab.com/c99e/nullsink/-/commit/b3c00867101fbe5aea97fee5d07472b0d45be7a8))
+* **errors:** align retry advice and funding recovery ([77f74da](https://gitlab.com/c99e/nullsink/-/commit/77f74da04d6aa7321c907ad58b07ba478ace86e6))
+
+## [1.20.6](https://gitlab.com/c99e/nullsink/-/compare/v1.20.5...v1.20.6) (2026-09-16)
+
+### Bug Fixes
+
+* **site:** prevent funding hint flashes during refresh ([5c40001](https://gitlab.com/c99e/nullsink/-/commit/5c40001bc639d9301a3b8f71d5cd9d484ce5e36d))
+* **pricing:** sync prices from models.dev ([31f6859](https://gitlab.com/c99e/nullsink/-/commit/31f6859b20d416f66993a24bf9b4c088f94e206b))
+
+## [1.20.5](https://gitlab.com/c99e/nullsink/-/compare/v1.20.4...v1.20.5) (2026-09-15)
+
+### Bug Fixes
+
+* **site:** remove loaded funding placeholders ([b384ae8](https://gitlab.com/c99e/nullsink/-/commit/b384ae85f3835a5ea22fe95aeb3f289ffec1955b))
+
+## [1.20.4](https://gitlab.com/c99e/nullsink/-/compare/v1.20.3...v1.20.4) (2026-09-15)
+
+### Bug Fixes
+
+* **lightning:** tolerate brief sync gaps and refresh checkout availability ([264d44c](https://gitlab.com/c99e/nullsink/-/commit/264d44c54a5a65ab61cfbcdfee701de758216005))
+
+## [1.20.3](https://gitlab.com/c99e/nullsink/-/compare/v1.20.2...v1.20.3) (2026-09-15)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([0b195bd](https://gitlab.com/c99e/nullsink/-/commit/0b195bdc160f253190cffb021a6b42ea75e845b8))
+
+## [1.20.2](https://gitlab.com/c99e/nullsink/-/compare/v1.20.1...v1.20.2) (2026-09-13)
+
+### Bug Fixes
+
+* **lightning:** use native block notifications and clarify sync failures ([f5d550d](https://gitlab.com/c99e/nullsink/-/commit/f5d550de0c10bbfa329e849fb3806bce0b1d3f12))
+
+## [1.20.1](https://gitlab.com/c99e/nullsink/-/compare/v1.20.0...v1.20.1) (2026-09-12)
+
+### Bug Fixes
+
+* **site:** publish Lightning launch article ([565033d](https://gitlab.com/c99e/nullsink/-/commit/565033dc711d157783eb687d60fd5f2859dba9e7))
+
+## [1.20.0](https://gitlab.com/c99e/nullsink/-/compare/v1.19.1...v1.20.0) (2026-09-12)
+
+### Features
+
+* **site:** add Articles and Lightning announcement ([0727a7e](https://gitlab.com/c99e/nullsink/-/commit/0727a7ebc1b64f8c52ea646f77af30193ca3006f))
+* **payments:** allow 45 minutes to pay Lightning invoices ([28f0cd7](https://gitlab.com/c99e/nullsink/-/commit/28f0cd7419239cc2e6f3dafd4a7aa1340dc78d51))
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([50b4a0a](https://gitlab.com/c99e/nullsink/-/commit/50b4a0acab28925139536f29bf9db2121f0d518e))
+* **fund:** display Lightning payment amounts in sats ([ef889fa](https://gitlab.com/c99e/nullsink/-/commit/ef889facd3dafd1903b693c323b1d320c7ad86c7))
+* **site:** simplify funding choices and footer layout ([513f35b](https://gitlab.com/c99e/nullsink/-/commit/513f35bebf57a00ea70d605b6a29032210d4e187))
+
+## [1.19.1](https://gitlab.com/c99e/nullsink/-/compare/v1.19.0...v1.19.1) (2026-09-12)
+
+### Bug Fixes
+
+* **billing:** explain holds in insufficient balance errors ([7925358](https://gitlab.com/c99e/nullsink/-/commit/792535871726c74195cb484c75ced9de320051f8))
+* **fund:** mark Lightning payments as beta ([f7fb221](https://gitlab.com/c99e/nullsink/-/commit/f7fb221a574b12ccd4ee0a2851f6608910e1b2cd))
+
+## [1.19.0](https://gitlab.com/c99e/nullsink/-/compare/v1.18.0...v1.19.0) (2026-09-12)
+
+### Features
+
+* **lightning:** support invoice-funded credit ([849e0eb](https://gitlab.com/c99e/nullsink/-/commit/849e0ebe56c022ce427bbe7ff9da1f6dd1669565))
+
+### Bug Fixes
+
+* **billing:** refund upfront refusals and reject native web fetch ([6af2291](https://gitlab.com/c99e/nullsink/-/commit/6af2291f9675d4b1c691684e7d48cc9717dab86a))
+* **pricing:** sync prices from models.dev ([b75d06d](https://gitlab.com/c99e/nullsink/-/commit/b75d06d910e4814ea0ebf7ce0683dc974c81c856))
+
+## [1.18.0](https://gitlab.com/c99e/nullsink/-/compare/v1.17.1...v1.18.0) (2026-09-07)
+
+### Features
+
+* **metrics:** expose evidence for confirmed usage charges ([7ec368d](https://gitlab.com/c99e/nullsink/-/commit/7ec368df7a3b070a2086fa45340074f9f2f5b1ad))
+
+### Bug Fixes
+
+* **metering:** preserve partial usage evidence ([48f75f9](https://gitlab.com/c99e/nullsink/-/commit/48f75f9b0377bce13e085ab318b3916a51501ca4))
+* **metering:** preserve nullable usage compatibility ([166d7cd](https://gitlab.com/c99e/nullsink/-/commit/166d7cdc864ff070958800330e235074251d0674))
+* **metering:** retain terminal usage across interrupted streams ([9cd6103](https://gitlab.com/c99e/nullsink/-/commit/9cd61038695d22f84f09eed487f65f5d45c31e29))
+* **proxy:** allow Fable thinking binding beta ([b46b3c4](https://gitlab.com/c99e/nullsink/-/commit/b46b3c43166aba47171341a71e60608ff703f163))
+* **metering:** reject unsupported native tool modes ([6c08efc](https://gitlab.com/c99e/nullsink/-/commit/6c08efc483d5e09032d775dd9440ba608f4fb9b0))
+
+### Maintenance
+
+* update metering branch with current main ([df255d3](https://gitlab.com/c99e/nullsink/-/commit/df255d3dc2019c00b7823ead4be5abea2f2d4034))
+* update usage review against merged amount validation ([58d1d2d](https://gitlab.com/c99e/nullsink/-/commit/58d1d2db3b03ab5709faf3634dc5bdcf81764f7a))
+
+## [1.17.1](https://gitlab.com/c99e/nullsink/-/compare/v1.17.0...v1.17.1) (2026-09-05)
+
+### Bug Fixes
+
+* **deploy:** preserve security headers on error responses ([40615d8](https://gitlab.com/c99e/nullsink/-/commit/40615d87c0e0bcf50b5ee172545da01984be77c1))
+
+## [1.17.0](https://gitlab.com/c99e/nullsink/-/compare/v1.16.0...v1.17.0) (2026-09-05)
+
+### Features
+
+* **site:** add Markdown guides and Claude Code walkthrough ([3f1bd11](https://gitlab.com/c99e/nullsink/-/commit/3f1bd115b5b560a6c95821fe6cf12edeb219c499))
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([2c5888b](https://gitlab.com/c99e/nullsink/-/commit/2c5888b3b5e8cd2429b643d547c736e8b6662e70))
+* **pricing:** refresh model catalog and repair sync ([be658c5](https://gitlab.com/c99e/nullsink/-/commit/be658c5b596823e6470cec7e0113b17eec62abc7))
+* **metering:** validate amounts before reserving credit ([b1e275f](https://gitlab.com/c99e/nullsink/-/commit/b1e275fc05d851784a2442eb897936b038fddd65))
+* **metering:** validate request caps and execution modes ([439498c](https://gitlab.com/c99e/nullsink/-/commit/439498c0367295da2518c0b6b6a8c6f8abaf7459))
+* **deploy:** repair pin checks and update Tinfoil proxy ([fe1af84](https://gitlab.com/c99e/nullsink/-/commit/fe1af846ab5d297168462cdc0c59ce599de9d4ac))
+
+### Maintenance
+
+* upgrade Bun to 1.4.2 and regenerate lockfile ([ca99fee](https://gitlab.com/c99e/nullsink/-/commit/ca99fee0f80373cf8a032d669909fba412a99c88))
+
+## [1.16.0](https://gitlab.com/c99e/nullsink/-/compare/v1.15.4...v1.16.0) (2026-09-03)
+
+### Features
+
+* **observability:** classify partial streams ([f35b438](https://gitlab.com/c99e/nullsink/-/commit/f35b4385650eaa132e110dd4eb553d9cbfeaf0f2))
+
+### Bug Fixes
+
+* **site:** separate footer socials and term highlights ([c2b7f68](https://gitlab.com/c99e/nullsink/-/commit/c2b7f6819fb6851725b6d2805cadb3be66061212))
+* **deploy:** bound release downloads ([a79bdc8](https://gitlab.com/c99e/nullsink/-/commit/a79bdc8815c5dc2be3ce2a4cd8029b77b48d1dcb))
+
+## [1.15.4](https://gitlab.com/c99e/nullsink/-/compare/v1.15.3...v1.15.4) (2026-09-01)
+
+### Bug Fixes
+
+* **pricing:** sync prices from models.dev ([21385f0](https://gitlab.com/c99e/nullsink/-/commit/21385f06d1067edc8bb0783007ad6972916e9215))
+* **site:** refine funding summary and rate note ([536b080](https://gitlab.com/c99e/nullsink/-/commit/536b08077c471409337ca071af400aa3410c5d6f))
+
+## [1.15.3](https://gitlab.com/c99e/nullsink/-/compare/v1.15.2...v1.15.3) (2026-09-01)
+
+### Bug Fixes
+
+* **site:** harden static releases and simplify launch surfaces ([89e992a](https://gitlab.com/c99e/nullsink/-/commit/89e992a41f45a102177445696f8e4482e951aab0))
+
+## [1.15.2](https://gitlab.com/c99e/nullsink/-/compare/v1.15.1...v1.15.2) (2026-08-30)
+
+### Bug Fixes
+
+* **site:** polish funding clarity and catalogue controls ([67e8eff](https://gitlab.com/c99e/nullsink/-/commit/67e8effd86b4b67f2cb0b0f7fbdf29b5caa90f86))
+
+## [1.15.1](https://gitlab.com/c99e/nullsink/-/compare/v1.15.0...v1.15.1) (2026-08-28)
+
+### Bug Fixes
+
+* **deploy:** health-check legacy rollback targets ([9ab6c4e](https://gitlab.com/c99e/nullsink/-/commit/9ab6c4ee814a066d120eb6b3c8a32c62a6e5ddd3))
+
+## [1.15.0](https://gitlab.com/c99e/nullsink/-/compare/v1.14.7...v1.15.0) (2026-08-28)
+
+### Features
+
+* **site:** launch the terminal static site ([9994ff6](https://gitlab.com/c99e/nullsink/-/commit/9994ff640d12db440c8b72afd49bbffd04f72452))
+
+## [1.14.7](https://gitlab.com/c99e/nullsink/-/compare/v1.14.6...v1.14.7) (2026-08-25)
+
+### Bug Fixes
+
+* **pricing:** harden OpenAI standard billing ([1c05907](https://gitlab.com/c99e/nullsink/-/commit/1c059070f5cc199773f9fbd40cce63371f7939cb))
+
+## [1.14.6](https://gitlab.com/c99e/nullsink/-/compare/v1.14.5...v1.14.6) (2026-08-25)
+
+### Bug Fixes
+
+* **pricing:** support context-tiered rate cards ([c5d809f](https://gitlab.com/c99e/nullsink/-/commit/c5d809f4680c8ec7a4cc3a63a65ca876ea272fd3))
+
+## [1.14.5](https://gitlab.com/c99e/nullsink/-/compare/v1.14.4...v1.14.5) (2026-08-25)
+
+### Bug Fixes
+
+* **pricing:** sync GPT-5.6 Sol prices ([c912389](https://gitlab.com/c99e/nullsink/-/commit/c9123893aa77d20bf1af2e0be1e2e12c9b59d607))
+
+## [1.14.4](https://gitlab.com/c99e/nullsink/-/compare/v1.14.3...v1.14.4) (2026-08-21)
+
+### Bug Fixes
+
+* **proxy:** strip upstream response cookies ([bffb171](https://gitlab.com/c99e/nullsink/-/commit/bffb171d00b511ac423a379b53b50c1da85d90b9))
+* **pricing:** sync prices from models.dev ([164735f](https://gitlab.com/c99e/nullsink/-/commit/164735fde327648c9a1abf2fbed34b25252da3e4))
+
+## [1.14.3](https://gitlab.com/c99e/nullsink/-/compare/v1.14.2...v1.14.3) (2026-08-20)
+
+### Bug Fixes
+
+* **ci:** install deploy test tools for price sync ([b25708c](https://gitlab.com/c99e/nullsink/-/commit/b25708cd363d21692f36b4a9fddf1ac777280bcc))
+* **pricing:** sync prices from models.dev ([5d9e288](https://gitlab.com/c99e/nullsink/-/commit/5d9e28864ed28adb0153c804998d972d85750585))
+
+## [1.14.2](https://gitlab.com/c99e/nullsink/-/compare/v1.14.1...v1.14.2) (2026-08-19)
+
+### Bug Fixes
+
+* **ci:** complete GitLab release migration ([701f2dd](https://gitlab.com/c99e/nullsink/-/commit/701f2ddcdeec067b4a375718ed24cd2f78255dcc))
+* **ci:** repair generated release workflow ([8f9ca65](https://gitlab.com/c99e/nullsink/-/commit/8f9ca65d8f6908d3335ec6280ea60d5dc8c24085))
+
 ## [1.14.1](https://github.com/nullsink/nullsink/compare/v1.14.0...v1.14.1) (2026-08-15)
 
 

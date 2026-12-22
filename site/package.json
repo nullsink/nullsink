@@ -1,0 +1,28 @@
+{
+  "name": "nullsink-site",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "ASTRO_TELEMETRY_DISABLED=1 astro dev",
+    "dev:fund-mock": "FUND_MOCK=1 ASTRO_TELEMETRY_DISABLED=1 astro dev",
+    "build": "ASTRO_TELEMETRY_DISABLED=1 astro build",
+    "preview": "ASTRO_TELEMETRY_DISABLED=1 astro preview",
+    "sync:models": "bun sync-models.ts",
+    "typecheck": "ASTRO_TELEMETRY_DISABLED=1 astro check",
+    "test": "bun run typecheck && FUND_MOCK=1 bun run build && bun test tests",
+    "test:e2e": "bun run build && playwright test",
+    "test:e2e:deployed": "SITE_E2E_DEPLOYMENT=1 playwright test"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.10",
+    "@astrojs/markdown-satteri": "0.3.5",
+    "@astrojs/sitemap": "^3.7.3",
+    "@axe-core/playwright": "^4.13.0",
+    "@playwright/test": "^1.62.1",
+    "astro": "^7.1.0",
+    "sharp": "^0.35.4",
+    "typescript": "~6.0.2",
+    "uqr": "0.1.3"
+  }
+}

@@ -1,0 +1,17 @@
+---
+import { render, type CollectionEntry } from "astro:content";
+import GuideLayout from "../../layouts/GuideLayout.astro";
+import { getPublishedGuides } from "../../lib/guides/catalog";
+
+export async function getStaticPaths() {
+  return (await getPublishedGuides()).map((guide) => ({ params: { id: guide.id }, props: { guide } }));
+}
+
+interface Props { guide: CollectionEntry<"guides">; }
+const { guide } = Astro.props;
+const { Content, headings } = await render(guide);
+---
+
+<GuideLayout guide={guide} headings={headings}>
+  <Content />
+</GuideLayout>

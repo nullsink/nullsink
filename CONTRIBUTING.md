@@ -1,65 +1,80 @@
 # Contributing to nullsink
 
-Thanks for your interest. nullsink is a privacy-focused, money-handling system, so contributions are held to a
-high bar for correctness — especially anything touching the billing/ledger path or the privacy guarantees.
+nullsink handles money and makes privacy promises. Changes to billing, payment rails,
+header scrubbing, logging, or retained data need focused tests and an explicit impact
+assessment in the merge request.
 
-## Ground rules
+Report vulnerabilities privately through [SECURITY.md](SECURITY.md). Discuss large
+changes in an issue before implementation.
 
-- **Money and privacy are load-bearing.** Changes to metering, holds/refunds, the ledger, the payment rails,
-  header scrubbing, or logging get extra scrutiny. If a change could affect billing correctness or what the
-  service can see/retain, say so explicitly in the PR and add a test.
-- **Discuss large changes first.** Open an issue before a big refactor or a new feature so we can agree on the
-  shape before you spend the effort.
-- **Security issues do not go in public issues/PRs.** Report them privately — see [SECURITY.md](SECURITY.md).
+## Develop
 
-## Development setup
-
-Requires [Bun](https://bun.sh) 1.3.14 (pinned — it matches the box runtime and CI).
+Requires [Bun](https://bun.sh) 1.4.4.
 
 ```sh
-bun install        # one hoisted node_modules + one root bun.lock for both packages
-bun run dev        # run the client (vite); core watchers are per-process: cd core && bun run dev:proxy / dev:payments
-bun run typecheck  # tsc across both packages
-bun run test       # bun test across both packages
-bun run build      # core service binaries (proxy + payments) + client static bundle
+bun install
+bun run typecheck
+bun run test
+bun run test:e2e
+bun run lint
+bun run build
 ```
 
-Target one package with `bun --filter`, e.g. `bun --filter './core' test` or `bun --filter './client' dev`.
+Use a Conventional Commit merge-request title and squash merge. Match the surrounding
+code and keep comments focused on invariants or non-obvious constraints.
 
-Install the pre-push hook so the same checks CI runs happen locally before a push:
+The squash title determines the changelog section and release bump. Use
+`chore(pricing)` for routine price syncs and `chore(deps)` for version-only updates.
+Both appear under **Maintenance** and can trigger a patch release on their own.
+Existing `deps` titles work the same way. Other chores do not trigger a release.
+Use `fix` for a defect, such as correcting a rate calculation, and `feat` for new functionality.
 
-```sh
-git config core.hooksPath .githooks
-```
+## Operations
 
-A PR must pass typecheck + tests for both packages (CI enforces it).
+See the [operations guide](core/deploy/README.md) for host setup, application deployment,
+component upgrades, backups, recovery and configuration ownership. The
+[Ansible entry point](infra/ansible/README.md) covers conventional edge configuration and its render checks.
 
-## Releases
+## CI and releases
 
-Releases are automated with [release-please](https://github.com/googleapis/release-please) — you don't
-write the changelog or bump versions by hand.
+Open a merge request, including a draft, to run CI for a feature branch. Pushing a branch
+without an MR does not start CI; a manual pipeline remains available when needed. Ordinary
+MRs always run workspace tests, typechecks, and builds. Browser E2E runs when site files,
+shared core source, dependencies, or CI configuration change. Deploy lint runs when infrastructure,
+deploy files, its scripts, dependencies, or CI configuration change. Infrastructure render/parsing checks run
+on infrastructure, deploy or CI changes. CI changes select all checks.
+Every merge to `main` still runs all checks, including release merges. A manual pipeline
+with `schedule_task=none` also runs all checks regardless of changed paths.
 
-- Land work via **squash merge** with a Conventional Commit PR title (`feat(scope): …`, `fix: …`). The
-  squashed subject is the only thing release-please reads, so the title is what matters.
-- Pinned runtime dependency updates use `deps(scope): …`, appear under **Maintenance**, and are patch-release
-  units (for example, `deps(deploy): update pinned runtime dependencies`). Other operator-visible maintenance
-  may use `chore(scope): …` and will appear in that section when a release is already being cut, but `chore`
-  alone does not trigger a release PR. Keep internal CI/test/style housekeeping under its own hidden type;
-  reserve “version bump” for nullsink's own release version.
-- release-please keeps an open "release PR" that bumps the version and regenerates `CHANGELOG.md` from the
-  commits since the last release. Merge it when you want to cut a release.
-- Merging the release PR tags `vX.Y.Z` and creates the GitHub Release; CI then builds and attaches the
-  two service binaries, read-only `nsk`, deploy tree, and client UI tarball (with `SHA256SUMS`).
+After a successful non-release `main` pipeline, `prepare-release` automatically creates or
+refreshes one release MR with accumulated changes. It refuses an outdated main commit and
+serializes release preparation. Review and merge the release MR when ready to publish.
 
-Pre-1.0, `feat` and breaking changes bump the minor (`0.x`), `fix` bumps the patch.
+New release MRs and job-token refresh pipelines run a strict `release-metadata` check instead
+of repeating application CI. It regenerates the release from current main and compares all
+three generated files exactly (using the bot commit's date for the new changelog heading).
+It verifies a single commit, its versioned subject, file modes, and the absence of any other
+changes. It executes the generator from main, not from the release branch. Stale releases
+must be refreshed; non-generated edits belong in an ordinary feature MR with application
+CI. The release's main pipeline still validates, builds, signs, and publishes normally.
 
-## Licensing of contributions
+Published signatures cover one checksum manifest for the application binaries, website and operating
+bundles. Keep the signer policy and verifier in `core/deploy/verify-release.sh`; CI and operators share
+`core/deploy/install-cosign.sh` for the pinned verification client. Changes to release files must update
+both the checksum command and publisher asset list. The verifier itself remains in the reviewed source
+and signed deploy bundle; it does not need a separate published asset. Publication retries compare all
+existing package files with the candidate before uploading missing files. Reuse the exact original files,
+including the signature bundle; rebuilt or re-signed conflicts fail without overwriting retained files.
+Resolve partial-publication conflicts deliberately before retrying rather than replacing immutable assets.
+Installation checks exact required entries, not
+merely whichever downloaded files happen to appear in a manifest. See the
+[release verification procedure](core/deploy/README.md#release-verification).
 
-The whole repo is licensed **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)). By opening a pull request you
-agree your contribution is licensed under that license (inbound=outbound) — no CLA, no copyright assignment,
-and no commit sign-off required.
+Price-sync schedules skip setup when data is unchanged. Changed data gets focused pricing,
+catalog, and models-endpoint checks before pushing; its bot MR runs normal application CI.
+The deliberate `FUND_MOCK=1` production-build exclusion check remains in site tests.
 
-## Style
+Project setting: enable **Pipelines must succeed** so a failed required check blocks merging.
+CI configuration alone does not enable this GitLab project setting.
 
-Match the surrounding code — naming, comment density, and idiom. The codebase favors small, well-commented,
-zero-/low-dependency modules; comments explain *why* (the invariant or the footgun), not *what*. Keep that.
+Contributions are licensed AGPL-3.0-or-later under the terms in [LICENSE](LICENSE).

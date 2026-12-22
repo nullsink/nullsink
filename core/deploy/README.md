@@ -1,197 +1,178 @@
-# `deploy/` — the box's runtime + bootstrap tree
+# Operations
 
-Everything the production box runs that is *not* the app binary itself: the systemd units that
-supervise it, the operator scripts those units invoke, the public-edge config, and the firewall.
+Use this guide to choose the existing operation for a host. Application deployment, host setup,
+component upgrades and recovery have different effects. These commands describe the current systemd
+installation, including the release-tooling guard for a later Ansible ownership handover.
 
-The app box is **source-free**. It runs the three compiled server binaries
-(`/usr/local/lib/nullsink/current-ledger`, `current-proxy`, and `current-payments`) plus these scripts; it has
-no `src/`, no `cli/`, and no Bun. The top-level app files ship as `deploy-<tag>.tar.gz` and extract to
-`/opt/nullsink/deploy/`; `node-box/` ships separately and is excluded from that archive. App units'
-`ExecStart` lines point straight at the app paths.
+Before a change, confirm the environment, host role, intended release/component and supported rollback
+version. Rehearse changed procedures in staging with isolated credentials and data. Keep actual host
+inventory, environment files and recovery material outside the repository. Coordinate application and
+component maintenance: their separate locks do not prevent them from overlapping each other.
+Deployment suspends backup/status timers and waits for admitted work before activation. A refused
+pre-activation drain preserves those jobs; post-activation rollback stops control jobs while restoring
+release files. Coordinate maintenance and avoid starting additional manual jobs during that transaction.
 
-The app is **three processes and three OS principals**. `nullsink-proxy` serves metered `/v1` traffic and
-holds provider credentials but no database. `nullsink-ledger` exclusively owns `balances.db`; the proxy gets
-only a balance/hold/settle socket. `nullsink-payments` owns `pending.db`, wallets, and rail credentials; it gets
-only a distinct credit socket. A prompt never reaches payments, and neither caller can read the ledger DB.
+## Monero cleanup after upgrade or restore
 
-See setup.sh to stand up a box, and deploy.sh / upgrade-component.sh / backup.sh for day-2 work (app
-redeploys, pinned dependency upgrades, backups, alerts, troubleshooting). This file is just the map.
+Keep the original order timing settings for the first payments start with older data. Confirm Python 3,
+`status-check.timer`, the wallet network and the configured node transport. Tor is the default. Only
+an explicitly empty `MONERO_PROXY_ARG=` in the wallet configuration selects a direct non-onion node.
+For a network switch, stop payments and the monitor first. Clear the previous network’s checkpoint
+and establish a fresh baseline on the intended network before restarting payments.
+After wallet reconstruction, verify the account, subaddresses and scan history before starting payments.
 
-## What's here, by concern
+Check that payments can read the root-owned `/run/nullsink-monero-tip` and that `cleanupThrough` advances
+after two increasing node heights. A missing or stale checkpoint pauses expiry cleanup. Valid deposits still
+credit, but retained orders occupy shared slots. Investigate `MONERO CLEANUP PAUSED` before the cap fills.
 
-### Bootstrap & redeploy
-| File | Role |
-|------|------|
-| `setup.sh` | First-boot bootstrap for a fresh Ubuntu box (idempotent). Installs the toolchain, units, Caddy edge, and firewall, fetches + verifies the pinned release, and prints a next-steps checklist. |
-| `deploy.sh` | Health-gated redeploy of an *existing* box to a release tag. Drains control one-shots, swaps all three binaries in lockstep, restarts them as one ordered systemd transaction, resumes timers only after ledger readiness and both HTTP health probes, and rolls back all three on failure. |
-| `upgrade-component.sh` | Narrow day-two app-box upgrade for `monero-wallet` or `tinfoil`. Downloads and verifies before downtime, restarts only the target, health-gates activation, and automatically restores retained previous binaries on failure. |
-| `lib.sh` | Shared library `source`d by bootstrap, app deploy, and component upgrade paths, so pins and asset verification cannot drift. |
-| `migrate-service-isolation.sh` | One-time, quiet-window migration from the legacy shared uid/env/state. `--prepare` is reversible; `--finalize` root-locks the retained rollback copy after recovery proof. |
-| `install-nsk.sh` | Installs the optional read-only live balances/financials CLI. |
-| `node-box/` | Source for the separately packaged dedicated Bitcoin node day-two bundle. It is excluded from app release archives. Fresh provisioning moves to Ansible (issue #162). |
+## Routine operations
 
-### Operator & break-glass scripts (run by units or by hand)
-| File | Role |
-|------|------|
-| `status-check.sh` | Rail + app health check (run every 10 min by `status-check.timer`). Privacy-safe: reads the billing DBs only for an integrity pragma, never row content. |
-| `alert.sh` | Pushes a one-line Telegram page. The `OnFailure=` sink for the units, and how `status-check.sh` closes an incident. Sends no request content. |
-| `backup.sh` | Four-hour coordinated (`sqlite3 .backup`) snapshot of the billing DBs; validates the pair, atomically publishes the recovery artifact, optionally age-encrypts/pushes it, and emits an aggregate-only report. |
-| `backup-bitcoin-labels.sh` | Payments-owned, best-effort export of watch-only Bitcoin labels for the next artifact; backup never receives wallet RPC credentials. |
-| `backup-report.sh` | Builds the versioned privacy-safe JSON report from backup snapshots: daily/asset revenue, aggregate liability, and open/undelivered-credit health—never token/payment linkage. |
-| `restore.sh` | Restore from a `backup.sh` artifact. **Safe dry-run by default**; `--apply` replaces both live DBs, re-arms the credit outbox, and restarts all three services. |
-| `backup-collector/` | Role-specific Raspberry Pi pull collector: restricted production export, hourly systemd pull, ciphertext/report retention and freshness validation, plus the recovery-drill runbook. Its units are deliberately outside the app box's top-level install glob. |
-| `node-box/regen-rpcauth.sh` | Node-only break-glass rotation of bitcoind `rpcauth`; prints the matched app password once. |
+Application commands below use the default installed tree, `/opt/nullsink/deploy`. Replace `vX.Y.Z`
+with the reviewed release tag. The node uses the separate `nullsink-node-box-TAG.tar.gz` bundle; run its
+scripts from the verified `node-box/` directory, not from the application bundle.
 
-### systemd units & timers
-`nullsink-ledger.service` + `nullsink-proxy.service` + `nullsink-payments.service` ·
-`monero-wallet-rpc.service` (the local XMR watcher) ·
-`tinfoil-proxy.service` (the Tinfoil verifying proxy / enclave attestation; installed when `TINFOIL_API_KEY` is set) ·
-`nullsink-bitcoin-label-export.service` · `backup.service` + `backup.timer` · `status-check.service` + `status-check.timer` ·
-`status-alert@.service` (the templated `OnFailure=` paging sink).
+| Operation / target | Entry point and inputs | Success and rollback boundary |
+| --- | --- | --- |
+| Application + website release / app host | `sudo bash /opt/nullsink/deploy/deploy.sh vX.Y.Z` ([source](./deploy.sh)); requires prepared service isolation and finalized ledger/proxy/payments topology | Checks service release identities, rails and the target web contract. Failure attempts restoration of the previous release/configuration/service state. Does not restore live databases or undo schema changes. |
+| Tinfoil verifier / app host | `sudo bash /opt/nullsink/deploy/upgrade-component.sh tinfoil` ([source](./upgrade-component.sh)); requires an enabled, active, healthy sidecar | Uses the pin in the installed `lib.sh`; verifies the artifact, restarts that component and checks local HTTP responsiveness. Failure restores binaries. This check does not prove end-to-end inference or attestation. |
+| Monero wallet tools / app host | `sudo bash /opt/nullsink/deploy/upgrade-component.sh monero-wallet`; requires an enabled, active, healthy wallet RPC | Uses the installed pin; checks wallet RPC height. Failure restores executables, not wallet state. It is not bootstrap or incident recovery. |
+| Bitcoin Core / node host | `sudo bash upgrade.sh` from the verified [node directory](./node-box/upgrade.sh); requires synced Core and the loaded watch-only `nullsink` wallet | Uses that bundle's pin and checks Core/wallet health. Failure restores binaries, not chain/wallet state. Check dependent LND operation separately using the [Lightning runbook](../docs/lightning-operations.md). |
+| Status / app host | `sudo systemctl start status-check.service`; inspect `systemctl show status-check.service -p Result -p ExecMainStatus` | Runs configured checks and may send alerts/heartbeats. No repair or rollback is performed. Use service/timer metadata when only inspecting previous execution. |
+| Snapshot / app host | `sudo systemctl start backup.service`; inspect `systemctl show backup.service -p Result -p ExecMainStatus` | Validates and publishes a coordinated archive/report pair. Source scheduling is in [backup.timer](./backup.timer); an off-host copy needs a separate transport. |
+| Read-only financial view / app host | `sudo -u nullsink nsk balances` or `sudo -u nullsink nsk financials` | Reads live financial state without funding or infrastructure privileges. Optional installation: `sudo bash /opt/nullsink/deploy/install-nsk.sh`, matching the deployed release. |
 
-### Public edge & firewall
-`Caddyfile` (TLS + reverse proxy + security headers; a host-agnostic `{$NULLSINK_DOMAIN}` template) ·
-`nftables.conf` (app box: default-deny inbound; only 22 / 80 / 443) ·
-The standalone node-box artifact carries its own firewall: default-deny inbound, with bitcoind RPC only across `wg0`.
+Review component pins and release compatibility before invoking upgrades. No version argument is
+accepted by the component upgraders. A successful executable rollback does not establish that a wallet
+or database format supports a downgrade. Keep retained rollback evidence until the change is qualified.
 
-## Two things to know
+Component health polling defaults to **600 seconds for Monero** and **120 seconds for Tinfoil**.
+Monero refreshes against its remote node before opening wallet RPC, so startup needs room for Tor/node
+delays. A positive integer `HEALTH_TIMEOUT` overrides the selected default; an empty value uses the
+default. The budget applies separately to activation and automatic rollback. It is not a total command
+timeout: downloads, service stop/start and an in-flight probe can add time. After a Monero upgrade,
+confirm that a subsequent `status-check.service` run reports the wallet synchronized with its node;
+a positive wallet RPC height alone does not establish current synchronization.
 
-**App releases and pinned runtime dependencies have separate activation paths.** `deploy.sh <tag>` installs
-nullsink's three server binaries, optional read-only `nsk`, client UI, and deploy configuration. It never restarts a rail
-watcher or attestation sidecar. For an existing box, activate one refreshed dependency pin explicitly:
+## Release verification
 
-```sh
-# Dedicated node box (from the separately downloaded node-box release bundle)
-sudo ./upgrade.sh
+Release installation requires a trusted Cosign executable and the companion
+[verify-release.sh](./verify-release.sh). It authenticates `SHA256SUMS` with the published Sigstore
+bundle, then checks every requested file before extraction or activation. The accepted signer is
+`https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main`, issued by `https://gitlab.com`.
+The release pipeline signs on `main` before creating its version tag. Signed deployment and website
+archive names bind the manifest to the selected version; each requested entry must exist exactly once.
+Mirrors change download locations, never the accepted signer. A fork must deliberately review and
+change this source policy for its own CI identity; setting a mirror URL cannot do that.
 
-# App box
-sudo /opt/nullsink/deploy/upgrade-component.sh monero-wallet
-sudo /opt/nullsink/deploy/upgrade-component.sh tinfoil
-```
-
-Each command refuses the wrong box role or an inactive/unconfigured target, verifies the download before
-downtime, requires a healthy rollback baseline both before and after staging, preserves the previous binaries
-under `/usr/local/lib/nullsink/component-rollbacks/`, restarts only its target service, and rolls back
-automatically if the target does not recover. Concurrent upgrade attempts are rejected. App bootstrap remains
-in `setup.sh` until the Ansible replacement is proven; the node bundle deliberately has no bootstrap script.
-
-### Rolling a refreshed Tinfoil proxy pin to live boxes
-
-A merged pin changes release contents; it does not mutate a running box. First deploy a nullsink release that
-contains the refreshed pin. That updates the versioned deploy tree while deliberately leaving the live sidecar
-alone:
+Use a reviewed checkout or an already authenticated deploy tree to bootstrap verification. Running a
+verifier obtained from the same unauthenticated download would not establish trust. The shared
+[Cosign installer](./install-cosign.sh) checks the pinned upstream hash before installation on Linux
+x86_64; it is also used by release CI. Run it explicitly before setup or deployment:
 
 ```sh
-sudo /opt/nullsink/deploy/deploy.sh <nullsink-release-tag>
+sudo bash core/deploy/install-cosign.sh
 ```
 
-Then roll Tinfoil-enabled app boxes one at a time. Do not run this on the dedicated node box or backup collector:
+To authenticate a deployment archive from a trusted checkout (replace the example tag with the approved
+release), download into a private directory and verify before extracting:
 
 ```sh
-sudo /opt/nullsink/deploy/upgrade-component.sh tinfoil
-
-# Verify the active binary against the pin carried by the deployed release.
-sudo bash -c '. /opt/nullsink/deploy/lib.sh; printf "%s  %s\n" "$TINFOIL_PROXY_SHA256_X64" /usr/local/bin/tinfoil-proxy | sha256sum -c -'
-
-# Confirm the service is active and inspect the attestation document emitted by the active proxy.
-sudo systemctl is-active tinfoil-proxy.service
-curl -fsS http://127.0.0.1:3301/verification-document
+tag=vX.Y.Z
+umask 077
+download_dir="$(mktemp -d)"
+for asset in SHA256SUMS SHA256SUMS.sigstore.json "deploy-$tag.tar.gz"; do
+  curl --fail --location --silent --show-error --connect-timeout 10 --max-time 600 \
+    --proto '=https' --proto-redir '=https' \
+    "https://gitlab.com/c99e/nullsink/-/releases/$tag/downloads/$asset" \
+    -o "$download_dir/$asset" || exit 1
+done
+bash core/deploy/verify-release.sh "$tag" "$download_dir" "deploy-$tag.tar.gz" || exit 1
+tar --no-same-owner -xzf "$download_dir/deploy-$tag.tar.gz" -C "$download_dir"
 ```
 
-Confirm `runtime.software.version` in the JSON matches the deployed pin before proceeding to the next box. The
-upgrade command stages and verifies the download before downtime, retains the prior binary, and automatically
-restores it if the service or its health probe fails. If a box rolls back, stop the fleet rollout and inspect
-`journalctl -u tinfoil-proxy.service` there before retrying.
+Then use the authenticated tree's `deploy.sh` for an existing compatible host or `setup.sh` for a fresh
+application host, following their preconditions above/below. For the first signature-enforcing upgrade,
+start from this authenticated tree rather than an older installed launcher. Keep the download directory
+and its manifest/bundle until the operation and recovery checks finish. The same verifier can check a
+website-only download by passing `nullsink-ui-$tag.tar.gz`; both signed version-binding records must
+still be present in the manifest, but only requested assets need downloading. A trusted controller may
+verify before transfer; check transferred bytes against that authenticated manifest before activation.
+For a dedicated edge, use the [native website playbook](../../infra/ansible/website-release.md).
+Do not run the application setup/deployer merely to install a website on an edge.
 
-**The app-box layout is deliberately flat.** `install_units` uses an explicit app-unit allowlist. Keep app
-units/scripts directly under `deploy/`; other host roles belong in isolated bundles. `node-box/` is packaged
-as `nullsink-node-box-<tag>.tar.gz` and excluded from `deploy-<tag>.tar.gz`, so an app release physically
-cannot install or manage bitcoind. (The lint runner lives in
-[`scripts/lint.sh`](../scripts/lint.sh), *not* here — it is a dev/CI tool.)
+Missing Cosign, a missing or invalid signature, an unexpected signer, malformed manifest, wrong release
+or hash mismatch stops installation. There is no unsigned fallback. Synthetic test fixtures stub the
+Cosign command only inside their isolated test environment; that is not a staging deployment mode.
+Older forge signatures require a separate reviewed migration. Candidate deployment bundles must carry
+the verifier so installing an older bundle cannot silently remove the verification gate. Ordinary
+transaction rollback restores retained predecessor files and does not redownload them. If the first
+upgrade rolls back to older tooling, start the next attempt from the trusted external tree again.
 
-**Nothing box-specific is committed.** Per-box config is split by authority:
-`/etc/nullsink-proxy.env`, `/etc/nullsink-payments.env`, `/etc/nullsink-backup.env`, and the root-only
-`/etc/nullsink-monitor.env`. Storage and socket paths remain unit-owned.
+The operator chooses the approved tag, including deliberate rollback; a valid signature does not prove
+that a release is the newest. Record the tag and authenticated manifest digest with deployment evidence.
+The signatures cover application/UI artifacts and the bundled Caddy route source. Ansible playbooks,
+private inventory and rendered host configuration have a separate reviewed-checkout boundary. This
+verifies release authenticity, not a running server or browser session. See
+[GitLab's identity verification](https://docs.gitlab.com/ci/yaml/signing_examples/#verification).
 
-## One-time boundary migrations
+## Backups and recovery
 
-The installed pre-Step-4 `deploy.sh` cannot contain the new refusal gate retroactively. For this one boundary-
-crossing release, verify the new `deploy-<tag>.tar.gz` off-box, copy it to the app box, extract it into a temporary
-directory, and run `deploy.sh <tag>` from there — **not** the old `/opt/nullsink/deploy/deploy.sh`. It installs the
-verified deploy tree, then exits before changing units because the prepared marker is absent. Subsequent commands
-use the newly installed `/opt/nullsink/deploy/` tree normally.
+Follow the [backup uploader guide](./backup-upload/README.md) for installation/update, timers, permissions,
+readback, alerts and retention. Its installer is separate from app deployment and preserves timer state;
+an app release does not automatically update the installed uploader. An optional SSH pull collector is
+also available. Its shared validator and export group remain used by the uploader.
 
-After that boundary-crossing release, the installed deploy script checks the service-isolation marker before downloading
-or activating any release artifact. Routine redeploys also stop and drain `status-check` and `backup` before the
-live deploy tree changes, so an old unit can never execute a new script during the transition.
-
-Review and run `migrate-service-isolation.sh --prepare` during a financial quiet window, then immediately
-rerun `/opt/nullsink/deploy/deploy.sh <tag>`. Preparation stops the old app and timers, checks that there are
-no holds, open orders, or undelivered/partial credits, copies and verifies both databases, splits the root-
-owned env files, and leaves the legacy layout and sidecar permissions untouched for rollback.
-After the isolated services pass health and access checks, create a new encrypted artifact and prove its
-offline dry-run restore. Only then run `migrate-service-isolation.sh --finalize`; this retains the legacy
-copy but makes it root-only. Finalization is never automatic.
-
-Ledger extraction completed in v1.14.0. Newer deploy bundles support only the finalized three-service topology
-and refuse before downloading anything when its marker, binaries, or databases are incomplete. An older box
-must use the verified v1.14.0 bundle to finish that one-time transition first.
-
-## Backup and reporting boundary
-
-`backup.timer` runs every four hours. `backup.sh` snapshots `pending.db` first and `balances.db` second,
-packages the pair, and runs `restore.sh`'s read-only validation before anything receives a final
-`backup-*` name. Encryption and report output are written under hidden partial names in the destination
-directory, then atomically renamed. A collector therefore sees a complete final file or no file, never an
-in-progress artifact.
-
-Backup, restore, status, and the temporary live readers accept explicit `BALANCES_DB_PATH` and
-`PENDING_DB_PATH` values. Installed units pin them to `/var/lib/nullsink-ledger/balances.db` and
-`/var/lib/nullsink-payments/pending.db`; `DB_DIR` remains an explicit legacy/test fallback. The archive
-format and pending-first snapshot order do not change.
-
-For the production/off-box workflow, set `BACKUP_AGE_RECIPIENT` to an `age` **public recipient** whose
-private identity remains offline. The finished recovery artifact is `backup-<UTC>.tar.age`; a production
-box or storage host with only the recipient/ciphertext cannot decrypt it. Plain `.tar` remains available for
-local development, but must not cross the production box boundary. `BACKUP_KEEP` defaults to 84 completed
-artifacts—normally about fourteen days at six runs per day; extra manual runs shorten that time window.
-
-Each validated artifact has a `report-<UTC>.json` generated from the same private snapshots. Its schema is
-an explicit allowlist:
-
-- UTC-day/asset revenue counts plus credited/gross micro-dollar totals;
-- aggregate outstanding micro-dollar liability;
-- open-order count, quoted credit total, and payment-seen count;
-- unacknowledged-credit count, total, and oldest age.
-
-The report contains no token hash, per-token balance, payment address, transaction/idempotency key,
-individual sale row, or delivered payment→token join. It is still private business data. Files are mode
-`0600` by default; the pull-only collector setup changes finalized artifact/report files to `0640` for one
-dedicated export group. A report failure pages by failing `backup.service`, but happens after
-recovery-artifact publication, so it cannot discard the valid backup.
-
-Test a retained artifact on the trusted machine that holds the offline identity (default is a dry-run and
-touches no live database):
+On a trusted operator machine with `age`, `sqlite3` and the verified deploy tree, run:
 
 ```sh
-BACKUP_AGE_IDENTITY=/secure/nullsink-age.key \
-  core/deploy/restore.sh backup-20260721T120000Z.tar.age
+bash /path/to/verified/deploy/backup-upload/verify-local.sh /absolute/path/to/backup-TIMESTAMP.tar.age
 ```
 
-Run that check after schema, archive-format, restore-code, or key changes and periodically during normal
-operation. The [`backup-collector/`](backup-collector/) bundle collects only finalized encrypted artifacts
-and these aggregate reports; it does not need or receive the private `age` identity.
+The helper reads the recovery identity privately and validates the decrypted archive and database pair.
+It changes no live stores and does not qualify full service recovery. [restore.sh](./restore.sh) defaults
+to a dry-run; `--apply` is a separate destructive recovery operation that replaces the live database pair.
+Plan admission fencing, reconciliation and wallet/node recovery before using it. Never use an older
+billing snapshot for routine release rollback. Keep recovery identities off the application host except
+for an explicitly controlled recovery procedure.
 
-Read finalized financials on a trusted workstation without opening either live database:
+For aggregate reporting from a copied report on the operator machine, use
+`bun run financial-report /path/to/report.json` from the repository root.
 
-```sh
-bun run financial-report -- report-20260721T120000Z.json
-```
+## Setup and infrequent maintenance
 
-For live investigation, install `nsk` explicitly and run `sudo -u nullsink nsk …`. The operator principal
-has group-read access to both stores but no write bit; the wrapper pins both isolated paths. It exposes only
-`balances` and `financials`; `/buy` remains the only supported way to create or add token credit.
+- **Fresh app host:** from a verified deploy tree, run
+  `sudo env RELEASE_TAG=vX.Y.Z bash /path/to/verified/deploy/setup.sh`. This broadly configures packages,
+  identities, service state, application files, Caddy and firewall. Review its pending setup checklist;
+  exit status alone does not establish a fully configured host. It refuses infrastructure-owned hosts
+  under the shared deployment lock. Use `deploy.sh` for ordinary releases.
+- **LND:** installation, unlock, operating checks and wallet recovery follow the
+  [Lightning runbook](../docs/lightning-operations.md). The Bitcoin upgrader does not upgrade LND.
+- **Bitcoin RPC credentials:** [regen-rpcauth.sh](./node-box/regen-rpcauth.sh) changes authentication and
+  restarts Core, then prints the new app credential once. Run only in a private operator terminal;
+  securely update the app configuration and verify connectivity. It does not update both hosts for you.
+- **Compatibility migrations:** [bootstrap-gitlab-release.sh](./bootstrap-gitlab-release.sh) is the
+  GitHub-to-GitLab release bridge. [migrate-service-isolation.sh](./migrate-service-isolation.sh) has
+  explicit migration modes and provisioning reused by fresh setup. Consult their preconditions; neither
+  is an ordinary update command, and the isolation helper is not disposable migration-only code.
+- **Development, catalog updates and publication:** use the package scripts and
+  [contributor guide](../../CONTRIBUTING.md). Price/catalog scripts prepare reviewable source changes;
+  publishing a release does not deploy it to a host.
 
-**Release fetch is plain `curl`.** The release helpers in `lib.sh` pull public GitHub Release assets
-over HTTPS and verify them against `SHA256SUMS` — no `gh`, no auth on the box. Build provenance is attested
-in CI (`release.yml`); verify off-box with `gh attestation verify <file> --repo nullsink/nullsink`.
+## Configuration ownership
+
+| Resource | Writer and handover boundary |
+| --- | --- |
+| Host packages, service identities, initial environment files, firewall | Before adoption: `setup.sh` and provisioning helpers; host-specific values remain operator-managed. Broad setup refuses after adoption. |
+| App binaries, website activation, app/sidecar unit templates | Setup and the release transaction in `deploy.sh`/`lib.sh`; app rollback restores their previous state. |
+| Caddyfile, domain/webroot and drain drop-ins, Caddy service policy | Before adoption: setup/release tooling; the domain drop-in is outside the app rollback snapshot. After adoption: the infrastructure owner; app installation/rollback preserves these resources. |
+| Optional uploader installation and units | `backup-upload/setup.sh`; configured and activated separately |
+| Running services and scheduled jobs | systemd, using the installed units and operator configuration |
+
+Follow [host configuration ownership](./HOST-CONFIG.md) before adoption. First finish a complete
+compatible release using a verified launcher; an old launcher does not gain new behavior when its files
+are replaced. Adopted hosts reject target and rollback tools lacking the exact capability contract.
+The [Ansible playbook](../../infra/ansible/README.md) configures a separate edge with built-in modules.
+Origin handover, private networking and actual release-path qualification remain separate steps.
+Do not run the application deployer on an edge host.
+App activation and component/recovery operations retain their explicit procedures; host configuration
+convergence must not silently trigger them.

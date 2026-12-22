@@ -1,0 +1,21 @@
+---
+import { brandMarkGeometry } from "../../data/brand";
+
+interface Props {
+  class?: string;
+}
+
+const { class: className = "brand-mark" } = Astro.props;
+---
+
+<svg
+  class={className}
+  viewBox="0 0 350 350"
+  aria-hidden="true"
+  focusable="false"
+  fill="currentColor"
+>
+  {brandMarkGeometry.map(([x, y, width, height]) => (
+    <rect x={x} y={y} width={width} height={height}></rect>
+  ))}
+</svg>

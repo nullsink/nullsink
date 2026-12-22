@@ -8,6 +8,7 @@ import fc from "fast-check";
 import { byteBoundHold, makeCountTokensHold, HOLD_INPUT_MARGIN, HOLD_INPUT_PAD, ANTHROPIC_COUNT_OMIT } from "../src/hold";
 import { pricedModels, priceUsage, priceHoldBound } from "../src/cost";
 import { hasOneHourCacheControl } from "../src/providers/anthropic";
+import { requiredPricedModel } from "./support/priced-model";
 
 // Exercise every live rate shape in prices.json, including Anthropic's 1-hour cache-write tier and
 // OpenAI's cache-write fee models. Derive the ids from the generated table: provider retirements are a
@@ -49,6 +50,43 @@ test("byteBoundHold ≥ actual cost for any usage the request could produce (nev
     ),
     { numRuns: 2000 },
   );
+});
+
+test("gpt-5.6 Sol byte hold crosses the 272K tier and covers a mixed long-context bill", () => {
+  const model = "gpt-5.6-sol";
+  const maxTokens = 10_000;
+  const raw = "x".repeat(272_001); // byte fallback's total-input upper bound is one token over 272K
+  const usage = {
+    input_tokens: 100_001,
+    cache_read_input_tokens: 100_000,
+    cache_creation_input_tokens: 72_000,
+    output_tokens: maxTokens,
+  };
+  const hold = byteBoundHold({ model, raw, body: {}, maxTokens }).micros;
+
+  expect(hold).toBe(priceHoldBound(model, 272_001, maxTokens));
+  expect(hold).toBeGreaterThanOrEqual(priceUsage(model, usage));
+  expect(priceHoldBound(model, 272_001, maxTokens)).toBeGreaterThan(priceHoldBound(model, 272_000, maxTokens));
+});
+
+test.each([false, true])("Haiku 5.5 byte hold covers both sides of 100K with oneHourCache=%s", (oneHourCache) => {
+  const model = "claude-haiku-5-5";
+  const maxTokens = 10_000;
+  const holds: number[] = [];
+  for (const inputTokens of [100_000, 100_001]) {
+    const hold = byteBoundHold({ model, raw: "x".repeat(inputTokens), body: {}, maxTokens, oneHourCache }).micros;
+    // All input written to the requested cache TTL saturates Haiku's input ceiling. This exercises
+    // both the base and long-context cache rates, including the separately derived 1-hour rate.
+    const worstCase = {
+      cache_creation_input_tokens: inputTokens,
+      cache_creation_1h_input_tokens: oneHourCache ? inputTokens : 0,
+      output_tokens: maxTokens,
+    };
+    expect(hold).toBe(priceHoldBound(model, inputTokens, maxTokens, { oneHourCache }));
+    expect(hold).toBe(priceUsage(model, worstCase));
+    holds.push(hold);
+  }
+  expect(holds[1]!).toBeGreaterThan(holds[0]!);
 });
 
 test("the 1-hour cache tier is GATED: oneHourCache enlarges an Anthropic hold, no-ops on OpenAI", () => {
@@ -100,6 +138,42 @@ test("count_tokens hold = min(byteBound, priceHoldBound at the PADDED count)", a
   expect(got.micros).toBe(expected);
   expect(got.micros).toBe(priceHoldBound("claude-opus-4-8", padded(1234), 500)); // cap didn't bind here
   expect(got.inputTokens).toBe(1234); // the unpadded count, surfaced for the disconnect bill
+});
+
+test("gpt-5.6 Sol counted hold uses the long card when padding crosses 272K", async () => {
+  const count = 247_216;
+  expect(padded(count)).toBe(272_002);
+  const body = { model: "gpt-5.6-sol", max_tokens: 10_000, input: "x".repeat(400_000) };
+  const input = { model: "gpt-5.6-sol", raw: JSON.stringify(body), body, maxTokens: 10_000 };
+  const got = await makeCountTokensHold({ ...deps, fetchImpl: okCount(count) })(input);
+  const realizable = { input_tokens: 272_001, output_tokens: 10_000 };
+
+  expect(got.micros).toBe(priceHoldBound("gpt-5.6-sol", padded(count), 10_000));
+  expect(got.micros).toBeGreaterThanOrEqual(priceUsage("gpt-5.6-sol", realizable));
+});
+
+test.each([false, true])("Haiku 5.5 counted hold crosses 100K after padding with oneHourCache=%s", async (oneHourCache) => {
+  const model = "claude-haiku-5-5";
+  const maxTokens = 10_000;
+  // Keep the byte cap above both padded counts so the estimator must use the count-based hold.
+  const body = { model, max_tokens: maxTokens, messages: [{ role: "user", content: "x".repeat(200_000) }] };
+  const input = { model, raw: JSON.stringify(body), body, maxTokens, oneHourCache };
+  const holds: number[] = [];
+  for (const [count, upperBound] of [[90_850, 100_000], [90_851, 100_001]] as const) {
+    expect(padded(count)).toBe(upperBound);
+    const got = await makeCountTokensHold({ ...deps, fetchImpl: okCount(count) })(input);
+    const worstCase = {
+      cache_creation_input_tokens: upperBound,
+      cache_creation_1h_input_tokens: oneHourCache ? upperBound : 0,
+      output_tokens: maxTokens,
+    };
+    expect(got.inputTokens).toBe(count);
+    expect(got.inputTokensSource).toBe("counted");
+    expect(got.micros).toBe(priceHoldBound(model, upperBound, maxTokens, { oneHourCache }));
+    expect(got.micros).toBe(priceUsage(model, worstCase));
+    holds.push(got.micros);
+  }
+  expect(holds[1]!).toBeGreaterThan(holds[0]!);
 });
 
 test("SOUNDNESS: count_tokens hold ≥ actual cost even when the real bill drifts ABOVE the count", () => {
@@ -180,6 +254,7 @@ test("count_tokens body forwards unknown/new fields (denylist) but strips contro
 });
 
 test("Tinfoil input-token counting sends the full Chat body with Bearer auth", async () => {
+  const model = requiredPricedModel("tinfoil");
   let sentUrl = "";
   let sentHeaders: Headers | null = null;
   let sentBody: any = null;
@@ -193,7 +268,7 @@ test("Tinfoil input-token counting sends the full Chat body with Bearer auth", a
     });
   }) as unknown as typeof fetch;
   const body = {
-    model: "glm-5-2",
+    model,
     max_completion_tokens: 100,
     stream: true,
     messages: [{ role: "user", content: "hi" }],
@@ -205,7 +280,7 @@ test("Tinfoil input-token counting sends the full Chat body with Bearer auth", a
     omit: new Set(),
     timeoutMs: 1000,
     fetchImpl: capture,
-  })({ model: "glm-5-2", raw: JSON.stringify(body), body, maxTokens: 100 });
+  })({ model, raw: JSON.stringify(body), body, maxTokens: 100 });
 
   expect(sentUrl).toBe("https://tinfoil.example/v1/chat/completions/input_tokens");
   expect(sentHeaders!.get("authorization")).toBe("Bearer tinfoil-key");

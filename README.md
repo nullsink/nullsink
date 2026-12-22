@@ -1,18 +1,29 @@
 # nullsink
 
-> [!IMPORTANT]
-> **This repository has moved.**
->
-> Active development continues at [**gitlab.com/c99e/nullsink →**](https://gitlab.com/c99e/nullsink).
->
-> Please use GitLab for current source code, issues, contributions, and releases. This GitHub repository is preserved as a read-only archive.
+Prepaid access to AI model APIs with no account required.
 
-## Why this repository moved
+- Website: <https://nullsink.is>
+- API reference: <https://nullsink.is/api/>
+- Models and prices: <https://nullsink.is/models/>
+- Trust and privacy: <https://nullsink.is/trust/>
 
-GitHub restricted the maintainer account after its abuse-detection systems flagged unspecified activity for manual review. Support asked how I intended to use GitHub; I replied, but GitHub has not identified the flagged activity or cited a specific Terms of Service provision. As of August 20, 2026, I have received no further response.
+## Connect a client
 
-Because nullsink needs a reliable development home, I have decided to leave GitHub.
+| Integration | Base URL |
+| --- | --- |
+| Anthropic Messages API | `https://nullsink.is` |
+| OpenAI Chat Completions and Responses APIs | `https://nullsink.is/v1` |
+| Claude Code | `ANTHROPIC_BASE_URL=https://nullsink.is` |
+| Hermes, OpenClaw, Pi, and Open WebUI | OpenAI-compatible endpoint above |
 
-## What comes next
+Anthropic-format clients use `x-api-key`. OpenAI-compatible clients use
+`Authorization: Bearer`. Every request must set a maximum output-token limit.
 
-GitLab is an interim home. The longer-term plan is to operate an independent, self-hosted [Forgejo](https://forgejo.org/) instance with a self-hosted Forgejo Runner.
+Open WebUI can reach Claude through the bundled
+[Anthropic pipe](integrations/openwebui/anthropic_pipe.py).
+
+Providers: Anthropic, OpenAI, and Tinfoil. Payment methods: Monero, Bitcoin, and
+Bitcoin Lightning (beta). See [Fund](https://nullsink.is/fund/) for current availability.
+
+AGPL-3.0-or-later. See [LICENSE](LICENSE), [SECURITY.md](SECURITY.md), and
+[TRADEMARK.md](TRADEMARK.md).

@@ -6,6 +6,8 @@
 import { test, expect } from "bun:test";
 import { buildUpstreamHeaders, scrubRespHeaders } from "../src/http/headers";
 import type { Provider } from "../src/providers";
+import { makeAnthropicProvider } from "../src/providers/anthropic";
+import { byteBoundHold } from "../src/hold";
 
 // buildUpstreamHeaders only reads extraStrip, forwardBeta, and injectAuth off the provider — stub the rest.
 function fakeProvider(over: Partial<Provider> = {}): Provider {
@@ -17,6 +19,17 @@ function fakeProvider(over: Partial<Provider> = {}): Provider {
 function reqWith(h: Record<string, string>): Request {
   return { headers: new Headers(h) } as unknown as Request;
 }
+
+test.each([
+  "thinking-binding-controls-",
+  "thinking-binding-controls-2099-01-01",
+  "thinking-binding-controls-2026-08-01-premium",
+  "x-thinking-binding-controls-2026-08-01",
+  "context-1m-2025-08-07, fast-mode-2026-02-01",
+])("Anthropic beta allowlist rejects unreviewed markers: %s", (beta) => {
+  const provider = makeAnthropicProvider({ apiKey: "OUR_KEY", baseUrl: "https://upstream.example", version: "2023-06-01", estimateHold: byteBoundHold });
+  expect(buildUpstreamHeaders(provider, reqWith({ "anthropic-beta": beta })).has("anthropic-beta")).toBe(false);
+});
 
 test("forward path strips the client SDK fingerprint and normalizes user-agent", () => {
   const out = buildUpstreamHeaders(
@@ -95,6 +108,16 @@ test("forward path honors provider.extraStrip (e.g. OpenAI org/project)", () => 
   expect(out.get("content-type")).toBe("application/json");
 });
 
+test("reserved billing outcome is stripped in both directions without stripping unrelated headers", () => {
+  const headers = { "Nullsink-Billing-Outcome": "charged", "nullsink-client-option": "preserved" };
+  const forwarded = buildUpstreamHeaders(fakeProvider(), reqWith(headers));
+  const relayed = scrubRespHeaders(new Response("body", { headers }));
+  for (const result of [forwarded, relayed]) {
+    expect(result.has("nullsink-billing-outcome")).toBe(false);
+    expect(result.get("nullsink-client-option")).toBe("preserved");
+  }
+});
+
 test("anthropic-beta: premium stripped, flat-rate-safe subset re-added via forwardBeta", () => {
   // provider keeps only "context-editing", drops everything else
   const provider = fakeProvider({
@@ -118,12 +141,13 @@ test("anthropic-beta: premium stripped, flat-rate-safe subset re-added via forwa
   expect(noForward.has("anthropic-beta")).toBe(false);
 });
 
-test("relay path scrubs our org/project + content framing off the response", () => {
+test("relay path scrubs provider cookies, our org/project, and content framing off the response", () => {
   const resp = new Response("body", {
     headers: {
       "anthropic-organization-id": "our-org",
       "openai-organization": "our-org",
       "openai-project": "our-proj",
+      "set-cookie": "__cf_bm=upstream-only; Secure; HttpOnly",
       "content-encoding": "gzip",
       "content-type": "application/json",
     },
@@ -132,6 +156,7 @@ test("relay path scrubs our org/project + content framing off the response", () 
   expect(h.has("anthropic-organization-id")).toBe(false);
   expect(h.has("openai-organization")).toBe(false);
   expect(h.has("openai-project")).toBe(false);
+  expect(h.has("set-cookie")).toBe(false);
   expect(h.has("content-encoding")).toBe(false);
   expect(h.get("content-type")).toBe("application/json"); // genuine response header preserved
 });

@@ -10,7 +10,7 @@ import { numEnv } from "../env";
 import { btcUsd } from "./rate";
 import { SATS_PER_BTC } from "./units";
 import { RAIL_META } from "./catalog";
-import type { PayRail, NewAddress, Incoming } from "./types";
+import type { AddressPayRail, NewAddress, Incoming } from "./types";
 
 export class BitcoinError extends Error {}
 
@@ -136,13 +136,17 @@ const TIMEOUT_MS = numEnv("BITCOIN_TIMEOUT_MS", 30_000, 100, 600_000);
 const CONFIRMATIONS = Math.floor(numEnv("BITCOIN_CONFIRMATIONS", 3, 0, 720));
 
 const wallet = makeBitcoin({ rpcUrl: RPC_URL, rpcUser: RPC_USER, rpcPassword: RPC_PASSWORD, confirmations: CONFIRMATIONS, timeoutMs: TIMEOUT_MS });
-export const bitcoinRail: PayRail = {
+export const bitcoinRail: AddressPayRail = {
   name: "bitcoin",
   scale: SATS_PER_BTC,
   confirmations: CONFIRMATIONS,
   unit: RAIL_META.bitcoin.unit,
-  createAddress: wallet.createAddress,
-  incomingTransfers: wallet.incomingTransfers,
+  paymentKind: "address",
+  createPayment: async () => ({ paymentKind: "address", ...await wallet.createAddress("ns") }),
+  async scan(indices) {
+    const started = Date.now();
+    return { transfers: await wallet.incomingTransfers(indices), cleanupThrough: started };
+  },
   rateUsd: btcUsd,
   paymentUri: (address, amount) => `bitcoin:${address}?amount=${amount}`,
 };

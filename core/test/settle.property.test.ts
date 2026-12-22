@@ -12,7 +12,7 @@ import { openOrderStore } from "../src/ledger/orders";
 import { settle, type SettleConfig } from "../src/ledger/settle";
 import { drainCreditOutbox } from "./support/drain";
 import type { Incoming } from "../src/rails/types";
-import type { PendingOrder } from "../src/ledger/orders";
+import type { NewPendingOrder } from "../src/ledger/orders";
 import { ATOMIC_PER_XMR } from "../src/rails/units";
 
 const CONF = 10;
@@ -31,7 +31,7 @@ const orderArb = fc.record({
   // by EXACT integer addition. With expected as small as 1 atomic, a large `amount` makes a single share
   // exceed 2^53, where float64 addition is non-associative and reorder ≠ same total — a property of floats,
   // not a settle bug. The huge-atomic regime (where order-independence is mathematically impossible) is
-  // covered by "credit stays finite … even for huge atomic amounts", which only asserts finite/non-negative.
+  // covered separately below: unsafe derived credits must retain their order instead of entering the outbox.
   expected: fc.integer({ min: 1_000_000, max: 2_000_000_000_000 }),
   credit: fc.integer({ min: 1, max: 50_000_000 }),
 });
@@ -92,7 +92,7 @@ function snapshot(balances: ReturnType<typeof openDb>, store: ReturnType<typeof 
 // ledger. These tests assert the end-to-end credit, so drive both — same 5-arg shape as the pre-outbox settle,
 // so the crediting-logic tests below read unchanged. (Reap-only calls drain an empty outbox — a harmless no-op.)
 const settleAndDrain = (inbounds: Incoming[], store: ReturnType<typeof openOrderStore>, balances: ReturnType<typeof openDb>, now: number, cfg: SettleConfig): void => {
-  settle(inbounds, store, now, cfg);
+  settle(inbounds, store, now, cfg, now);
   drainCreditOutbox(store, balances, now);
 };
 
@@ -184,6 +184,34 @@ test("proportional credit sums per-idempotency-key amounts then rounds once", ()
   );
 });
 
+test("split payment across poll ticks credits only the first final deposit; late reuse is ignored", () => {
+  const { balances, store } = fresh([{ sub: 0, hash: "h1", expected: 1_000_000, credit: 10_000_000 }]);
+  const firstPartial: Incoming = {
+    orderIndex: 0,
+    idempotencyKey: "tx-first:0",
+    amount: 400_000,
+    confirmations: CONF,
+    final: true,
+  };
+  const lateCorrection: Incoming = {
+    orderIndex: 0,
+    idempotencyKey: "tx-late:0",
+    amount: 600_000,
+    confirmations: CONF,
+    final: true,
+  };
+
+  expect(settle([firstPartial], store, NOW, CFG)).toBe(1);
+  expect(store.openCount()).toBe(0); // the first qualifying deposit closes the order
+  expect(settle([firstPartial, lateCorrection], store, NOW + 30_000, CFG)).toBe(0);
+  expect(store.listUnackedCredits()).toEqual([
+    { idempotency_key: "tx-first:0", hash: "h1", micros: 4_000_000 },
+  ]);
+  expect(store.listRevenue()).toHaveLength(1);
+  drainCreditOutbox(store, balances, NOW + 30_000);
+  expect(balances.getBalance("h1")).toBe(4_000_000);
+});
+
 test("an exactly-fully-paid order is dropped (>= boundary, not >)", () => {
   fc.assert(
     fc.property(fc.integer({ min: 1_000_000, max: 2_000_000_000_000 }), fc.integer({ min: 1, max: 50_000_000 }), (expected, credit) => {
@@ -197,15 +225,22 @@ test("an exactly-fully-paid order is dropped (>= boundary, not >)", () => {
   );
 });
 
-test("credit stays finite and non-negative even for huge atomic amounts", () => {
+test("huge amounts credit only safe micro-dollar values and otherwise retain the order", () => {
   const huge = fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER });
   fc.assert(
     fc.property(huge, fc.integer({ min: 1, max: 50_000_000 }), huge, (expected, credit, amount) => {
       const { balances, store } = fresh([{ sub: 0, hash: "h1", expected, credit }]);
-      settleAndDrain([{ orderIndex: 0, idempotencyKey: "tx1:0", amount, confirmations: CONF, final: true }], store, balances, NOW, CFG);
-      const bal = balances.getBalance("h1")!;
-      expect(Number.isFinite(bal)).toBe(true);
-      expect(bal).toBeGreaterThanOrEqual(0);
+      const run = () => settleAndDrain([{ orderIndex: 0, idempotencyKey: "tx1:0", amount, confirmations: CONF, final: true }], store, balances, NOW, CFG);
+      const share = Math.round(credit * (amount / expected));
+      if (Number.isSafeInteger(share)) {
+        run();
+        expect(balances.getBalance("h1")).toBe(share);
+      } else {
+        expect(run).toThrow("invalid settlement amount");
+        expect(store.openCount()).toBe(1);
+        expect(store.listUnackedCredits()).toEqual([]);
+        expect(balances.getBalance("h1")).toBeNull();
+      }
     }),
     { numRuns: 300 },
   );
@@ -235,7 +270,7 @@ test("unfunded fast-reap drops abandoned orders but spares ones with seen (even 
   const cfg: SettleConfig = { scale: ATOMIC_PER_XMR, asset: "monero", backstopMs: 24 * REAP, unfundedReapMs: REAP };
   const balances = openDb(":memory:");
   const store = openOrderStore(":memory:");
-  const mk = (sub: number, hash: string, createdAt: number): Omit<PendingOrder, "seen_at"> => ({
+  const mk = (sub: number, hash: string, createdAt: number): NewPendingOrder => ({
     rail: "monero", order_index: sub, address: `addr${sub}`, hash, expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: createdAt, rate_usd: 0,
   });
   store.tryAddOrder(mk(0, "h1", NOW - REAP - 1), SEED_MAX); // old + NO activity → reaped
@@ -258,7 +293,7 @@ test("unfunded fast-reap spares an order created EXACTLY at the cutoff (strict <
   const store = openOrderStore(":memory:");
   store.tryAddOrder({ rail: "monero", order_index: 0, address: "a0", hash: "h1", expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP, rate_usd: 0 }, SEED_MAX); // == cutoff → spared
   store.tryAddOrder({ rail: "monero", order_index: 1, address: "a1", hash: "h2", expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP - 1, rate_usd: 0 }, SEED_MAX); // older → reaped
-  settle([], store, NOW, cfg); // no deposits → the unfunded reap runs
+  settle([], store, NOW, cfg, NOW); // no deposits → the unfunded reap runs
   expect(store.openOrders().map((o) => o.order_index).sort()).toEqual([0]); // 0 spared (== cutoff), 1 reaped (< cutoff)
   store.db.close();
 });
@@ -456,7 +491,7 @@ test("settle is rail-scoped: a monero tick reaps only monero orders, never the o
   const balances = openDb(":memory:");
   const store = openOrderStore(":memory:");
   const REAP = 60 * 60 * 1000; // 1h unfunded horizon
-  const mk = (rail: string, idx: number): Omit<PendingOrder, "seen_at"> => ({ rail, order_index: idx, address: `${rail}${idx}`, hash: `h-${rail}`, expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP - 1, rate_usd: 0 });
+  const mk = (rail: string, idx: number): NewPendingOrder => ({ rail, order_index: idx, address: `${rail}${idx}`, hash: `h-${rail}`, expected_atomic: 1_000_000, credit_micros: 1_000_000, received_atomic: 0, created_at: NOW - REAP - 1, rate_usd: 0 });
   store.tryAddOrder(mk("monero", 5), SEED_MAX); // same index 5 on both rails, both stale + unfunded
   store.tryAddOrder(mk("bitcoin", 5), SEED_MAX);
 

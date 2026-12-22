@@ -1,0 +1,40 @@
+---
+import TerminalLayout from "../layouts/TerminalLayout.astro";
+import "../styles/pages/not-found.css";
+
+const recoveryRoutes = [
+  { index: "01", label: "Home", detail: "Service overview", href: "/" },
+  { index: "02", label: "Models", detail: "Model IDs and rates", href: "/models/" },
+  { index: "03", label: "Docs", detail: "API contract", href: "/api/" },
+  { index: "04", label: "Fund", detail: "Add API credit", href: "/fund/" },
+] as const;
+---
+
+<TerminalLayout
+  title="404: Page Not Found"
+  description="The requested nullsink route does not exist."
+  productLabel="ROUTE NOT FOUND"
+  headingId="not-found-title"
+  noindex={true}
+>
+  <Fragment slot="hero">
+    <h1 id="not-found-title">404.</h1>
+    <p class="deck">That route does not exist.</p>
+  </Fragment>
+
+  <section class="recovery" aria-labelledby="recovery-title">
+    <header class="recovery-head">
+      <span>KNOWN ROUTES</span>
+      <h2 id="recovery-title">Continue.</h2>
+    </header>
+    <nav class="recovery-links" aria-label="Page recovery">
+      {recoveryRoutes.map((route) => (
+        <a href={route.href}>
+          <span>{route.index}</span>
+          <strong>{route.label}</strong>
+          <small>{route.detail}</small>
+        </a>
+      ))}
+    </nav>
+  </section>
+</TerminalLayout>

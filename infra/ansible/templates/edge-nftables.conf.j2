@@ -1,0 +1,31 @@
+#!/usr/sbin/nft -f
+# Infrastructure owns this table. Replace it atomically; retain unrelated tables.
+# The initial add also permits loading on an empty boot ruleset.
+add table inet nullsink_filter
+delete table inet nullsink_filter
+
+table inet nullsink_filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+
+		iifname "{{ nullsink_public_interface }}" ip saddr {{ nullsink_wg_peer_endpoint.split(':')[0] }} udp dport 51820 accept
+		iifname "wg-edge" ip saddr {{ nullsink_wg_peer_address.split('/')[0] }} ip daddr {{ nullsink_wg_address.split('/')[0] }} ip protocol icmp accept
+		iifname "wg-edge" drop
+
+		meta l4proto { icmp, ipv6-icmp } accept
+		meta nfproto ipv4 udp sport 67 udp dport 68 accept
+		meta nfproto ipv6 udp sport 547 udp dport 546 accept
+		tcp dport 22 accept
+		# Public HTTP/HTTPS only. This does not grant new connections over WireGuard.
+		iifname "{{ nullsink_public_interface }}" tcp dport { 80, 443 } accept
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}

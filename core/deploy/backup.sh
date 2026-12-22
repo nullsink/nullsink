@@ -8,12 +8,11 @@
 #   - if BACKUP_AGE_RECIPIENT is set: an age-encrypted tar (`.tar.age`) — REQUIRED posture for OFF-BOX
 #     copies: the box holds only the public recipient, so a box compromise can't decrypt past backups.
 #   - else: a plain tar (fine for an on-box copy; do NOT push an unencrypted tar off-box).
-# If BACKUP_PUSH_CMD is set, it's run as a shell snippet with $ARTIFACT = the finished artifact path, to
-# ship it off-box (scp/rsync/rclone — your choice; destination-agnostic). Prunes to BACKUP_KEEP newest.
+# Prunes to BACKUP_KEEP newest. A separate transfer service copies finalized encrypted pairs off-box;
+# snapshot creation does not run network transfers or receive their credentials.
 #
 # Env (all optional; sane defaults): BALANCES_DB_PATH, PENDING_DB_PATH, DB_DIR (legacy shared-directory
-# fallback), BACKUP_DIR, BACKUP_AGE_RECIPIENT, BACKUP_PUSH_CMD, BACKUP_PUSH_ALLOW_PLAINTEXT, BACKUP_KEEP,
-# BACKUP_EXPORT_GROUP.
+# fallback), BACKUP_DIR, BACKUP_AGE_RECIPIENT, BACKUP_KEEP, BACKUP_EXPORT_GROUP.
 set -euo pipefail
 
 command -v sqlite3 >/dev/null || { echo "sqlite3 not found (apt-get install sqlite3)" >&2; exit 1; }
@@ -66,10 +65,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
 
-# Default publication is owner-only. A pull collector can instead receive finalized files through one
-# dedicated supplementary group; setup-export.sh gives that group only to backup.service and the restricted
-# rsync account. Apply permissions to the hidden partial before the atomic rename, so a final name never
-# appears with broader or incomplete permissions.
+# Default publication is owner-only. A separate uploader or pull collector can receive finalized files
+# through one dedicated export group without access to live stores. Apply permissions to the hidden partial
+# before the atomic rename, so a final name never appears with broader or incomplete permissions.
 publish_permissions() {
   local path="$1"
   chmod 600 "$path"
@@ -140,19 +138,6 @@ mv -n "$artifact_tmp" "$artifact"
 [ ! -e "$artifact_tmp" ] || { echo "backup artifact name collision: $artifact" >&2; exit 1; }
 artifact_tmp=""
 echo "backup: $artifact ($(stat -c %s "$artifact" 2>/dev/null || echo '?') bytes)"
-
-# Ship off-box (operator-configured; destination-agnostic). $ARTIFACT is the finished file. REFUSE to push
-# an UNENCRYPTED artifact: pending.db carries the subaddr→token link the two-DB split exists to isolate, so
-# a plaintext off-box copy is the worst privacy regression in the system. Set BACKUP_AGE_RECIPIENT, or
-# BACKUP_PUSH_ALLOW_PLAINTEXT=1 to override (e.g. an encrypted-transport on-box→on-box hop).
-if [ -n "${BACKUP_PUSH_CMD:-}" ]; then
-  if [ -z "${BACKUP_AGE_RECIPIENT:-}" ] && [ "${BACKUP_PUSH_ALLOW_PLAINTEXT:-0}" != 1 ]; then
-    echo "refusing to push an UNENCRYPTED artifact off-box — set BACKUP_AGE_RECIPIENT (or BACKUP_PUSH_ALLOW_PLAINTEXT=1)" >&2
-    exit 1
-  fi
-  echo "push: shipping $(basename "$artifact") off-box"
-  ARTIFACT="$artifact" bash -c "$BACKUP_PUSH_CMD"
-fi
 
 # The routine off-box view is generated from the same private snapshots as the validated artifact—not from
 # live DBs—and is an explicit aggregate allowlist. Publish it only after the recovery artifact is durable.

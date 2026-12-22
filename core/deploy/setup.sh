@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bootstrap nullsink on a fresh Ubuntu box. Run as root: `bash setup.sh`.
-# Idempotent — safe to re-run to redeploy the latest code.
+# Broad host setup for the configured release; use deploy.sh for routine application releases.
 set -euo pipefail
 
 # Quiet, non-interactive apt: skip needrestart's repeated "Scanning processes…" blocks + any prompts.
@@ -15,11 +15,25 @@ BACKUP_ENV_FILE="/etc/nullsink-backup.env"
 MONITOR_ENV_FILE="/etc/nullsink-monitor.env"
 LEGACY_ENV_FILE="/etc/nullsink.env"
 WEB_BASE="/var/www/nullsink"   # base for the versioned client UI ($WEB_BASE/web-<tag> + current-web symlink)
+DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/nullsink-deploy.lock}"
 
 # Shared "apply repo config" library (install_units + health_ok + the three app-unit names), also sourced by
 # deploy.sh so the unit-install allowlist is one source of truth across bootstrap + redeploy.
 # shellcheck source=deploy/lib.sh
 source "$(dirname "$0")/lib.sh"
+
+# Read ownership under the same lock as releases and infrastructure adoption, before changing host state.
+command -v flock >/dev/null 2>&1 || {
+  echo "!! flock is required (normally provided by util-linux)" >&2
+  exit 2
+}
+exec 9>"$DEPLOY_LOCK_FILE"
+flock -n 9 || { echo "!! another nullsink deployment or configuration operation is already running" >&2; exit 2; }
+load_host_config_owner || exit 1
+if [ "$HOST_CONFIG_OWNER" != release ]; then
+  echo "!! host configuration is owned by $HOST_CONFIG_OWNER; use the infrastructure owner instead of setup.sh" >&2
+  exit 1
+fi
 
 # --- Output: numbered, colorized (tty only) section headers + a collected "next steps" checklist ---
 if [ -t 1 ]; then _b=$'\e[1m'; _c=$'\e[1;36m'; _g=$'\e[1;32m'; _y=$'\e[1;33m'; _z=$'\e[0m'; else _b=''; _c=''; _g=''; _y=''; _z=''; fi
@@ -30,15 +44,14 @@ PENDING=()
 todo() { PENDING+=("$1"); note "$1"; }                  # inline warning AND add to the end-of-run checklist
 
 # --- Pinned external toolchain (bump deliberately) ---
-# nullsink app release: the GitHub Release tag whose self-contained binary the box runs (fetched + checksum-
-# verified + activated by install_binary). AUTO-BUMPED to each release by release-please — the
-# `x-release-please-version` annotation on the line below + the generic extra-files entry in
-# release-please-config.json — so a fresh bootstrap installs the current release without a manual edit.
+# nullsink app release: the GitLab Release tag whose self-contained binary the box runs (signature- and
+# checksum-verified + activated by install_binary). AUTO-BUMPED in the generated release MR by
+# .gitlab/scripts/prepare-release.ts so a fresh bootstrap installs the current release without a manual edit.
 # deploy/deploy.sh <tag> rolls an existing box to any tag. Env-overridable so a re-run can pin a specific
 # release WITHOUT editing this file (and without downgrading a box already past the default):
 # `sudo env RELEASE_TAG=vX.Y.Z deploy/setup.sh` — e.g. adding a setup-only component (the tinfoil-proxy
 # attestation sidecar) onto a newer box, or staging an RC.
-RELEASE_TAG="${RELEASE_TAG:-v1.14.1}" # x-release-please-version
+RELEASE_TAG="${RELEASE_TAG:-v1.32.0}"
 # All external dependency pins and verified installers live in lib.sh. setup.sh uses them for bootstrap;
 # upgrade-component.sh uses the same definitions for narrow day-two upgrades, so the two paths cannot drift.
 # --- Env/rail helpers. ---
@@ -65,12 +78,16 @@ bitcoin_rpc_is_configured() {  # the Bitcoin rail requires an explicit HTTP(S) w
     *) return 1 ;;
   esac
 }
+# Establish verification prerequisites before package or host configuration changes. The helper and
+# cosign must come from the operator's reviewed bootstrap procedure, not this release download.
+require_release_verifier || exit 1
+
 step "Installing system packages"
 apt-get update -qq
 # sqlite3 CLI: required by deploy/backup.sh, restore.sh and the status-check integrity probe (the APP uses
 # bun:sqlite, an embedded engine — the CLI is a separate package). age: encrypted off-box backups.
 # bzip2: the Monero CLI .tar.bz2 bundle. curl: fetches the public Release assets (binaries + tarballs).
-apt-get install -y -qq curl bzip2 sqlite3 age
+apt-get install -y -qq curl bzip2 sqlite3 age python3
 
 step "Configuring unattended SECURITY upgrades (no auto-reboot)"
 # Deterministic patching instead of inheriting whatever the base image enables. Ubuntu's shipped
@@ -182,10 +199,10 @@ fi
 step "Configuring tinfoil-proxy (enclave attestation sidecar)"
 # Install + enable the local verifying proxy when the Tinfoil rail is active, BEFORE the app (re)start below so
 # the app's first Tinfoil request reaches a ready proxy (and the flipped TINFOIL_BASE_URL resolves). The unit
-# was refreshed by install_units above. GUARDED like the binary install: a transient GitHub/Tinfoil fetch
+# was refreshed by install_units above. GUARDED like the binary install: a transient Tinfoil release fetch
 # failure must NOT abort the bootstrap — Tinfoil simply fails closed until it's installed; OpenAI/Anthropic are
-# unaffected. To bump the proxy, bump the pin above + re-run setup.sh (the rail-daemon model — deploy.sh refreshes
-# the unit but never installs this binary).
+# unaffected. For an already installed, healthy proxy, review the pin in the installed lib.sh and run
+# upgrade-component.sh tinfoil. deploy.sh refreshes the unit but does not upgrade the sidecar binary.
 if tinfoil_active; then
   if install_verified_tinfoil_proxy; then
     systemctl enable tinfoil-proxy
@@ -268,7 +285,8 @@ step "Enabling timers (health check, four-hour backup)"
 #     (a NO-OP until TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are set — still logs to journald).
 #   - backup.timer runs deploy/backup.sh every four hours AS the service user: sqlite3 .backup of the explicit
 #     balance + payment DB paths, matched-pair validation, an aggregate-only report, optional age-encryption
-#     (BACKUP_AGE_RECIPIENT) + off-box push (BACKUP_PUSH_CMD), all configured in $BACKUP_ENV_FILE.
+#     (BACKUP_AGE_RECIPIENT), configured in $BACKUP_ENV_FILE. Off-box transfer uses a separate optional role
+#     (see backup-upload/README.md).
 #     Unset = local-only plaintext snapshots in /var/lib/nullsink-backup (status-check warns if the newest goes
 #     stale). Restore or TEST a backup with deploy/restore.sh (dry-run by default).
 enable_timers
@@ -296,7 +314,7 @@ _webroot="$(grep -E '^NULLSINK_WEBROOT=' "$MONITOR_ENV_FILE" 2>/dev/null | tail 
 if [ -z "$_domain" ]; then
   todo "Public edge: set NULLSINK_DOMAIN in $MONITOR_ENV_FILE + re-run setup.sh (Caddy needs the domain)"
 else
-  # A drop-in (not an EnvironmentFile) so Caddy gets only the domain.
+  # A drop-in (not an EnvironmentFile) so Caddy gets only the domain and webroot.
   install -d -m755 /etc/systemd/system/caddy.service.d
   cat > /etc/systemd/system/caddy.service.d/nullsink.conf <<EOF
 [Service]

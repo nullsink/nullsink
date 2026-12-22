@@ -1,0 +1,42 @@
+---
+- name: Require explicit WireGuard inventory
+  ansible.builtin.assert:
+    that:
+      - nullsink_wg_role is defined
+      - nullsink_wg_role in ['app', 'edge']
+      - nullsink_wg_address is defined
+      - nullsink_wg_peer_address is defined
+      - nullsink_wg_public_key is defined
+      - nullsink_wg_peer_public_key is defined
+      - nullsink_wg_peer_endpoint is defined
+      - nullsink_wg_keepalive is defined
+
+- name: Require distinct private IPv4 host routes
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match('^(?:10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})/32\Z')
+      - item.split('/')[0].split('.') | map('int') | max <= 255
+      - item.split('/')[0].split('.') | map('int') | map('string') | join('.') == item.split('/')[0]
+      - nullsink_wg_address != nullsink_wg_peer_address
+  loop: ["{{ nullsink_wg_address }}", "{{ nullsink_wg_peer_address }}"]
+
+- name: Require explicit public identities and a bounded keepalive
+  ansible.builtin.assert:
+    that:
+      - nullsink_wg_public_key is match('^[A-Za-z0-9+/]{43}=\Z')
+      - nullsink_wg_peer_public_key is match('^[A-Za-z0-9+/]{43}=\Z')
+      - nullsink_wg_public_key != nullsink_wg_peer_public_key
+      - nullsink_wg_keepalive is integer
+      - nullsink_wg_keepalive >= 0 and nullsink_wg_keepalive <= 65535
+      - nullsink_wg_peer_endpoint is match('^(?:[0-9]{1,3}\.){3}[0-9]{1,3}:51820\Z')
+      - nullsink_wg_peer_endpoint.split(':')[0].split('.') | map('int') | max <= 255
+      - nullsink_wg_peer_endpoint.split(':')[0].split('.') | map('int') | map('string') | join('.') == nullsink_wg_peer_endpoint.split(':')[0]
+    fail_msg: This operation supports one existing peer, IPv4 /32 routes and UDP 51820 only.
+
+# The application firewall admits peer UDP replies, not new inbound handshakes.
+- name: Require application keepalives to preserve idle tunnel access
+  ansible.builtin.assert:
+    that: nullsink_wg_keepalive == 25
+    fail_msg: The application firewall requires PersistentKeepalive 25; zero or longer intervals can lose edge access after idle.
+  when: nullsink_wg_role == 'app'

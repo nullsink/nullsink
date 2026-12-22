@@ -11,7 +11,7 @@ import { openDb, hashToken } from "../src/ledger/db";
 import { localMeteringLedger } from "../src/ledger/port";
 import { openOrderStore } from "../src/ledger/orders";
 import { byteBoundHold } from "../src/hold";
-import { priceUsage } from "../src/cost";
+import { priceUsage, type UsageEvidence } from "../src/cost";
 
 function makeHandler(upstreamFetch: (url: string, init: any) => Promise<Response>, over: Partial<HandlerDeps> = {}) {
   const balances = openDb(":memory:");
@@ -21,7 +21,7 @@ function makeHandler(upstreamFetch: (url: string, init: any) => Promise<Response
     margin: 1.15, buyMinUsd: 5, buyMaxUsd: 2000, orderTtlMs: 4 * 60 * 60 * 1000, maxOpenOrders: 1000,
     maxBuyBodyBytes: 4096, maxMessagesBodyBytes: 33_554_432, balances: localMeteringLedger(balances), orders: openOrderStore(":memory:"),
     upstreamFetch: upstreamFetch as typeof fetch,
-    rails: new Map<string, RailView>([["monero", { name: "monero", createAddress: async () => ({ address: "8a", orderIndex: 0 }), rateUsd: async () => 150, scale: 1e12, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` }]]),
+    rails: new Map<string, RailView>([["monero", { name: "monero", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8a", orderIndex: 0 }), rateUsd: async () => 150, scale: 1e12, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` }]]),
     defaultRail: "monero",
     ...over,
   };
@@ -62,6 +62,17 @@ const streamUsageThenError = () => async () => new Response(new ReadableStream<U
   },
 }), { status: 200, headers: { "content-type": "text/event-stream" } });
 const warnText = (spy: any) => spy.mock.calls.map((c: any[]) => String(c[0])).join("\n");
+const expectPartialDetail = (
+  snapshot: metrics.MetricsSnapshot,
+  cause: metrics.StreamPartialCause,
+  evidence: UsageEvidence,
+  micros: number,
+) => {
+  expect(Object.values(snapshot.streamPartial.cause).reduce((sum, n) => sum + n, 0)).toBe(snapshot.servedPartial);
+  expect(Object.values(snapshot.streamPartial.evidence).reduce((sum, v) => sum + v.count, 0)).toBe(snapshot.servedPartial);
+  expect(snapshot.streamPartial.cause[cause]).toBe(1);
+  expect(snapshot.streamPartial.evidence[evidence]).toEqual({ count: 1, micros });
+};
 
 test("shutdown drain of a live no-usage stream → full refund, NO refunded-in-full page", async () => {
   const errSpy = spyOn(console, "error").mockImplementation(() => {});
@@ -144,6 +155,7 @@ test("in-band upstream error after message_start → bills reported partial, not
       0,
       1,
     ]);
+    expectPartialDetail(outcome, "upstream_error", "reported", partial);
     expect(warnText(errSpy)).toContain("stream ended with upstream error (provider=anthropic path=/v1/messages) — billed reported partial");
   } finally {
     errSpy.mockRestore();
@@ -176,6 +188,7 @@ test("transport error after message_start → bills reported partial, not a clea
       0,
       1,
     ]);
+    expectPartialDetail(outcome, "upstream_error", "reported", partial);
     expect(warnText(errSpy)).toContain("stream transport interrupted (provider=anthropic path=/v1/messages) — billed reported partial");
   } finally {
     errSpy.mockRestore();
@@ -210,6 +223,7 @@ test("client cancel after a post-message_start error → upstream failure bills 
       outcome.served,
       outcome.servedPartial,
     ]).toEqual([before - partial, 0, 0, 1]);
+    expectPartialDetail(outcome, "upstream_error", "reported", partial);
     expect(warnText(errSpy)).toContain("stream ended with upstream error (provider=anthropic path=/v1/messages) — billed reported partial");
   } finally {
     errSpy.mockRestore();
@@ -234,6 +248,27 @@ test("clean end with NO parseable usage → refunded-in-full page (the genuine m
   expect([metrics.snapshot().served, metrics.snapshot().streamAborted, metrics.snapshot().servedPartial]).toEqual([0, 0, 0]);
   expect(warnText(errSpy)).toContain("without parseable usage");
   errSpy.mockRestore();
+});
+
+test("client disconnect after Anthropic cumulative usage records provider-reported evidence", async () => {
+  metrics.reset(0);
+  const events = [
+    { type: "message_start", message: { model: "claude-opus-4-8", usage: { input_tokens: 5, output_tokens: 0 } } },
+    { type: "message_delta", usage: { output_tokens: 3 } },
+    { type: "ping" },
+  ];
+  const { handler, balances } = makeHandler(streamEventByEvent(events));
+  const hash = hashToken("pr_provider_reported");
+  balances.credit(hash, 10_000_000_000);
+
+  const res = await handler(streamReq("pr_provider_reported"));
+  const reader = res.body!.getReader();
+  await reader.read();
+  await reader.read();
+  await reader.cancel("client done early");
+
+  const partial = priceUsage("claude-opus-4-8", { input_tokens: 5, output_tokens: 3 });
+  expectPartialDetail(metrics.snapshot(), "client_cancel", "reported", partial);
 });
 
 test("clean end WITH parseable usage → served (the happy path), not a partial/abort/leak", async () => {
@@ -264,5 +299,7 @@ test("client disconnects on a live no-usage stream → served:partial (input-flo
 
   const s = metrics.snapshot();
   expect([s.servedPartial, s.served, s.streamAborted, s.bill.refundedInFull]).toEqual([1, 0, 0, 0]); // exactly served:partial
-  expect(balances.getBalance(hash)).toBeLessThan(before); // billed the input floor (not a full refund)
+  const charged = before - balances.getBalance(hash)!;
+  expect(charged).toBeGreaterThan(0); // billed the input floor (not a full refund)
+  expectPartialDetail(s, "client_cancel", "estimated", charged);
 });

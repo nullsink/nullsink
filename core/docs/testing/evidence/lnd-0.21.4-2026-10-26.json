@@ -1,0 +1,62 @@
+{
+  "date": "2026-10-26",
+  "platform": "darwin-arm64",
+  "bun": "1.4.2",
+  "bitcoinVersion": "31.1",
+  "lndVersion": "0.21.4-beta",
+  "signatures": {
+    "lnd": {
+      "fingerprint": "5F75437E11695F86D50C11BB1AFF9C4DCED6D666",
+      "signed_utc": "2026-09-30T20:35:00+00:00"
+    },
+    "bitcoin": {
+      "primary_fingerprint": "E777299FC265DD04793070EB944D35F9AC3DB76A",
+      "signing_subkey": "CFB16E21C950F67FA95E558F2EEB9F5CC09526C1",
+      "signed_utc": "2026-07-07T08:53:43+00:00",
+      "other_signatures": "NO_PUBKEY for other signers; expected signature valid"
+    }
+  },
+  "archives": [
+    {
+      "name": "lnd-darwin-arm64-v0.21.4-beta.tar.gz",
+      "sha256": "68893592bbd1ecc18eaf4911a2206da3e1fcd1b716f575b087f9270cd3829e03",
+      "bytes": 45996507,
+      "safe_layout": true
+    },
+    {
+      "name": "lnd-linux-amd64-v0.21.4-beta.tar.gz",
+      "sha256": "beffe4949a5e46410d90c0e6d020a1b685468440b0004fc4d59740a6291178fb",
+      "bytes": 48175953,
+      "safe_layout": true
+    },
+    {
+      "name": "bitcoin-31.1-arm64-apple-darwin.tar.gz",
+      "sha256": "16a097c09fbd7eb78b240ce1dae123663ea2e5e377cfd6a951e71e227e23cf2f",
+      "bytes": 65771644,
+      "safe_layout": true
+    }
+  ],
+  "passed": [
+    "verified TLS; exact four-RPC macaroon allows GetInfo/ListChannels and denies SendCoins/StopDaemon",
+    "ListChannels exposes active private-channel inbound balance",
+    "normal AddInvoice/private route hints -> immediate hash lookup -> real payment -> SETTLED with exact msat",
+    "two-part ordinary MPP settles once with exact total msat",
+    "overpayment records quoted 1000000 msat separately from actual 1100000 msat",
+    "ordinary unpaid invoice becomes authoritative CANCELED after expiry",
+    "same-data restart preserves identity, credential, settled evidence and restores unpaid expiry watcher",
+    "makeLnd real TLS/credential, creation, channel parsing and pending/settled/MPP/overpaid/canceled/restarted observations",
+    "application quote -> durable invoice -> real payment -> credit socket, lost-ACK retry and scrub exactly once",
+    "real brief false sync permits ticket checkout and authoritative settlement exactly once",
+    "real sustained false sync closes discovery/reservation/checkout after sync freshness expires while settlement credits once"
+  ],
+  "complete": true,
+  "scope": "Fresh isolated regtest wallets; all daemons stopped after completion. No live host or existing wallet was changed.",
+  "unproven": [
+    "existing 0.21.3 wallet upgrade",
+    "Linux systemd activation",
+    "partial MPP/ACCEPTED past expiry",
+    "unclean crash/channel-backup recovery",
+    "node replacement",
+    "mainnet routing/capacity"
+  ]
+}

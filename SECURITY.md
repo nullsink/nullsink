@@ -4,7 +4,7 @@ nullsink is a prepaid, account-less proxy in front of third-party LLM APIs, fund
 handles **real money** (prepaid balances, on-chain deposits) and makes **privacy guarantees** (no accounts,
 no IP, no request logs). We take security and privacy reports seriously and appreciate responsible disclosure.
 
-This policy covers the whole repository — both the `core/` service and the `client/` UI.
+This policy covers the whole repository — both the `core/` services and the `site/` UI.
 
 ## Reporting a vulnerability
 
@@ -15,8 +15,7 @@ This policy covers the whole repository — both the `core/` service and the `cl
   <https://nullsink.is/.well-known/security.txt>). Fingerprint:
   `2944 14D5 3A90 CCA3 B0F0 4E7C E494 1F1F F3F2 FF08`. PGP-aware clients can also auto-discover it (WKD)
   when emailing `security@nullsink.is`.
-- If you prefer, use GitHub's **private vulnerability reporting** on this repository.
-- Please do **not** open a public issue, PR, or discussion for a security report.
+- Please do **not** open a public issue or merge request for a security report; use the encrypted email path.
 
 Include what you'd want if you were triaging it: a clear description, the affected commit/version, a minimal
 proof-of-concept or reproduction, and the impact you think it has.
@@ -37,7 +36,7 @@ This project's threat model is money + privacy, so these rank highest:
 ## Scope
 
 **In scope:** the code in this repository — the services and operator/local tools (`core/src`, `core/cli`), the dev
-scripts (`core/scripts`), the deploy configuration (`core/deploy`), and the purchase UI (`client/`).
+scripts (`core/scripts`), the deploy configuration (`core/deploy`), and the static site and funding UI (`site/`).
 
 **Out of scope:**
 

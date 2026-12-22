@@ -38,8 +38,18 @@ test("each rail emits its coin's payment-URI scheme + amount param (what the buy
   expect([moneroRail.unit, bitcoinRail.unit]).toEqual(["XMR", "BTC"]); // coin-correct display unit too
 });
 
-test("the live rail registry (RAILS) and the display catalog (RAIL_META) enumerate the same rails", () => {
-  // RAILS (name→PayRail, wallet-bound) and the pure rail catalog are deliberately separate layers, so their
-  // sets can drift unnoticed. Pin them: adding a rail means updating both.
-  expect(Object.keys(RAILS).sort()).toEqual([...RAIL_NAMES].sort());
+test("the catalog covers built-in rails and the explicitly configured Lightning receiver", () => {
+  expect([...Object.keys(RAILS), "lightning"].sort()).toEqual([...RAIL_NAMES].sort());
+  expect(() => selectRails("monero,lightning")).toThrow("receiver is not configured");
+});
+
+
+test("Lightning metadata is selectable without exposing receiver or invoice creation capabilities", async () => {
+  const { makeLightningRail } = await import("../src/rails/lightning");
+  const lightning = makeLightningRail();
+  expect(selectRails("bitcoin,lightning", lightning).get("lightning")).toBe(lightning);
+  expect(lightning.paymentKind).toBe("lightning_invoice");
+  expect(lightning.paymentUri("lnbc1testinvoice", "0.00002001")).toBe("lightning:lnbc1testinvoice");
+  expect("receiver" in lightning).toBe(false);
+  expect("createPayment" in lightning).toBe(false);
 });

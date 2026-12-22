@@ -1,0 +1,30 @@
+---
+- name: Find the selected website's JavaScript and CSS
+  ansible.builtin.find:
+    paths: "{{ nullsink_web_expected_root }}/"
+    recurse: true
+    file_type: file
+    patterns: ['*.js', '*.css']
+  register: nullsink_web_assets
+
+- name: Select documents and browser code for exact HTTP checks
+  ansible.builtin.set_fact:
+    nullsink_web_http_files: "{{ ['index.html', 'fund/index.html'] + (nullsink_web_assets.files | map(attribute='path') | map('relpath', nullsink_web_expected_root) | list) }}"
+
+- name: Compare each served file with the selected release
+  ansible.builtin.command:
+    argv:
+      - bash
+      - -c
+      - >-
+        set -euo pipefail;
+        curl --fail --silent --show-error --connect-timeout 5 --max-time 20
+        --noproxy '*' --resolve "$1" "$2" -o "$3";
+        cmp -- "$3" "$4"
+      - web-probe
+      - "{{ nullsink_web_probe_resolve }}"
+      - "{{ nullsink_web_probe_url }}{{ '/' if item == 'index.html' else ('/fund/' if item == 'fund/index.html' else '/' ~ (item | urlencode)) }}"
+      - "{{ nullsink_web_candidate.path }}/response"
+      - "{{ nullsink_web_expected_root }}/{{ item }}"
+  loop: "{{ nullsink_web_http_files }}"
+  changed_when: false

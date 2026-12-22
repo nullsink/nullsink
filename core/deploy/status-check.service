@@ -8,7 +8,8 @@ OnFailure=status-alert@%n.service
 
 [Service]
 Type=oneshot
-# The root monitor needs payments' watch-only RPC settings plus its own alert/control settings. It never loads
+# The root monitor needs payments' rail settings plus its own alert/control settings. Lightning monitoring
+# reads only sanitized payments journal markers; it never opens the LND macaroon or calls LND. It never loads
 # provider keys. `-` keeps a fresh, not-yet-configured box a log-only no-op rather than a unit-load failure.
 EnvironmentFile=-/etc/nullsink-payments.env
 EnvironmentFile=-/etc/nullsink-monitor.env

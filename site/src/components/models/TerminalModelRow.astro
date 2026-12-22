@@ -1,0 +1,60 @@
+---
+import type { CatalogModel, CatalogProvider } from "../../lib/models/catalog";
+import { formatContextBoundary, formatModelPrice } from "../../lib/models/catalog";
+import TerminalRate from "./TerminalRate.astro";
+
+interface Props {
+  model: CatalogModel;
+  provider: CatalogProvider;
+  includesOneHour: boolean;
+}
+
+const { model, provider, includesOneHour } = Astro.props;
+const executionLabel = provider.trust === "sealed" ? "TEE-hosted" : "Model provider API";
+const weightsLabel = provider.source === "open-weight" ? "Open-weight models" : "Proprietary models";
+const search = [
+  model.id,
+  provider.id,
+  provider.label,
+  executionLabel,
+  weightsLabel,
+  ...provider.routes,
+].join(" ").toLocaleLowerCase();
+const baseContextBoundary = model.tiers[0]
+  ? formatContextBoundary(model.tiers[0].minTotalInputTokens)
+  : null;
+---
+
+<tbody data-model-row data-model-id={model.id} data-provider={provider.id} data-search={search}>
+  <tr>
+    <th scope="row">
+      <div class:list={["model-cell", baseContextBoundary && "model-cell--tiered"]}>
+        <code data-model-code>{model.id}</code>
+        {baseContextBoundary && (
+          <small class="base-rate-label">Short context · ≤ {baseContextBoundary} input</small>
+        )}
+        <button class="copy-model" type="button" aria-label={`Copy model ID ${model.id}`} data-copy-model={model.id} hidden>Copy</button>
+      </div>
+    </th>
+    <td>{formatModelPrice(model.input)}</td>
+    <td>{formatModelPrice(model.output)}</td>
+    <td><TerminalRate value={model.cacheRead} /></td>
+    <td><TerminalRate value={model.cacheWrite} /></td>
+    {includesOneHour && <td><TerminalRate value={model.cacheWrite1h} /></td>}
+  </tr>
+  {model.tiers.map((tier) => (
+    <tr class="context-tier-row">
+      <th scope="row">
+        <span class="sr-only">{model.id} rate at </span>
+        <span class="context-tier-label">
+          Long context · &gt; {formatContextBoundary(tier.minTotalInputTokens)} input
+        </span>
+      </th>
+      <td>{formatModelPrice(tier.input)}</td>
+      <td>{formatModelPrice(tier.output)}</td>
+      <td><TerminalRate value={tier.cacheRead} /></td>
+      <td><TerminalRate value={tier.cacheWrite} /></td>
+      {includesOneHour && <td><TerminalRate value={tier.cacheWrite1h} /></td>}
+    </tr>
+  ))}
+</tbody>

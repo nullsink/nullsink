@@ -38,12 +38,33 @@
 //                          orthogonal to the reported/estimated/refunded settlement evidence above
 //       bufferedInputFloor buffered HTTP received 2xx headers, then its body broke; caller got 502 and paid
 //                          the conservative input floor (count + microdollars)
+//   streamPartial.* — aggregate detail for the existing servedPartial outcome, not every incomplete response.
+//     Cause and evidence are separate totals: they cannot attribute estimated charges to a specific cause.
+//     client_cancel observes downstream cancellation, not intent. Evidence is reported usage or a local
+//     estimate (including input-only floors); microdollars are effective user charges, not provider losses.
+//   billingEvidence.* — confirmed settlements with reported or estimated usage, on EVERY buffered/stream
+//     termination path (including clean EOF). Counts include valid zero-cost usage; evidence-free refunds
+//     are excluded. Microdollars are effective charges after the hold clamp, not provider cost or loss.
+//     This overlaps the partial/failure details above and never adds a primary request outcome. Like all
+//     counters here it is windowed and in-memory, not a durable financial reconciliation record.
+//   sealedUsage — upstream dispatch attempts and the sealed subset of confirmed reported settlements.
+//     Dispatch and settlement can land in different windows. Micros are the actual debit after the hold clamp.
+//   anthropic.* — confirmed Anthropic settlements (including refunds) and effective user debit totals.
+//     Upfront refusal counts are mutually exclusive billed/free/unclassified outcomes; policyWarnings
+//     counts missing/malformed or unfamiliar category metadata once per settled refusal. These details
+//     never add a primary request outcome and retain no category strings or request identity.
 //   reject.*   — LOCAL shedding WE did, before/without an upstream call (our own limits, not the vendor):
 //       buy       /buy global rate-limit 429
 //       read      /balance + /order-status + /rails read-throttle 429
 //       orders    MAX_OPEN_ORDERS "busy_try_later" 503
-//   balance.*  — GET /balance outcomes, separated from the shared free-read throttle so an operator can
-//     distinguish balance-path health without learning why a caller checked it.
+//   auth.*     — customer credential rejections across inference + /balance (never provider keys).
+//       missing    no usable credential (401)
+//       unknown    token absent from the ledger, including never-funded keys (401)
+//       conflict   two different usable credentials (400); neither is looked up
+//     Detail counts overlap gate.auth and balance.unknown; do not add them to request totals.
+//     Routine INFO, with no tokens, hashes or other identities.
+//   balance.*  — GET /balance outcomes, separated from the shared free-read throttle. Conflicting
+//     credentials appear only in auth.conflict; the existing outcome counters retain their meanings.
 //       ok         a funded token's balance was returned
 //       unknown    missing/unrecognised token (401)
 //       throttled  the balance endpoint's share of reject.read
@@ -57,14 +78,17 @@
 //   gate.*     — metered requests REJECTED before we forwarded upstream (so NOT in `requests`/`served`). All
 //     client-caused + expected, so counter-only (no per-event log) and routine INFO — but a spike is visible
 //     (e.g. `gate:auth=5000` = an unauthenticated/bad-token flood the door shed cheaply). Emitted as `gate:*`.
-//       auth      401 — no token, or a token we don't recognise (incl. the openHold race-loss)
+//       auth      400/401 — conflicting, missing or unknown credentials (incl. the openHold race-loss)
 //       request   400/413 — the residual malformed-request kinds: invalid_json / max_tokens_required / payload_too_large
 //       model     400 — unsupported_model: client asked for a model we don't serve (demand/config signal; cf. upstream:notfound)
 //       premium   400 — a premium feature we don't price (inference_geo / server tools / web_search / service_tier / n>1) —
 //                       carved out of `request` because the demand for unsupported features is an operator/product signal
 //       funds     402 — insufficient_balance (pre-check or openHold race-loss)
+//   premium.*  — the first blocking feature of each gate.premium rejection, using fixed provider-authored
+//     labels only. Counts requests, not unique users or every option present; never records raw values.
+//     These detail counts sum to gate.premium and share its window/reset and routine INFO level.
 //   requests / served — metered traffic volume: `requests` = requests we FORWARDED upstream (post-gates);
-//     `served` = those we forwarded AND billed cleanly (a 2xx we metered actual usage on). served ≤ requests
+//     `served` = those we forwarded AND billed on clean completion (with reported OR estimated usage). served ≤ requests
 //     always; the gap is the forwarded requests that did NOT bill clean — upstream.* failures, relayed 4xx,
 //     and the streaming-success outcomes below (servedPartial + streamAborted + the bill.refundedInFull leak).
 //     Every forwarded request lands in exactly one of these, so they reconcile:
@@ -87,26 +111,47 @@
 //
 // All aggregate, no identity. More counters extend this the same way.
 
+import type { UpfrontRefusal, UsageEvidence } from "./cost/usage/types";
+import type { PremiumFeature } from "./providers/types";
+
 export type UpstreamKind = "throttle" | "server" | "auth" | "billing" | "timeout" | "unreachable" | "relayed4xx" | "notfound" | "other";
 export type RejectKind = "buy" | "read" | "orders";
 export type BillKind = "refundedInFull" | "holdExceeded";
 export type GateKind = "auth" | "request" | "model" | "premium" | "funds";
+export type AuthKind = "missing" | "unknown" | "conflict";
 export type BalanceKind = "ok" | "unknown" | "throttled" | "error";
 export type CreditKind = "enqueued" | "acked" | "alreadyApplied" | "blocked";
 export type FailureKind = "streamReported" | "streamEstimated" | "streamRefunded" | "streamTimeout" | "bufferedInputFloor";
-type ChargedFailure = { count: number; micros: number };
+const sealedRefundReasons = ["missing_report", "invalid_report", "client_cancel", "upstream_error", "timeout", "shutdown", "gateway_reroute"] as const;
+export type SealedRefundReason = typeof sealedRefundReasons[number];
+export type StreamPartialCause = "client_cancel" | "deadline" | "shutdown_drain" | "upstream_error" | "upstream_timeout";
+type ChargedUsage = { count: number; micros: number };
+type AnthropicMetrics = {
+  settled: ChargedUsage;
+  upfrontRefusals: Record<UpfrontRefusal["billing"], number>;
+  policyWarnings: number;
+};
 type FailureMetrics = {
-  streamReported: ChargedFailure;
-  streamEstimated: ChargedFailure;
+  streamReported: ChargedUsage;
+  streamEstimated: ChargedUsage;
   streamRefunded: number;
   streamTimeout: number;
-  bufferedInputFloor: ChargedFailure;
+  bufferedInputFloor: ChargedUsage;
+};
+type StreamPartialMetrics = {
+  cause: Record<StreamPartialCause, number>;
+  evidence: Record<UsageEvidence, ChargedUsage>;
 };
 
 const upstream = { throttle: 0, server: 0, auth: 0, billing: 0, timeout: 0, unreachable: 0, relayed4xx: 0, notfound: 0, other: 0 };
 const reject = { buy: 0, read: 0, orders: 0 };
 const bill = { refundedInFull: 0, holdExceeded: 0 };
 const gate = { auth: 0, request: 0, model: 0, premium: 0, funds: 0 }; // metered requests shed at a pre-forward gate (NOT in requests/served)
+let premium: Partial<Record<PremiumFeature, number>> = {};
+const sealedUsage = { dispatched: 0, reported: { count: 0, micros: 0 } };
+let sealedRefunds: Partial<Record<SealedRefundReason, number>> = {};
+let sealedDuplicateTrailerPairs = 0;
+const auth = { missing: 0, unknown: 0, conflict: 0 };
 const balance = { ok: 0, unknown: 0, throttled: 0, error: 0 };
 const credit = { enqueued: 0, acked: 0, alreadyApplied: 0, blocked: 0 };
 const failure: FailureMetrics = {
@@ -116,8 +161,24 @@ const failure: FailureMetrics = {
   streamTimeout: 0,
   bufferedInputFloor: { count: 0, micros: 0 },
 };
+const streamPartial: StreamPartialMetrics = {
+  cause: { client_cancel: 0, deadline: 0, shutdown_drain: 0, upstream_error: 0, upstream_timeout: 0 },
+  evidence: {
+    reported: { count: 0, micros: 0 },
+    estimated: { count: 0, micros: 0 },
+  },
+};
+const billingEvidence: Record<UsageEvidence, ChargedUsage> = {
+  reported: { count: 0, micros: 0 },
+  estimated: { count: 0, micros: 0 },
+};
+const anthropic: AnthropicMetrics = {
+  settled: { count: 0, micros: 0 },
+  upfrontRefusals: { billed: 0, free: 0, unclassified: 0 },
+  policyWarnings: 0,
+};
 let requests = 0; // metered requests forwarded upstream (post-gates)
-let served = 0; // of those, the ones we billed cleanly (a 2xx we metered actual usage on)
+let served = 0; // of those, clean completions billed with reported or estimated usage
 let servedPartial = 0; // streamed, non-clean termination → billed evidenced usage/estimate or input floor
 let streamAborted = 0; // streamed 2xx failed upstream with no usage evidence, or drained before usage → refunded
 let peakStreams = 0;
@@ -143,9 +204,56 @@ export function recordBill(kind: BillKind): void {
   bill[kind] += 1;
 }
 
+export function recordSealedDispatch(): void {
+  sealedUsage.dispatched++;
+}
+
+// A confirmed sealed receipt contributes to both the sealed subset and the shared billing total.
+export function recordSealedReported(debit: number): void {
+  sealedUsage.reported.count++;
+  sealedUsage.reported.micros += Math.max(0, debit);
+  recordBillingEvidence("reported", debit);
+}
+
+// A sealed hold was released without a usable report. Count only after the ledger confirms the release.
+export function recordSealedRefund(reason: SealedRefundReason): void {
+  sealedRefunds[reason] = (sealedRefunds[reason] ?? 0) + 1;
+}
+
+// One confirmed settlement backed by a receipt repeated in two identical trailers.
+export function recordSealedDuplicateTrailerPair(): void {
+  sealedDuplicateTrailerPairs++;
+}
+
+// Called once after the ledger confirms settlement, with the actual hold-clamped debit. A zero-cost
+// usage report/estimate remains evidence; a refund without usage does not call this function.
+export function recordBillingEvidence(evidence: UsageEvidence, micros: number): void {
+  billingEvidence[evidence].count += 1;
+  billingEvidence[evidence].micros += Math.max(0, micros);
+}
+
+// Called once after an Anthropic ledger settlement succeeds, including zero-cost refunds. The caller
+// supplies the effective hold-clamped debit; category classification happens in the usage adapter.
+export function recordAnthropicSettlement(micros: number, refusal?: UpfrontRefusal): void {
+  anthropic.settled.count += 1;
+  anthropic.settled.micros += Math.max(0, micros);
+  if (!refusal) return;
+  anthropic.upfrontRefusals[refusal.billing] += 1;
+  if (refusal.billing === "unclassified" || refusal.policyWarning) anthropic.policyWarnings += 1;
+}
+
 // One metered request REJECTED at a pre-forward gate (handler.ts denyApi sites). Client-caused + counter-only.
-export function recordGate(kind: GateKind): void {
+export function recordGate(kind: Exclude<GateKind, "premium">): void {
   gate[kind] += 1;
+}
+
+export function recordPremiumReject(feature: PremiumFeature): void {
+  gate.premium += 1;
+  premium[feature] = (premium[feature] ?? 0) + 1;
+}
+
+export function recordAuth(kind: AuthKind): void {
+  auth[kind] += 1;
 }
 
 export function recordBalance(kind: BalanceKind): void {
@@ -173,14 +281,19 @@ export function recordRequest(): void {
   requests += 1;
 }
 
-// One forwarded request we billed cleanly: a 2xx we metered actual usage on (handler.ts, buffered + streaming).
+// One clean completion with billable usage, whether reported or estimated (handler.ts, buffered + streaming).
 export function recordServed(): void {
   served += 1;
 }
 
 // One non-clean stream billed from evidenced usage, a conservative visible-work estimate, or an input floor.
-export function recordServedPartial(): void {
+// Update the primary outcome and both detail marginals atomically so each detail family always reconciles to
+// servedPartial. `micros` is the effective debit after the hold clamp, never the pre-clamp requested cost.
+export function recordServedPartial(cause: StreamPartialCause, evidence: UsageEvidence, micros: number): void {
   servedPartial += 1;
+  streamPartial.cause[cause] += 1;
+  streamPartial.evidence[evidence].count += 1;
+  streamPartial.evidence[evidence].micros += Math.max(0, micros);
 }
 
 // One upstream-failed stream with no usage evidence, or shutdown drain before usage, refunded in full.
@@ -213,9 +326,17 @@ export type MetricsSnapshot = {
   reject: { buy: number; read: number; orders: number };
   bill: { refundedInFull: number; holdExceeded: number };
   gate: { auth: number; request: number; model: number; premium: number; funds: number };
+  premium: Partial<Record<PremiumFeature, number>>;
+  sealedUsage: { dispatched: number; reported: ChargedUsage };
+  sealedRefunds: Partial<Record<SealedRefundReason, number>>;
+  sealedDuplicateTrailerPairs: number;
+  auth: Record<AuthKind, number>;
   balance: { ok: number; unknown: number; throttled: number; error: number };
   credit: { enqueued: number; acked: number; alreadyApplied: number; blocked: number };
   failure: FailureMetrics;
+  streamPartial: StreamPartialMetrics;
+  billingEvidence: Record<UsageEvidence, ChargedUsage>;
+  anthropic: AnthropicMetrics;
   requests: number;
   served: number;
   servedPartial: number;
@@ -232,14 +353,33 @@ export type MetricsSnapshot = {
 // mutate the live counters.
 export function snapshot(): MetricsSnapshot {
   return {
-    upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate },
-    balance: { ...balance }, credit: { ...credit },
+    upstream: { ...upstream }, reject: { ...reject }, bill: { ...bill }, gate: { ...gate }, premium: { ...premium },
+    sealedUsage: { dispatched: sealedUsage.dispatched, reported: { ...sealedUsage.reported } },
+    sealedRefunds: { ...sealedRefunds },
+    sealedDuplicateTrailerPairs,
+    auth: { ...auth }, balance: { ...balance }, credit: { ...credit },
     failure: {
       streamReported: { ...failure.streamReported },
       streamEstimated: { ...failure.streamEstimated },
       streamRefunded: failure.streamRefunded,
       streamTimeout: failure.streamTimeout,
       bufferedInputFloor: { ...failure.bufferedInputFloor },
+    },
+    streamPartial: {
+      cause: { ...streamPartial.cause },
+      evidence: {
+        reported: { ...streamPartial.evidence.reported },
+        estimated: { ...streamPartial.evidence.estimated },
+      },
+    },
+    billingEvidence: {
+      reported: { ...billingEvidence.reported },
+      estimated: { ...billingEvidence.estimated },
+    },
+    anthropic: {
+      settled: { ...anthropic.settled },
+      upfrontRefusals: { ...anthropic.upfrontRefusals },
+      policyWarnings: anthropic.policyWarnings,
     },
     requests, served, servedPartial, streamAborted,
     peakStreams, peakOpenOrders, peakOutbox, maxOutboxAgeMs, recoveredHolds, windowStart,
@@ -257,6 +397,7 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   const problems: string[] = [];
   if (m.bill.refundedInFull) problems.push(`bill:refunded=${m.bill.refundedInFull}`);
   if (m.bill.holdExceeded) problems.push(`bill:holdexceeded=${m.bill.holdExceeded}`);
+  if (m.anthropic.policyWarnings) problems.push(`refusal:policy-warning=${m.anthropic.policyWarnings}`);
   if (m.upstream.throttle) problems.push(`upstream:throttle=${m.upstream.throttle}`);
   if (m.upstream.server) problems.push(`upstream:5xx=${m.upstream.server}`);
   if (m.upstream.auth) problems.push(`upstream:auth=${m.upstream.auth}`);
@@ -272,12 +413,48 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   // Routine heartbeat: any window that forwarded metered traffic emits `served=N req=M`, so a drop to
   // served=0 (the box up but serving nothing) is visible in the journal, not just inferable from silence.
   const routine: string[] = [];
+  if (m.sealedUsage.dispatched) routine.push(`sealed:dispatched=${m.sealedUsage.dispatched}`);
+  if (m.sealedUsage.reported.count) routine.push(
+    `sealed:reported=${m.sealedUsage.reported.count}`,
+    `sealed:debited-microusd=${m.sealedUsage.reported.micros}`,
+  );
+  if (m.sealedDuplicateTrailerPairs) routine.push(`sealed-trailer:duplicate-pair=${m.sealedDuplicateTrailerPairs}`);
+  for (const reason of sealedRefundReasons) {
+    const count = m.sealedRefunds[reason];
+    if (count) routine.push(`sealed-refund:${reason}=${count}`);
+  }
   if (m.requests) routine.push(`served=${m.served}`, `req=${m.requests}`);
   // The streamed-success outcomes that aren't a clean bill, itemizing their slice of the served↔req gap. Both
   // are routine: a partial is real bounded billing, an abort is a refund — neither is an operator problem (the
   // streamed money LEAK is bill:refunded, in the problem segment above).
   if (m.servedPartial) routine.push(`stream:partial=${m.servedPartial}`);
   if (m.streamAborted) routine.push(`stream:aborted=${m.streamAborted}`);
+  if (m.streamPartial.cause.client_cancel) routine.push(`partial:cause-client=${m.streamPartial.cause.client_cancel}`);
+  if (m.streamPartial.cause.deadline) routine.push(`partial:cause-deadline=${m.streamPartial.cause.deadline}`);
+  if (m.streamPartial.cause.shutdown_drain) routine.push(`partial:cause-drain=${m.streamPartial.cause.shutdown_drain}`);
+  if (m.streamPartial.cause.upstream_error) routine.push(`partial:cause-upstream=${m.streamPartial.cause.upstream_error}`);
+  if (m.streamPartial.cause.upstream_timeout) routine.push(`partial:cause-timeout=${m.streamPartial.cause.upstream_timeout}`);
+  const evidence = (
+    key: UsageEvidence,
+    value: ChargedUsage,
+  ) => {
+    if (!value.count) return;
+    routine.push(`partial:evidence-${key}=${value.count}`, `partial:evidence-${key}-microusd=${value.micros}`);
+  };
+  evidence("reported", m.streamPartial.evidence.reported);
+  evidence("estimated", m.streamPartial.evidence.estimated);
+  for (const key of ["reported", "estimated"] as const) {
+    const value = m.billingEvidence[key];
+    if (value.count) routine.push(`bill:evidence-${key}=${value.count}`, `bill:evidence-${key}-microusd=${value.micros}`);
+  }
+  if (m.anthropic.settled.count) routine.push(
+    `anthropic:settled=${m.anthropic.settled.count}`,
+    `anthropic:debited-microusd=${m.anthropic.settled.micros}`,
+  );
+  for (const key of ["billed", "free", "unclassified"] as const) {
+    const count = m.anthropic.upfrontRefusals[key];
+    if (count) routine.push(`refusal:${key}=${count}`);
+  }
   // Detail-only accepted-failure telemetry. It lets us measure whether a more elaborate reconciliation
   // architecture is warranted without creating per-request state or changing the primary req identity.
   if (m.failure.streamTimeout) routine.push(`failure:stream-timeout=${m.failure.streamTimeout}`);
@@ -305,7 +482,13 @@ export function formatMetricsLine(m: MetricsSnapshot, nowMs: number): { level: "
   if (m.gate.request) routine.push(`gate:request=${m.gate.request}`);
   if (m.gate.model) routine.push(`gate:model=${m.gate.model}`); // client asked for a model we don't serve
   if (m.gate.premium) routine.push(`gate:premium=${m.gate.premium}`); // demand for a premium feature we don't price
+  for (const [feature, count] of Object.entries(m.premium).sort(([a], [b]) => a.localeCompare(b))) {
+    if (count) routine.push(`premium:${feature}=${count}`);
+  }
   if (m.gate.funds) routine.push(`gate:funds=${m.gate.funds}`);
+  if (m.auth.missing) routine.push(`auth:missing=${m.auth.missing}`);
+  if (m.auth.unknown) routine.push(`auth:unknown=${m.auth.unknown}`);
+  if (m.auth.conflict) routine.push(`auth:conflict=${m.auth.conflict}`);
   if (m.balance.ok) routine.push(`balance:ok=${m.balance.ok}`);
   if (m.balance.unknown) routine.push(`balance:unknown=${m.balance.unknown}`);
   if (m.balance.throttled) routine.push(`balance:throttled=${m.balance.throttled}`);
@@ -332,6 +515,11 @@ export function reset(nowMs: number): void {
   reject.buy = reject.read = reject.orders = 0;
   bill.refundedInFull = bill.holdExceeded = 0;
   gate.auth = gate.request = gate.model = gate.premium = gate.funds = 0;
+  premium = {};
+  sealedUsage.dispatched = sealedUsage.reported.count = sealedUsage.reported.micros = 0;
+  sealedRefunds = {};
+  sealedDuplicateTrailerPairs = 0;
+  auth.missing = auth.unknown = auth.conflict = 0;
   balance.ok = balance.unknown = balance.throttled = balance.error = 0;
   credit.enqueued = credit.acked = credit.alreadyApplied = credit.blocked = 0;
   failure.streamReported.count = failure.streamReported.micros = 0;
@@ -339,6 +527,14 @@ export function reset(nowMs: number): void {
   failure.streamRefunded = 0;
   failure.streamTimeout = 0;
   failure.bufferedInputFloor.count = failure.bufferedInputFloor.micros = 0;
+  streamPartial.cause.client_cancel = streamPartial.cause.deadline = streamPartial.cause.shutdown_drain = streamPartial.cause.upstream_error = streamPartial.cause.upstream_timeout = 0;
+  streamPartial.evidence.reported.count = streamPartial.evidence.reported.micros = 0;
+  streamPartial.evidence.estimated.count = streamPartial.evidence.estimated.micros = 0;
+  billingEvidence.reported.count = billingEvidence.reported.micros = 0;
+  billingEvidence.estimated.count = billingEvidence.estimated.micros = 0;
+  anthropic.settled.count = anthropic.settled.micros = 0;
+  anthropic.upfrontRefusals.billed = anthropic.upfrontRefusals.free = anthropic.upfrontRefusals.unclassified = 0;
+  anthropic.policyWarnings = 0;
   requests = 0;
   served = 0;
   servedPartial = 0;

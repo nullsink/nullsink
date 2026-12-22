@@ -59,8 +59,12 @@ export const INTENTIONAL_PROXY_ONLY_RUNTIME = new Set([
   "providers/anthropic.ts",
   "providers/index.ts",
   "providers/openai.ts",
+  "providers/output-cap.ts",
   "providers/tinfoil.ts",
   "proxy.ts",
+  "sealed-gateway.ts",
+  "sealed-pricing.ts",
+  "sealed-tinfoil.ts",
   "shutdown.ts",
 ]);
 
@@ -76,10 +80,13 @@ export const INTENTIONAL_PAYMENTS_ONLY_RUNTIME = new Set([
   "ledger/settle.ts",
   "payments-handler.ts",
   "payments.ts",
+  "lightning-payments.ts",
   "pricing-config.ts",
   "rails/bitcoin.ts",
   "rails/catalog.ts",
   "rails/index.ts",
+  "rails/lightning.ts",
+  "rails/lnd.ts",
   "rails/monero.ts",
   "rails/rate.ts",
   "rails/units.ts",
@@ -95,6 +102,8 @@ export const INTENTIONAL_LEDGER_ONLY_RUNTIME = new Set([
 // Source modules intentionally absent from all three service binaries. Type-only contracts erase at runtime;
 // the others serve local tools or the browser client. Exactness prevents stale exemptions.
 export const INTENTIONAL_NON_SERVICE_MODULES = new Set([
+  "contracts/public-api.ts",
+  "cost/catalog-projection.ts",
   "providers/types.ts",
   "rails/types.ts",
   "ledger/financials.ts",

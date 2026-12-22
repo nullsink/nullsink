@@ -52,6 +52,9 @@ CREDIT_SOCK="${CREDIT_SOCK:-/run/nullsink-credit/credit.sock}"
 PROXY_HEALTHZ="${PROXY_HEALTHZ_URL:-http://127.0.0.1:8080/healthz}"
 PAYMENTS_HEALTHZ="${PAYMENTS_HEALTHZ_URL:-http://127.0.0.1:8081/healthz}"
 LOG_WINDOW="${LOG_WINDOW:-15 min ago}"         # journal lookback for the error greps (a bit over the 10m tick)
+# Refusal aggregates flush hourly by default; cover that interval plus 5 min slack so ongoing warnings
+# don't falsely recover between flushes. Increase this if METRICS_FLUSH_MS is configured above 60 min.
+REFUSAL_LOG_WINDOW="${REFUSAL_LOG_WINDOW:-65 min ago}"
 BACKUP_DIR="${BACKUP_DIR:-${DB_DIR:+$DB_DIR/backups}}"
 BACKUP_DIR="${BACKUP_DIR:-/var/lib/nullsink-backup}" # where backup.sh writes artifacts
 BACKUP_MAX_AGE_H="${BACKUP_MAX_AGE_H:-6}"      # four-hour timer + up to 15m jitter; leaves headroom for a slow run
@@ -232,6 +235,12 @@ if systemctl is-active --quiet "$PROXY_UNIT" 2>/dev/null; then
   if grep -qiE 'refunded in full|exceeded hold' <<<"$jlog"; then
     warn "BILLING anomaly in the last ${LOG_WINDOW% ago} — a request was served-but-unbilled or priced above its hold; see the '[bill]' journal lines and reconcile"
   else ok "no billing anomalies (${LOG_WINDOW% ago})"; fi
+  # Periodic aggregate metadata warning, not proof of a billing loss or customer wrongdoing. Normal free
+  # refusals are expected; only an unfamiliar/malformed policy signal needs operator review.
+  refusal_jlog="$(journalctl -u "$PROXY_UNIT" --since "$REFUSAL_LOG_WINDOW" --no-pager 2>/dev/null)"
+  if grep -qE '(^|[[:space:]])refusal:policy-warning=[1-9][0-9]*([[:space:]]|$)' <<<"$refusal_jlog"; then
+    warn "Anthropic refusal metadata needs review (${REFUSAL_LOG_WINDOW% ago}) — inspect aggregate metrics and provider billing policy"
+  else ok "no Anthropic refusal metadata warnings (${REFUSAL_LOG_WINDOW% ago})"; fi
 fi
 
 # --- 3c. recent PAYMENTS journal: /buy down, deposit detection down, and credits not crossing to the ledger.
@@ -248,6 +257,17 @@ if systemctl is-active --quiet "$PAYMENTS_UNIT" 2>/dev/null; then
   if grep -qiE 'POLL BLIND' <<<"$jlog"; then
     warn "POLL BLIND in the last ${LOG_WINDOW% ago} — a rail's deposit detection is DOWN (the APP can't reach its node/wallet); a confirmed deposit will NOT credit until it recovers. See the 'POLL BLIND' journal lines."
   else ok "poller healthy (no POLL BLIND, ${LOG_WINDOW% ago})"; fi
+  if grep -q 'MONERO CLEANUP PAUSED:' <<<"$jlog"; then
+    warn "MONERO CLEANUP PAUSED: check wallet synchronization and the monitor checkpoint"
+  fi
+  # The invoice worker repeats actionable markers once a minute. Transition-only messages would fall out
+  # of this lookback during a persistent fault. Print fixed flags, never invoices, hashes or node balances.
+  if grep -q 'LIGHTNING UNAVAILABLE:' <<<"$jlog"; then
+    warn "LIGHTNING UNAVAILABLE in the last ${LOG_WINDOW% ago} — inspect the payments journal for receiver/capacity trouble; retain issued invoices"
+  else ok "no Lightning receiver/capacity alert (${LOG_WINDOW% ago})"; fi
+  if grep -q 'LIGHTNING UNRESOLVED:' <<<"$jlog"; then
+    warn "LIGHTNING UNRESOLVED in the last ${LOG_WINDOW% ago} — an invoice remains unresolved after 30 minutes; investigate, never age-delete"
+  else ok "no overdue Lightning invoice alert (${LOG_WINDOW% ago})"; fi
   # The credit crossing. A confirmed deposit is settled into pending.db's durable outbox and then delivered to
   # the balance ledger over the credit socket. If that socket is wedged (ledger down, stale socket, wire-version
   # skew after a half-applied deploy), the customer has PAID and holds no credit — yet both /healthz probes
@@ -257,6 +277,51 @@ if systemctl is-active --quiet "$PAYMENTS_UNIT" 2>/dev/null; then
     warn "CREDIT OUTBOX STALLED in the last ${LOG_WINDOW% ago} — PAID credits are not reaching the balance ledger (credit socket wedged / $LEDGER_UNIT down / wire-version skew). Customers have paid and hold nothing. Check: systemctl status $LEDGER_UNIT; ls -l /run/nullsink-credit/credit.sock"
   else ok "credit outbox draining (no CREDIT OUTBOX STALLED, ${LOG_WINDOW% ago})"; fi
 fi
+
+# Only a complete, synchronized get_info may authorize address cleanup. Keep the
+# node endpoint in the monitor. Publish only the network, height and probe times.
+publish_monero_tip() {
+  python3 -I -c '
+import json, os, sys, tempfile
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError()
+    return dict(pairs)
+
+data = json.load(sys.stdin, object_pairs_hook=unique)
+r = data["result"]
+h = r["height"]
+if (data["jsonrpc"] != "2.0" or data["id"] != "0" or "error" in data or
+    r["status"] != "OK" or r["synchronized"] is not True or r["offline"] is not False or
+    r["untrusted"] is not False or r["nettype"] != sys.argv[2] or r["busy_syncing"] is not False or
+    type(h) is not int or not 0 < h < 2**53 or type(r["target_height"]) is not int or
+    not 0 <= r["target_height"] <= h):
+    sys.exit(1)
+
+# The first observation establishes a baseline. A higher tip covers the previous
+# observation time. A stopped daemon cannot advance the cutoff by repeating itself.
+path = "/run/nullsink-monero-tip"
+now = int(sys.argv[1]) * 1000
+cutoff = None
+try:
+    with open(path) as previous:
+        last = json.load(previous)
+    if last["network"] != sys.argv[2] or h < last["height"] or now < last["observedAt"]:
+        sys.exit(1)
+    if h == last["height"] or now == last["observedAt"]:
+        print(h)
+        sys.exit(0)
+    cutoff = last["observedAt"]
+except FileNotFoundError:
+    pass
+with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), mode="w", delete=False) as f:
+    json.dump(dict(network=sys.argv[2], height=h, observedAt=now, cleanupThrough=cutoff), f)
+    os.fchmod(f.fileno(), 0o644)
+os.replace(f.name, path)
+print(h)
+' "$1" "$2" 2>/dev/null
+}
 
 # --- 4. buy rail (only when enabled) ---
 if systemctl is-enabled --quiet monero-wallet-rpc 2>/dev/null; then
@@ -275,7 +340,8 @@ if systemctl is-enabled --quiet monero-wallet-rpc 2>/dev/null; then
   if [ -n "$wallet_h" ]; then ok "wallet height $wallet_h"
   else warn "wallet-rpc unreachable or no height (get_height failed)"; fi
 
-  # remote node over Tor: get_info (stateless stall + fault isolation)
+  # Default to Tor. Only the explicit direct mode in the wallet configuration may bypass it.
+  unset MONERO_PROXY_ARG
   # shellcheck disable=SC1090
   [ -r "$NODE_ENV_FILE" ] && . "$NODE_ENV_FILE"
   if [ -z "${MONERO_NODE:-}" ]; then
@@ -283,25 +349,29 @@ if systemctl is-enabled --quiet monero-wallet-rpc 2>/dev/null; then
   else
     # Tor circuits flake (~1 in 5 ticks in practice), so a single attempt false-pages. Retry up to 3× with
     # distinct SOCKS credentials — Tor's IsolateSOCKSAuth (on by default) gives each attempt a fresh
-    # circuit — so only a genuinely down node/Tor warns. Stays stateless: all retries within this run.
-    node_resp="" node_h=""
+    # circuit. A failed Tor probe never switches to a direct connection.
+    node_h=""
+    network="${MONERO_NET_ARG:-mainnet}"
     for attempt in 1 2 3; do
-      node_resp="$(curl -sS --max-time "$RPC_TIMEOUT" --socks5-hostname "$TOR_SOCKS" \
-        --proxy-user "hc:circuit$attempt" \
+      transport=(--socks5-hostname "$TOR_SOCKS" --noproxy '' --proxy-user "hc:circuit$attempt")
+      if [[ "${MONERO_PROXY_ARG-default}" == "" && "$MONERO_NODE" != *.[oO][nN][iI][oO][nN]* ]]; then
+        transport=(--noproxy '*')
+      fi
+      observed_at="$(date +%s)"
+      if node_resp="$(curl -q -fsS --max-time "$RPC_TIMEOUT" "${transport[@]}" \
+        --max-filesize 65536 -w '%{http_code}' \
         "http://$MONERO_NODE/json_rpc" -H 'content-type: application/json' \
-        -d '{"jsonrpc":"2.0","id":"0","method":"get_info"}' 2>/dev/null)"
-      node_h="$(jnum "$node_resp" height)"
-      [ -n "$node_h" ] && break
+        -d '{"jsonrpc":"2.0","id":"0","method":"get_info"}' 2>/dev/null)" &&
+        [[ "$node_resp" == *200 ]] &&
+        node_h="$(publish_monero_tip "$observed_at" "${network#--}" <<<"${node_resp%200}")"; then
+        break
+      fi
       sleep 5
     done
     if [ -z "$node_h" ]; then
-      warn "node unreachable over Tor (get_info failed) — node or Tor is down"
+      warn "Monero node unreachable, unsynchronized or unable to publish a valid checkpoint (check node transport and python3)"
     else
-      if grep -q '"synchronized" *: *true' <<<"$node_resp"; then
-        ok "node height $node_h synchronized"
-      else
-        warn "node height $node_h NOT synchronized (still catching up)"
-      fi
+      ok "node height $node_h synchronized"
       if [ -n "${wallet_h:-}" ]; then
         if [ "$wallet_h" -ge "$((node_h - LAG_BLOCKS))" ]; then ok "wallet in sync with node (lag $((node_h - wallet_h)))"
         else warn "wallet STALLED: $((node_h - wallet_h)) blocks behind node — deposits won't credit"; fi
@@ -309,7 +379,11 @@ if systemctl is-enabled --quiet monero-wallet-rpc 2>/dev/null; then
     fi
   fi
 else
-  echo "skip buy rail (monero-wallet-rpc not enabled)"
+  rails="${PAY_RAILS:-${PAY_RAIL:-}}"
+  case ",${rails// /}," in
+    *,monero,*) warn "Monero enabled without monero-wallet-rpc monitoring; cleanup will pause" ;;
+    *) echo "skip buy rail (monero-wallet-rpc not enabled)" ;;
+  esac
 fi
 
 # --- 4b. Bitcoin buy rail (only when the rail is active): pruned node synced + the watch-only wallet

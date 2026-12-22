@@ -14,6 +14,8 @@ import { makeLedgerSocketClient, type FatalLedgerError } from "./ledger/client";
 import { byteBoundHold, makeCountTokensHold, ANTHROPIC_COUNT_OMIT, OPENAI_COUNT_OMIT } from "./hold";
 import { makeTokenBucket } from "./ratelimit";
 import { drainInflight } from "./shutdown";
+import { makeSealedChat } from "./sealed-tinfoil";
+import { makeSealedGateway } from "./sealed-gateway";
 import { numEnv } from "./env";
 import * as log from "./log";
 import * as metrics from "./metrics";
@@ -38,7 +40,7 @@ const STREAM_SETTLE_DEADLINE_MS = numEnv("STREAM_SETTLE_DEADLINE_MS", UPSTREAM_T
 // error. "byte" forces the deterministic no-extra-call bound. Either is sound.
 const HOLD_ESTIMATOR = process.env.HOLD_ESTIMATOR ?? "count_tokens";
 const COUNT_TOKENS_TIMEOUT_MS = numEnv("COUNT_TOKENS_TIMEOUT_MS", 10_000, 100, 600_000);
-// Fixed public body contract: Caddy and this direct-service backstop both enforce exactly 32 MiB.
+// Fixed public body contract: Caddy and the handler's bounded read both enforce exactly 32 MiB.
 // Keeping this non-configurable prevents an env override from silently disagreeing with the edge.
 const MAX_MESSAGES_BODY_BYTES = 32 * 1024 * 1024;
 // Output cap applied (and injected into the forwarded request) when a client OMITS one — so stock OpenAI clients
@@ -51,6 +53,10 @@ const DEFAULT_MAX_OUTPUT_TOKENS = numEnv("DEFAULT_MAX_OUTPUT_TOKENS", 0, 0, 1_00
 const READ_RATE_CAPACITY = numEnv("READ_RATE_CAPACITY", 60, 1, 1_000_000);
 const READ_RATE_REFILL_PER_MIN = numEnv("READ_RATE_REFILL_PER_MIN", 3000, 1, 60_000_000);
 const readRateLimit = makeTokenBucket({ capacity: READ_RATE_CAPACITY, refillPerSec: READ_RATE_REFILL_PER_MIN / 60 });
+
+// Validate timer settings before startSession() can retire a serving proxy and recover its holds.
+const METRICS_FLUSH_MS = numEnv("METRICS_FLUSH_MS", 60 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
+const SHUTDOWN_GRACE_MS = numEnv("SHUTDOWN_GRACE_MS", 25_000, 0, 50_000);
 
 // Anthropic provider — OPTIONAL and symmetric with the others: enabled iff ANTHROPIC_API_KEY is set, else its
 // /v1/messages endpoint 404s. At least one provider must be set (the boot guard below exits if none is).
@@ -98,6 +104,8 @@ const openaiDeps = OPENAI_API_KEY
 // /v1/chat/completions with OpenAI (the handler routes by model). Its input-token endpoint accepts the Chat
 // body and selects the tokenization fields itself, so the shared estimator needs no omit list.
 const TINFOIL_API_KEY = process.env.TINFOIL_API_KEY;
+const sealedOperatorHash = process.env.TINFOIL_SEALED_OPERATOR_KEY_HASH;
+const gatewayOperatorHash = process.env.TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH;
 const TINFOIL_BASE_URL = process.env.TINFOIL_BASE_URL ?? "https://inference.tinfoil.sh";
 const tinfoilDeps = TINFOIL_API_KEY
   ? {
@@ -129,28 +137,44 @@ const sessionId = randomUUID();
 const balances = makeLedgerSocketClient({
   path: LEDGER_SOCK,
   sessionId,
+  gateway: Boolean(gatewayOperatorHash),
   fatal(error: FatalLedgerError): never {
     log.error("ledger", error.message);
     process.exit(1);
   },
 });
-const session = await balances.startSession();
-if (session.recoveredHolds > 0) {
-  log.warn(
-    "boot",
-    `ledger recovered ${session.recoveredHolds} stranded hold(s), refunded ${session.recoveredMicros} µ$`,
-  );
+
+// Ordinary streams and sealed reservations share the shutdown drain.
+const inflight = new Set<(reason?: "drain") => Promise<void>>();
+const shutdownStarted = new AbortController();
+const sealedConfig = {
+  apiKey: TINFOIL_API_KEY ?? "",
+  maxBodyBytes: MAX_MESSAGES_BODY_BYTES,
+  timeoutMs: UPSTREAM_TIMEOUT_MS,
+  balances,
+  inflight,
+  shutdownSignal: shutdownStarted.signal,
+};
+function gatewayPilot(operatorKeyHash: string) {
+  const gateway = makeSealedGateway({
+    operatorKeyHash,
+    pickApiKey: process.env.TINFOIL_SEALED_GATEWAY_PICK === "1" ? TINFOIL_API_KEY : undefined,
+  });
+  return {
+    metadata: gateway.handleMetadata,
+    chat: makeSealedChat({ ...sealedConfig, operatorKeyHash, route: "gateway",
+      isReplica: gateway.isReplica, prepareReroute: gateway.prepareReroute }),
+  };
 }
 
-// Live streaming settlements. handler.ts registers each stream's settle() here for its lifetime and removes it
-// the moment billing finalizes. The shutdown handler drains this so a request still streaming at restart is
-// billed its metered partial (rest refunded) rather than left with the full hold debited.
-const inflight = new Set<(reason?: "drain") => Promise<void>>();
-
+// Validate the handler before taking over the ledger. Starting a session retires the serving proxy and
+// refunds its open holds, even if this process subsequently fails to boot.
 const handler = createProxyHandler({
   anthropic: anthropicDeps,
   openai: openaiDeps,
   tinfoil: tinfoilDeps,
+  sealedChat: sealedOperatorHash ? makeSealedChat({ ...sealedConfig, operatorKeyHash: sealedOperatorHash }) : undefined,
+  sealedGateway: gatewayOperatorHash ? gatewayPilot(gatewayOperatorHash) : undefined,
   upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
   streamSettleDeadlineMs: STREAM_SETTLE_DEADLINE_MS,
   maxMessagesBodyBytes: MAX_MESSAGES_BODY_BYTES,
@@ -161,13 +185,21 @@ const handler = createProxyHandler({
   inflight,
 });
 
+const session = await balances.startSession();
+if (session.recoveredHolds > 0) {
+  log.warn(
+    "boot",
+    `ledger recovered ${session.recoveredHolds} stranded hold(s), refunded ${session.recoveredMicros} µ$`,
+  );
+}
+
 const server = Bun.serve({
   port: PORT,
   hostname: HOST,
   idleTimeout: 0, // a long generation must not be cut while we await upstream
-  // Hard ceiling on request body size — a backstop for any request reaching the service directly (bypassing
-  // Caddy's edge cap). Bun enforces it on bytes actually read, so it also bounds chunked uploads.
-  maxRequestBodySize: MAX_MESSAGES_BODY_BYTES,
+  // Leave headroom for the handler to return a native JSON 413 before Bun's own empty 413/connection close
+  // wins. The bounded reader still stops at 32 MiB; this is a backstop, not a larger accepted body size.
+  maxRequestBodySize: MAX_MESSAGES_BODY_BYTES * 2,
   fetch: handler,
   error() {
     // This is Bun's last-resort handler: request logic normally catches and classifies every expected
@@ -183,7 +215,6 @@ log.info("boot", `nullsink-proxy ${BUILD_VERSION} → ${providerSummary} listeni
 
 // --- Metrics flush. Aggregate, identity-free counters emitted to one [metrics] journald line on a coarse
 // cadence, then the window resets. Only logged when something happened. Default hourly. ---
-const METRICS_FLUSH_MS = numEnv("METRICS_FLUSH_MS", 60 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
 metrics.reset(Date.now());
 if (session.recoveredHolds > 0) metrics.recordRecoveredHolds(session.recoveredHolds);
 function flushMetrics(): void {
@@ -197,11 +228,9 @@ const metricsTimer = setInterval(flushMetrics, METRICS_FLUSH_MS);
 // finish NATURALLY for a short grace. Any STREAM still live at the deadline is force-settled (metered partial
 // billed, rest refunded) before the hard close. SHUTDOWN_GRACE_MS MUST stay below the unit's TimeoutStopSec so we
 // always finish on our own terms, never by SIGKILL.
-const SHUTDOWN_GRACE_MS = numEnv("SHUTDOWN_GRACE_MS", 25_000, 0, 50_000);
-let shuttingDown = false;
 const shutdown = async () => {
-  if (shuttingDown) return; // a second signal must not re-enter the drain
-  shuttingDown = true;
+  if (shutdownStarted.signal.aborted) return; // a second signal must not re-enter the drain
+  shutdownStarted.abort(); // close sealed admission before taking the drain snapshot
   clearInterval(metricsTimer);
   const handlersReturned = server.stop(); // stop new connections; resolves when handlers return
   const { forceSettled } = await drainInflight({
@@ -213,7 +242,7 @@ const shutdown = async () => {
     onSettleError: (err) => log.error("shutdown", `force-settle of an in-flight stream threw (others unaffected): ${log.errMsg(err)}`),
   });
   if (forceSettled > 0)
-    log.warn("shutdown", `force-settled ${forceSettled} in-flight stream(s) at the drain deadline (metered partial billed, rest refunded)`);
+    log.warn("shutdown", `force-settled ${forceSettled} in-flight request(s) at the drain deadline`);
   flushMetrics();
   await server.stop(true); // hard-close anything still open
   process.exit(0);

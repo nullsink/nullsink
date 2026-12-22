@@ -1,8 +1,14 @@
 # Hoisted workspace deps — Bun installs a single root node_modules for all packages.
 node_modules
 
+# Verified CI tool download archives.
+.cache/linters/
+
 # Local agent working memory (notes, not project source).
 memory/
+
+# Local project working material and linked worktrees — never project source.
+.local/
 
 # OS / editor cruft.
 .DS_Store
@@ -13,5 +19,5 @@ memory/
 # Private operator notes (deploy runbooks, hardening, roadmap) — never part of the public repo.
 internal/
 
-# Per-package ignores (build artifacts, local DBs, .env, etc.) live in core/.gitignore
-# and client/.gitignore and still apply within their subtrees.
+# Per-package ignores (build artifacts, local DBs, .env, etc.) live in each active workspace's
+# `.gitignore` and still apply within that subtree.

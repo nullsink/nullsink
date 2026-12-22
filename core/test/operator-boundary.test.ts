@@ -31,13 +31,12 @@ test("the live database exception is limited to the two read-only views", () => 
 });
 
 test("release and deployment retain only the read-only nsk artifact", () => {
-  const release = readFileSync(`${ROOT}/.github/workflows/release.yml`, "utf8");
+  const release = readFileSync(`${ROOT}/.gitlab-ci.yml`, "utf8");
   const library = readFileSync(`${CORE}/deploy/lib.sh`, "utf8");
   const deploy = readFileSync(`${CORE}/deploy/deploy.sh`, "utf8");
 
   expect(release).toContain("nsk-linux-x64");
   expect(library).toContain("install_nsk()");
-  expect(deploy).toContain('if [ -x /usr/local/bin/nsk ]; then install_nsk "$REF"; fi');
+  expect(deploy).toContain('if [ -x "$NSK_WRAPPER_PATH" ]; then install_nsk "$REF"; fi');
   expect(existsSync(`${CORE}/deploy/install-nsk.sh`)).toBe(true);
-  expect(existsSync(`${CORE}/deploy/node-box-runbook.md`)).toBe(false);
 });

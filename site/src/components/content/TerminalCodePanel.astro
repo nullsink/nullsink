@@ -1,0 +1,29 @@
+---
+interface Props {
+  id: string;
+  label: string;
+  meta?: string;
+  code: string;
+  announcement?: string;
+}
+
+const { id, label, meta, code, announcement = "Copied code." } = Astro.props;
+---
+
+<article class="code-panel" aria-labelledby={`${id}-label`}>
+  <header class="code-panel__head">
+    <div><span id={`${id}-label`}>{label}</span>{meta && <code>{meta}</code>}</div>
+    <button
+      type="button"
+      data-copy-target={id}
+      data-copy-label="Copy"
+      data-copy-announcement={announcement}
+      aria-controls={id}
+      aria-label={`Copy ${label}`}
+      hidden
+    >Copy</button>
+  </header>
+  <div class="code-scroll" role="region" aria-label={`${label} code; scroll horizontally`} data-scroll-region>
+    <pre><code id={id}>{code}</code></pre>
+  </div>
+</article>

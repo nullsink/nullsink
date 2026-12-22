@@ -1,20 +1,21 @@
-// The one test that boots all THREE composition roots as REAL processes and drives both financial crossings
+// Boot all THREE composition roots as REAL processes and drive both financial crossings
 // end-to-end: payments credits the ledger, then the proxy opens and settles a metered request. The roots are
 // side-effectful wiring, no unit test imports them, and mutation testing skips them for that reason. A swapped port, a mismatched
 // CREDIT_SOCK default, or a store wired to the wrong side would pass every unit test, trust-domain-isolation, and
 // assert-trust-domains, and only surface at runtime. This catches exactly that class.
 //
-// Flow: seed one credit into pending.db's outbox; boot ledger (owns balances.db + both sockets), payments
-// (owns pending.db + sends credit), stateless proxy, and a deterministic fake provider; assert the credit crosses
-// exactly once and one proxy request settles to its exact usage. The rails never run: the credit is injected into
-// the outbox, so a dummy MONERO_WALLET_RPC (whose poll harmlessly fails) is all payments needs to boot.
+// Flow: boot all three services and hold a wallet poll open, then queue one credit in pending.db.
+// Assert the credit crosses while the wallet is blocked, and one proxy request settles to its exact usage.
 import { test, expect, afterEach } from "bun:test";
 import { openOrderStore } from "../src/ledger/orders";
 import { hashToken } from "../src/ledger/hash";
+import { openDb } from "../src/ledger/db";
+import { makeLedgerSocketClient } from "../src/ledger/client";
+import { serveLedgerSocket } from "../src/ledger/server";
 import { priceUsage } from "../src/cost";
 import { Database } from "bun:sqlite";
 import { fileURLToPath } from "node:url";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import type { Subprocess } from "bun";
 
 const PROXY = fileURLToPath(new URL("../src/proxy.ts", import.meta.url));
@@ -39,7 +40,9 @@ function freePortPair(): [number, number] {
 const procs: Subprocess[] = [];
 const servers: Array<{ stop(force?: boolean): void | Promise<void> }> = [];
 let dir = "";
+let releaseWallet = () => {};
 afterEach(() => {
+  releaseWallet();
   for (const p of procs.splice(0)) p.kill();
   for (const server of servers.splice(0)) server.stop(true);
   if (dir) {
@@ -52,16 +55,92 @@ afterEach(() => {
   }
 });
 
-const spawn = (path: string, env: Record<string, string>) => {
+const spawn = (path: string, env: Record<string, string | undefined>) => {
   const p = Bun.spawn({ cmd: [process.execPath, path], env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
   procs.push(p);
   return p;
 };
 
-test("a credited token completes one metered request across all three processes", async () => {
-  dir = `/tmp/nullsink-3proc-${process.pid}`; // short path — a unix socket path has a ~104-char ceiling
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
+test("an invalid payments replacement cannot pin legacy quotes to its timing", async () => {
+  dir = mkdtempSync("/tmp/nullsink-order-boot-");
+  const path = `${dir}/pending.db`;
+  const orders = openOrderStore(path);
+  try {
+    orders.tryAddOrder({ rail: "monero", order_index: 1, address: "8waiting", hash: hashToken("waiting"),
+      expected_atomic: 1, credit_micros: 1, received_atomic: 0, created_at: Date.now(), rate_usd: 150 }, 10);
+    const p = spawn(PAYMENTS, { PAY_RAILS: "unknown", PENDING_DB_PATH: path, ORDER_TTL_MS: "3600000" });
+    expect(await p.exited).toBe(1);
+    expect(await new Response(p.stderr).text()).toContain("unknown rail");
+    expect(orders.openOrders()[0]!.expires_at).toBeNull();
+  } finally {
+    orders.db.close();
+  }
+});
+
+test("sealed startup validates before ledger takeover and ordinary Tinfoil can boot with the pilot disabled", async () => {
+  dir = mkdtempSync("/tmp/nullsink-sealed-boot-");
+  const socket = `${dir}/ledger.sock`;
+  const store = openDb(":memory:");
+  const ledger = serveLedgerSocket({ path: socket, balances: store });
+  const port = freePortPair()[0];
+  const env = {
+    PORT: String(port), HOST: "127.0.0.1", LEDGER_SOCK: socket, HOLD_ESTIMATOR: "byte",
+    TINFOIL_API_KEY: "synthetic-provider-key", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "",
+    TINFOIL_SEALED_OPERATOR_KEY_HASH: undefined, TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: undefined,
+  };
+  try {
+    const serving = makeLedgerSocketClient({ path: socket, sessionId: crypto.randomUUID() });
+    await serving.startSession();
+    const hash = hashToken("serving-token");
+    const holdId = crypto.randomUUID();
+    store.credit(hash, 1_000);
+    expect(await serving.openHold(hash, 400, holdId)).toBe(true);
+    for (const invalid of [
+      { TINFOIL_SEALED_OPERATOR_KEY_HASH: "invalid-hash" },
+      { TINFOIL_SEALED_OPERATOR_KEY_HASH: hash, TINFOIL_API_KEY: "", OPENAI_API_KEY: "synthetic-provider-key" },
+      { TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: "invalid-hash" },
+      { TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: hash, TINFOIL_API_KEY: "", OPENAI_API_KEY: "synthetic-provider-key" },
+    ]) {
+      const candidate = spawn(PROXY, { ...env, ...invalid });
+      expect(await candidate.exited).toBe(1);
+      expect(await new Response(candidate.stderr).text()).toContain("Sealed chat requires");
+      expect(await serving.getBalance(hash)).toBe(600);
+    }
+    for (const [name, value] of [["METRICS_FLUSH_MS", "59999"], ["SHUTDOWN_GRACE_MS", "50001"]] as const) {
+      const candidate = spawn(PROXY, { ...env, [name]: value });
+      expect(await candidate.exited).toBe(1);
+      expect(await new Response(candidate.stderr).text()).toContain(`invalid ${name}=`);
+      expect(await serving.getBalance(hash)).toBe(600);
+    }
+    // Valid credentials alone do not authorize taking over a ledger without an allowance.
+    const uninitialized = spawn(PROXY, { ...env, TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: hash });
+    expect(await uninitialized.exited).toBe(1);
+    expect(await serving.getBalance(hash)).toBe(600);
+    expect(await serving.settleHold(holdId, 125)).toBe(true);
+    expect(await serving.getBalance(hash)).toBe(875);
+
+    const ordinary = spawn(PROXY, env);
+    const ready = await ordinary.stdout.getReader().read();
+    expect(new TextDecoder().decode(ready.value)).toContain("listening on");
+    const base = `http://127.0.0.1:${port}`;
+    expect((await fetch(base + "/sealed/v1/chat/completions", { method: "POST" })).status).toBe(404);
+    for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"],
+      ["GET", "replica-attestation"], ["POST", "v1/chat/completions"]] as const) {
+      expect((await fetch(base + "/sealed-gateway/" + path, { method })).status).toBe(404);
+    }
+    const models = await fetch(base + "/v1/models");
+    expect(models.status).toBe(200);
+    expect(await models.json()).toMatchObject({ data: expect.arrayContaining([expect.objectContaining({ id: "gpt-oss-120b" })]) });
+  } finally {
+    ledger.stop();
+    store.db.close();
+  }
+}, 10_000);
+
+test.each(["disabled", "exhausted", "exhausted with replica selection"])("payments and metering work with the gateway %s", async mode => {
+  const enabled = mode !== "disabled";
+  const pick = mode === "exhausted with replica selection";
+  dir = mkdtempSync("/tmp/nullsink-3proc-");
   const balancesDb = `${dir}/balances.db`;
   const pendingDb = `${dir}/pending.db`;
   const creditSock = `${dir}/credit.sock`;
@@ -94,11 +173,29 @@ test("a credited token completes one metered request across all three processes"
   });
   servers.push(upstream);
 
-  // Seed one $5 credit into the outbox (5_000_000 micro-USD), then release the handle so the payments process
-  // opens the DB cleanly. openOrderStore creates the schema, so this also initialises pending.db.
+  let walletRequested = false, walletReturned = false;
+  const heldWallet = new Promise<void>((resolve) => { releaseWallet = resolve; });
+  const wallet = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    if ((await req.json() as { method?: string }).method === "get_transfers") {
+      walletRequested = true;
+      await heldWallet;
+      walletReturned = true;
+    }
+    return Response.json({ jsonrpc: "2.0", id: "0", result: { in: [] } });
+  } });
+  servers.push(wallet);
+
+  // A separate pending order makes the on-chain poll call the held wallet. Credit is queued after it blocks.
   const seed = openOrderStore(pendingDb);
-  expect(seed.enqueueCredit("smoke-tx-1", hashToken(token), 5_000_000, Date.now())).toBe(true);
+  expect(seed.tryAddOrder({ rail: "monero", order_index: 1, address: "8waiting", hash: hashToken("waiting-order"),
+    expected_atomic: 1_000_000, credit_micros: 2_000_000, received_atomic: 0, created_at: Date.now(), rate_usd: 150 }, 1_000)).toBe(true);
   seed.db.close();
+
+  if (enabled) {
+    const pilot = openDb(balancesDb);
+    pilot.db.run("INSERT INTO gateway_allowance (singleton, ceiling, used) VALUES (1, 2, 2)");
+    pilot.db.close();
+  }
 
   const [proxyPort, paymentsPort] = freePortPair();
 
@@ -117,13 +214,23 @@ test("a credited token completes one metered request across all three processes"
   spawn(PROXY, {
     PORT: String(proxyPort), HOST: "127.0.0.1", ANTHROPIC_API_KEY: "upstream-secret",
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}`, HOLD_ESTIMATOR: "byte", LEDGER_SOCK: ledgerSock,
+    TINFOIL_API_KEY: "synthetic-provider-key",
+    TINFOIL_SEALED_OPERATOR_KEY_HASH: enabled ? hashToken("sealed-operator") : undefined,
+    TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: enabled ? hashToken("gateway-operator") : undefined,
+    TINFOIL_SEALED_GATEWAY_PICK: pick ? "1" : undefined,
   });
-  // payments: owns pending.db, runs the sender. Dummy monero rail (its poll fails, harmlessly); a fast poll so
-  // the drain runs promptly. The sender delivers the outbox row over the socket on the first tick.
+  // The independent sender must keep delivering even while the on-chain poll is unresolved.
   spawn(PAYMENTS, {
     PAYMENTS_PORT: String(paymentsPort), HOST: "127.0.0.1", PAY_RAILS: "monero",
-    MONERO_WALLET_RPC: "http://127.0.0.1:1/json_rpc", PENDING_DB_PATH: pendingDb, CREDIT_SOCK: creditSock, POLL_INTERVAL_MS: "1000",
+    MONERO_WALLET_RPC_URL: `http://127.0.0.1:${wallet.port}/json_rpc`, MONERO_TIMEOUT_MS: "600000", PENDING_DB_PATH: pendingDb, CREDIT_SOCK: creditSock, POLL_INTERVAL_MS: "1000",
   });
+
+  for (let i = 0; i < 50 && !walletRequested; i++) await Bun.sleep(100);
+  expect(walletRequested).toBe(true);
+  const queued = openOrderStore(pendingDb);
+  expect(queued.openOrders("monero")[0]!.expires_at).toBeGreaterThan(0);
+  expect(queued.enqueueCredit("smoke-tx-1", hashToken(token), 5_000_000, Date.now())).toBe(true);
+  queued.db.close();
 
   // Poll /balance on the proxy until the credit has crossed (or time out). Connection-refused early just retries.
   const balUrl = `http://127.0.0.1:${proxyPort}/balance`;
@@ -141,6 +248,35 @@ test("a credited token completes one metered request across all three processes"
     }
   }
   expect(crossed).toBe(true); // the credit crossed the socket and is visible through the metered read path
+  expect(walletReturned).toBe(false); // no wallet result was needed to deliver this already-queued credit
+  releaseWallet();
+
+  // The funded caller cannot access either pilot, even if the gateway is enabled.
+  const request = (method: string, path: string, key: string) => fetch(`http://127.0.0.1:${proxyPort}/${path}`, {
+    method, headers: { authorization: `Bearer ${key}` },
+  });
+  const routerChat = "sealed/v1/chat/completions";
+  const gatewayChat = "sealed-gateway/v1/chat/completions";
+  const evidence = "sealed-gateway/.well-known/tinfoil-attestation";
+  const selection = "sealed-gateway/replica-attestation";
+  expect((await request("GET", selection, token)).status).toBe(pick ? 401 : 404);
+  expect((await request("GET", selection, "gateway-operator")).status).toBe(pick ? 400 : 404);
+  expect((await request("POST", selection, "gateway-operator")).status).toBe(404);
+  expect((await request("GET", selection + "/timestamped", "gateway-operator")).status).toBe(404);
+  for (const [method, path] of [["POST", routerChat], ["GET", "sealed-gateway/catalog"], ["GET", evidence], ["POST", gatewayChat]] as const) {
+    expect((await request(method, path, token)).status).toBe(enabled ? 401 : 404);
+    if (enabled) {
+      const other = path === routerChat ? "gateway-operator" : "sealed-operator";
+      expect((await request(method, path, other)).status).toBe(401);
+    }
+  }
+  if (enabled) {
+    // Each operator reaches validation only on its own route. No provider dispatch.
+    expect((await request("POST", routerChat, "sealed-operator")).status).toBe(400);
+    expect((await request("GET", evidence, "gateway-operator")).status).toBe(400);
+    expect((await request("POST", gatewayChat, "gateway-operator")).status).toBe(400);
+    expect((await request("GET", gatewayChat, "gateway-operator")).status).toBe(404);
+  }
 
   const metered = await fetch(`http://127.0.0.1:${proxyPort}/v1/messages`, {
     method: "POST",
@@ -164,6 +300,7 @@ test("a credited token completes one metered request across all three processes"
       ledger.query<{ balance: number }, [string]>("SELECT balance FROM tokens WHERE hash = ?").get(hashToken(token)),
     ).toEqual({ balance: expectedBalance });
     expect(ledger.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM holds").get()).toEqual({ n: 0 });
+    expect(ledger.query("SELECT used, rejected FROM gateway_allowance").get()).toEqual(enabled ? { used: 2, rejected: 0 } : null);
   } finally {
     ledger.close();
   }

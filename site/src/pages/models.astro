@@ -1,0 +1,214 @@
+---
+import TerminalModelRow from "../components/models/TerminalModelRow.astro";
+import TerminalLayout from "../layouts/TerminalLayout.astro";
+import { formatContextBoundary, modelCount, modelProviders } from "../lib/models/catalog";
+import { fastModeMultiplier } from "../../../core/src/cost/pricing";
+import "../styles/pages/models.css";
+
+const providers = modelProviders.map((provider, index) => ({
+  ...provider,
+  ordinal: String(index + 1).padStart(2, "0"),
+  execution: provider.trust === "sealed" ? "tee" : "provider",
+  executionLabel: provider.trust === "sealed" ? "TEE-hosted" : "Model provider API",
+  weights: provider.source === "open-weight" ? "open" : "closed",
+  weightsLabel: provider.source === "open-weight" ? "Open-weight models" : "Proprietary models",
+  fastModels: provider.models.flatMap(({ id }) => {
+    const multiplier = fastModeMultiplier(id);
+    return multiplier === undefined ? [] : [{ id, multiplier }];
+  }),
+  contextBoundary: (() => {
+    const thresholds = new Set(
+      provider.models.flatMap((model) => model.tiers.map((tier) => tier.minTotalInputTokens)),
+    );
+    const threshold = thresholds.size === 1 ? thresholds.values().next().value : undefined;
+    return threshold == null ? null : formatContextBoundary(threshold);
+  })(),
+}));
+---
+
+<TerminalLayout
+  title="AI models and pricing"
+  description="Compare available OpenAI, Anthropic and Tinfoil models, supported API endpoints, and current input, output, and prompt-cache token prices."
+  productLabel="MODELS & PRICING"
+  headingId="catalogue-title"
+  currentPrimary="models"
+>
+  <Fragment slot="hero">
+    <h1 id="catalogue-title">Models &<br />Pricing</h1>
+    <p class="deck">
+      Compare available models, supported request formats, and token prices.
+      Choose where your requests are processed before connecting your client.
+    </p>
+  </Fragment>
+
+  <form
+    class="filters"
+    role="search"
+    method="get"
+    action="/models/"
+    aria-label="Filter model catalogue"
+    data-catalogue-form
+    hidden
+  >
+    <div class="field">
+      <label for="catalogue-query">Model ID or API endpoint</label>
+      <input
+        id="catalogue-query"
+        name="q"
+        type="search"
+        maxlength="120"
+        placeholder="gpt-5.6, claude, /responses"
+        autocomplete="off"
+        spellcheck="false"
+        data-catalogue-query
+      />
+    </div>
+    <div class="field">
+      <label for="catalogue-provider">Provider</label>
+      <select id="catalogue-provider" name="provider" data-catalogue-provider>
+        <option value="">All providers</option>
+        {providers.map((provider) => <option value={provider.id}>{provider.label}</option>)}
+      </select>
+    </div>
+    <button class="submit" type="submit">Apply</button>
+    <a class="clear" href="/models/" data-catalogue-clear>Clear</a>
+  </form>
+
+  <section id="catalogue-results" aria-labelledby="results-title">
+    <div class="result-head">
+      <h2 id="results-title">Available models</h2>
+      <output
+        for="catalogue-query catalogue-provider"
+        aria-live="polite"
+        aria-atomic="true"
+        data-result-count
+      >{modelCount} of {modelCount} models</output>
+    </div>
+
+    <dl class="catalogue-contract">
+      <div>
+        <dt>Source</dt>
+        <dd>Model details and base prices come from <a href="https://models.dev/" rel="noreferrer noopener">models.dev</a>. This catalogue shows the models selected by nullsink and their current prices. <span class="catalogue-rate-unit">All rates shown are USD per 1M tokens.</span></dd>
+      </div>
+      <div>
+        <dt>Availability</dt>
+        <dd><code>GET /v1/models</code> returns the running service’s configured model IDs and rates. A listed model may still be temporarily unavailable at its provider.</dd>
+      </div>
+      <div>
+        <dt>Funding fee</dt>
+        <dd>API usage is charged at the model rates below. A separate service fee is added when you fund your key. See <a href="/fund/">Fund</a> for the current fee and payment limits.</dd>
+      </div>
+      <div>
+        <dt>Where requests run</dt>
+        <dd>OpenAI and Anthropic requests go to the model provider. Tinfoil hosts models in a trusted execution environment (TEE), an isolated environment designed to protect data during processing. nullsink still processes your requests before forwarding them. Read the <a href="/trust/">trust model</a> for the protections and limits.</dd>
+      </div>
+    </dl>
+
+    <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-copy-status></p>
+
+    <div class="route-racks" data-route-racks>
+      {providers.map((provider) => {
+        const includesOneHour = provider.id === "anthropic";
+        return (
+          <section
+            id={`provider-${provider.id}`}
+            class:list={["route-rack", provider.execution === "tee" && "route-rack--tee"]}
+            data-provider-rack={provider.id}
+            data-execution={provider.execution}
+            data-weights={provider.weights}
+            aria-labelledby={`provider-${provider.id}-title`}
+          >
+            <header class="rack-head">
+              <div class="rack-title">
+                <span>{provider.ordinal} / MODEL PROVIDER</span>
+                <h3 id={`provider-${provider.id}-title`}>{provider.label}</h3>
+                <ul class="route-tags" role="list" aria-label={`${provider.label} route traits`}>
+                  <li class:list={["route-tag", `route-tag--${provider.execution}`]}>{provider.executionLabel}</li>
+                  <li class:list={["route-tag", `route-tag--${provider.weights}`]}>{provider.weightsLabel}</li>
+                </ul>
+              </div>
+
+              <div class="route-wire">
+                <span>API {provider.routes.length === 1 ? "endpoint" : "endpoints"}</span>
+                <div>{provider.routes.map((route) => <code>{route}</code>)}</div>
+              </div>
+
+              <div class="rack-meta">
+                <strong>
+                  <span data-provider-result-count>{provider.models.length}</span>
+                  <small data-provider-result-label>IDs</small>
+                </strong>
+                <a href={provider.website} rel="noreferrer noopener" aria-label={`${provider.label} provider website`}>Provider ↗</a>
+              </div>
+            </header>
+
+            {provider.id === "openai" && provider.contextBoundary && (
+              <p class="rate-note">
+                For supported models, prompts over {provider.contextBoundary} input use long-context rates for the full request.
+                {" "}<a
+                  href="https://developers.openai.com/api/docs/pricing"
+                  rel="noreferrer noopener"
+                  aria-label="OpenAI API pricing documentation"
+                >Official pricing ↗</a>
+              </p>
+            )}
+
+            {provider.fastModels.length > 0 && (
+              <p class="rate-note">
+                Set <code>"speed": "fast"</code> on <code>POST /v1/messages</code> to opt in.
+                Multiply every listed token rate, including cache rates, by the factor shown for each model.
+                {" "}{provider.fastModels.map(({ id, multiplier }, index) => (
+                  <Fragment>{index ? ", " : ""}<code>{id}</code> ({multiplier}×)</Fragment>
+                ))}.
+              </p>
+            )}
+
+            <div
+              class="rate-matrix-scroll"
+              role="region"
+              aria-label={`${provider.label} rate matrix; scroll horizontally`}
+              data-scroll-region
+            >
+              <table class:list={["rate-matrix", includesOneHour && "rate-matrix--extended"]}>
+                <caption>
+                  <span>Current rates / USD per 1M tokens</span>
+                  <small><b aria-hidden="true">—</b> $0; feature availability varies · context thresholds are inclusive</small>
+                </caption>
+                <colgroup>
+                  <col class="model-column" />
+                  <col span={includesOneHour ? 5 : 4} class="rate-column" />
+                </colgroup>
+                <thead>
+                  <tr class="rate-groups">
+                    <th rowspan="2" scope="col">Model / rate card</th>
+                    <th colspan="2" scope="colgroup">Tokens</th>
+                    <th colspan={includesOneHour ? 3 : 2} scope="colgroup">Prompt cache</th>
+                  </tr>
+                  <tr class="rate-columns">
+                    <th scope="col">Input</th>
+                    <th scope="col">Output</th>
+                    <th scope="col">Read</th>
+                    <th scope="col">Write</th>
+                    {includesOneHour && <th scope="col">1h write</th>}
+                  </tr>
+                </thead>
+                {provider.models.map((model) => (
+                  <TerminalModelRow model={model} provider={provider} includesOneHour={includesOneHour} />
+                ))}
+              </table>
+            </div>
+          </section>
+        );
+      })}
+
+      <div class="empty" role="status" data-catalogue-empty hidden>
+        <strong>No matching model.</strong>
+        <span>Clear a filter or search an exact model ID, route, or provider.</span>
+      </div>
+    </div>
+  </section>
+
+  <Fragment slot="scripts">
+    <script src="../scripts/models.ts"></script>
+  </Fragment>
+</TerminalLayout>

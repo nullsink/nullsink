@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Same low-privilege user as the proxy. The loaded wallet is a WATCH-ONLY descriptor wallet (imported from
+# Dedicated node-host service user. The loaded wallet is a WATCH-ONLY descriptor wallet (imported from
 # your xpub, NO private keys) — it detects deposits and derives receive addresses but CANNOT spend. The
 # spend key never touches the box (the "watch-only online, cold custody" invariant).
 User=nullsink
@@ -19,7 +19,7 @@ StateDirectory=bitcoind
 StateDirectoryMode=0700
 RuntimeDirectory=bitcoind
 
-# bitcoin.conf (created per the runbook) carries: prune=, server=1, rpcbind= + rpcauth=, and wallet=nullsink.
+# bitcoin.conf carries: prune=, server=1, rpcbind= + rpcauth=, and wallet=nullsink.
 # Bind RPC to localhost only (plus the WireGuard tunnel IP on a node box) — NEVER a clearnet-routable
 # address. Run in the foreground for systemd (Type=simple).
 ExecStart=/usr/local/bin/bitcoind -datadir=%S/bitcoind -conf=%S/bitcoind/bitcoin.conf -pid=/run/bitcoind/bitcoind.pid

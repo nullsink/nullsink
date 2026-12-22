@@ -1,5 +1,5 @@
 // Pending orders: the transient map from a per-order receive address — identified by the rail's integer
-// index (Monero subaddress minor index / Bitcoin HD derivation index) — to the token hash it funds, plus
+// index (Monero subaddress minor index / Bitcoin HD derivation index / LND invoice add_index) — to the token hash it funds, plus
 // the expected coin amount and USD credit, and the address itself (the rail watches it; the buyer pays it).
 //
 // The ONLY place the payment↔token link lives, so it's deliberately a SEPARATE database from balances.db —
@@ -27,12 +27,20 @@ export type PendingOrder = {
   seen_at: number | null; // unix ms the rail FIRST reported any inbound for this order (final or not), else
   // NULL. Durable "someone is paying this" memory: it is what spares the order from the unfunded fast-reap,
   // across process restarts. See settle.ts.
+  payment_ref: string | null; // Lightning payment hash; address rails leave this NULL.
+  expires_at: number | null; // Quoted pay-by deadline or LND invoice expiry, in unix ms.
 };
 
-// Build a pending-orders store bound to one SQLite path. The composition root calls openOrderStore(path);
-// tests call openOrderStore(":memory:") for an isolated store per case (prepared statements close over
-// `db`). Importing this module opens nothing.
-export function openOrderStore(path: string) {
+export type NewPendingOrder = Omit<PendingOrder, "seen_at" | "payment_ref" | "expires_at"> &
+  Partial<Pick<PendingOrder, "payment_ref" | "expires_at">>;
+
+// Provisional qualification bound; measure polling at this cap before launch and lower it if needed.
+export const MAX_LIGHTNING_OPEN_ORDERS = 50;
+
+type AddressTiming = { ttlMs: number; graceMs: number; backstopMs: number };
+
+// Payments supplies its timing policy. Opening a store for inspection must never guess legacy deadlines.
+export function openOrderStore(path: string, timing?: AddressTiming) {
   // synchronous=FULL matters doubly here: this store holds the IRREPLACEABLE payment↔token link (the
   // deposit is on-chain; a lost row = a paid user we can never credit). See sqlite.ts for the shared PRAGMAs.
   const db = openSqlite(path);
@@ -47,8 +55,29 @@ export function openOrderStore(path: string) {
   created_at      INTEGER NOT NULL,
   rate_usd        REAL NOT NULL DEFAULT 0,
   seen_at         INTEGER,
+  payment_ref     TEXT,
+  expires_at      INTEGER,
+  unfunded_reap_at INTEGER,
+  backstop_at     INTEGER,
   PRIMARY KEY (rail, order_index)
 )`);
+
+  // Older address quotes have no saved TTL. Preserve the first payments boot's settings on disk.
+  const columns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(pending_orders)").all().map((c) => c.name));
+  if (!columns.has("payment_ref")) db.run("ALTER TABLE pending_orders ADD COLUMN payment_ref TEXT");
+  if (!columns.has("expires_at")) db.run("ALTER TABLE pending_orders ADD COLUMN expires_at INTEGER");
+  if (!columns.has("unfunded_reap_at")) db.run("ALTER TABLE pending_orders ADD COLUMN unfunded_reap_at INTEGER");
+  if (!columns.has("backstop_at")) db.run("ALTER TABLE pending_orders ADD COLUMN backstop_at INTEGER");
+  function backfillAddressDeadlines(): void {
+    if (!timing) throw new Error("address deadlines require payments timing");
+    db.run(`UPDATE pending_orders SET
+      expires_at = COALESCE(expires_at, created_at + ?),
+      unfunded_reap_at = COALESCE(unfunded_reap_at, COALESCE(expires_at, created_at + ?) + ?),
+      backstop_at = COALESCE(backstop_at, created_at + ?)
+      WHERE rail <> 'lightning' AND (expires_at IS NULL OR unfunded_reap_at IS NULL OR backstop_at IS NULL)`,
+      [timing.ttlMs, timing.ttlMs, timing.graceMs, timing.backstopMs]);
+  }
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_payment_ref ON pending_orders (rail, payment_ref) WHERE payment_ref IS NOT NULL");
 
   // A token's hash can have an open order (the /order-status + balance-page-resume lookup path). One
   // hash → at most a few in-flight orders, but the table is keyed by order_index, so index the hash for
@@ -95,8 +124,9 @@ export function openOrderStore(path: string) {
   // TOCTOU a bare check-then-insert leaves open across the rate/wallet awaits. The COUNT spans ALL rails:
   // MAX_OPEN_ORDERS is a deliberately GLOBAL cap (a shared DoS bound), not per-rail.
   const tryInsertStmt = db.query(
-    "INSERT INTO pending_orders (rail, order_index, address, hash, expected_atomic, credit_micros, received_atomic, created_at, rate_usd) " +
-      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM pending_orders) < ?",
+    "INSERT INTO pending_orders (rail, order_index, address, hash, expected_atomic, credit_micros, received_atomic, created_at, rate_usd, payment_ref, expires_at, unfunded_reap_at, backstop_at) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM pending_orders) < ? " +
+      "AND (? <> 'lightning' OR (SELECT COUNT(*) FROM pending_orders WHERE rail = 'lightning') < ?)",
   );
   const openStmt = db.query<PendingOrder, []>("SELECT * FROM pending_orders");
   const openByRailStmt = db.query<PendingOrder, [string]>("SELECT * FROM pending_orders WHERE rail = ?");
@@ -111,13 +141,25 @@ export function openOrderStore(path: string) {
   const byHashAddrStmt = db.query<PendingOrder, [string, string]>(
     "SELECT * FROM pending_orders WHERE hash = ? AND address = ? LIMIT 1",
   );
+  const byHashRefStmt = db.query<PendingOrder, [string, string]>(
+    "SELECT * FROM pending_orders WHERE rail = 'lightning' AND hash = ? AND payment_ref = ? LIMIT 1",
+  );
   const countStmt = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM pending_orders");
-  const markSeenStmt = db.query<never, [number, string, number]>(
-    "UPDATE pending_orders SET seen_at = ? WHERE rail = ? AND order_index = ? AND seen_at IS NULL",
+  // After a long resync a first sighting can arrive beyond the original cleanup window.
+  // Allow one original backstop interval to confirm. The write-once predicate bounds retention.
+  const markSeenStmt = db.query(`UPDATE pending_orders SET seen_at = ?,
+    backstop_at = CASE WHEN rail = 'monero' AND ? > unfunded_reap_at
+      THEN ? + (backstop_at - created_at) ELSE backstop_at END
+    WHERE rail = ? AND order_index = ? AND seen_at IS NULL`,
   );
   const deleteStmt = db.query("DELETE FROM pending_orders WHERE rail = ? AND order_index = ?");
-  const purgeStmt = db.query("DELETE FROM pending_orders WHERE created_at < ?");
-  const purgeByRailStmt = db.query("DELETE FROM pending_orders WHERE created_at < ? AND rail = ?");
+  // An address with a saved quote must finish its original grace period, even if the new
+  // backstop is shorter. Legacy rows without deadlines use age limits until migrated.
+  const reapStmt = db.query(`DELETE FROM pending_orders WHERE rail = ? AND rail <> 'lightning' AND (
+    (unfunded_reap_at < ? AND (seen_at IS NULL OR backstop_at < ?)) OR
+    (unfunded_reap_at IS NULL AND (expires_at IS NULL OR expires_at < ?)
+      AND (created_at < ? OR (seen_at IS NULL AND created_at < ?)))
+  )`);
   const enqueueCreditStmt = db.query(
     "INSERT OR IGNORE INTO credit_outbox (idempotency_key, hash, micros, created_at) VALUES (?, ?, ?, ?)",
   );
@@ -154,9 +196,19 @@ export function openOrderStore(path: string) {
   // only sheds the bulk before the wallet round-trip.
   // `seen_at` is absent from the input by construction: a brand-new order has never been seen paying. It
   // back-fills NULL and only settle()'s markSeen ever sets it.
-  function tryAddOrder(o: Omit<PendingOrder, "seen_at">, maxOpen: number): boolean {
+  function tryAddOrder(o: NewPendingOrder, maxOpen: number): boolean {
+    if (o.rail === "lightning" &&
+      (typeof o.payment_ref !== "string" || !/^[0-9a-f]{64}$/.test(o.payment_ref) ||
+        !Number.isSafeInteger(o.expires_at) || (o.expires_at ?? 0) <= 0))
+      throw new Error("invalid Lightning order metadata");
+    // Keep at least one slot available for the address rails, even with a small global ceiling.
+    const lightningCap = Math.min(MAX_LIGHTNING_OPEN_ORDERS, maxOpen - 1);
+    const policy = o.rail === "lightning" ? undefined : timing;
+    const expiresAt = o.expires_at ?? (policy ? o.created_at + policy.ttlMs : null);
     return (
-      tryInsertStmt.run(o.rail, o.order_index, o.address, o.hash, o.expected_atomic, o.credit_micros, o.received_atomic, o.created_at, o.rate_usd, maxOpen)
+      tryInsertStmt.run(o.rail, o.order_index, o.address, o.hash, o.expected_atomic, o.credit_micros, o.received_atomic, o.created_at, o.rate_usd,
+        o.payment_ref ?? null, expiresAt, policy ? expiresAt! + policy.graceMs : null,
+        policy ? o.created_at + policy.backstopMs : null, maxOpen, o.rail, lightningCap)
         .changes > 0
     );
   }
@@ -189,6 +241,11 @@ export function openOrderStore(path: string) {
     return byHashAddrStmt.get(hash, address) ?? null;
   }
 
+  // Invoice recovery uses the short payment hash, scoped to BOTH its key hash and Lightning rail.
+  function openOrderByHashPaymentRef(hash: string, paymentRef: string): PendingOrder | null {
+    return byHashRefStmt.get(hash, paymentRef) ?? null;
+  }
+
   // Drop an order's row — on its first confirmed payment (pay-once) or a reap. Also drops the index→hash
   // link. Composite-keyed: deletes ONLY (rail, orderIndex), never the other rail's row at the same index.
   // `rail` defaults to 'monero' so legacy single-rail callers stay correct without
@@ -202,15 +259,11 @@ export function openOrderStore(path: string) {
   // so a slowly-confirming payment doesn't rewrite the row every 30s. A missing/closed order matches nothing.
   // Returns true iff this call was the sighting that stuck.
   function markSeen(orderIndex: number, rail: string, atMs: number): boolean {
-    return markSeenStmt.run(atMs, rail, orderIndex).changes > 0;
+    return markSeenStmt.run(atMs, atMs, atMs, rail, orderIndex).changes > 0;
   }
 
-  // Bulk-reap orders created before `beforeMs`, optionally scoped to one rail (so a rail's backstop tick
-  // can't reap the other rail's rows) — settle() uses this for the absolute backstop horizon
-  // (ORDER_BACKSTOP_MS). Past the horizon we stop watching the address, so a late payment won't auto-credit.
-  function purgeStale(beforeMs: number, rail?: string): void {
-    if (rail === undefined) purgeStmt.run(beforeMs);
-    else purgeByRailStmt.run(beforeMs, rail);
+  function reapExpired(rail: string, now: number, backstopMs: number, unfundedReapMs?: number): void {
+    reapStmt.run(rail, now, now, now, now - backstopMs, unfundedReapMs == null ? null : now - unfundedReapMs);
   }
 
   // --- credit_outbox + revenue accessors (see the table definitions above). ---
@@ -289,7 +342,7 @@ export function openOrderStore(path: string) {
   }
 
   return {
-    db, tryAddOrder, openOrders, openCount, latestOpenOrderByHash, openOrderByHashAddress, removeOrder, purgeStale, markSeen,
+    db, backfillAddressDeadlines, tryAddOrder, openOrders, openCount, latestOpenOrderByHash, openOrderByHashAddress, openOrderByHashPaymentRef, removeOrder, reapExpired, markSeen,
     enqueueCredit, listUnackedCredits, unackedCreditCount, ackCredit, rearmLegacyAckedCredits, oldestUnackedCreditAt,
     recordRevenue, listRevenue, commitSettlement,
   };

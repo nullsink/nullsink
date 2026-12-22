@@ -29,7 +29,7 @@ type Upstream = (url: string, init: any) => Promise<Response>;
 // requires; passing an explicit `rails` / `defaultRail` in `over` still wins (the multi-rail tests below).
 type RailKnobs = {
   xmrUsd?: RailView["rateUsd"];
-  createAddress?: RailView["createAddress"];
+  createAddress?: (label?: string) => Promise<{ address: string; orderIndex: number }>;
   scale?: RailView["scale"];
   unit?: RailView["unit"];
   confirmations?: RailView["confirmations"];
@@ -42,7 +42,8 @@ function makeHandler(upstreamFetch: Upstream, over: Partial<HandlerDeps> & RailK
   const { xmrUsd, createAddress, scale, unit, confirmations, paymentUri, ...handlerOver } = over;
   const monero: RailView = {
     name: "monero",
-    createAddress: createAddress ?? (async () => ({ address: "8FundAddr", orderIndex: 0 })),
+    paymentKind: "address",
+    createPayment: async () => ({ paymentKind: "address", ...await (createAddress ?? (async () => ({ address: "8FundAddr", orderIndex: 0 })))("ns") }),
     rateUsd: xmrUsd ?? (async () => 150),
     scale: scale ?? 1_000_000_000_000,
     unit: unit ?? "XMR",
@@ -721,9 +722,9 @@ test("streaming: draining the inflight registry cancels upstream and bills the m
 
 test("upstream request strips client auth/non-allowlisted-beta/org, injects our key, keeps the rest; response hides our org", async () => {
   const safeVal = fc.stringMatching(/^[A-Za-z0-9._-]+$/);
-  const betaArb = safeVal.filter((b) => !b.startsWith("context-management-")); // premium/unknown betas are stripped (the safe subset has its own test below)
+  const betaArb = safeVal.filter((b) => !b.startsWith("context-management-") && b !== "thinking-binding-controls-2026-08-01"); // the safe subset has its own tests below
   await fc.assert(
-    fc.asyncProperty(tokenArb, betaArb, safeVal, safeVal, async (token, beta, auth, custom) => {
+    fc.asyncProperty(tokenArb, betaArb, safeVal, async (token, beta, custom) => {
       let captured: Headers | undefined;
       const upstream: Upstream = async (_url, init) => {
         captured = new Headers(init.headers);
@@ -739,7 +740,7 @@ test("upstream request strips client auth/non-allowlisted-beta/org, injects our 
         headers: {
           "content-type": "application/json",
           "x-api-key": token,
-          authorization: `Bearer ${auth}`,
+          authorization: `Bearer ${token}`,
           "anthropic-beta": beta,
           "anthropic-organization-id": "client-org",
           "x-custom-passthrough": custom,
@@ -796,6 +797,64 @@ test("the flat-rate-safe beta (context editing) is forwarded; premium betas in t
   // Only the safe marker survives — premium context-1m is dropped.
   expect(captured!.get("anthropic-beta")).toBe("context-management-2025-06-27");
 });
+
+for (const streaming of [false, true]) {
+  test(`thinking binding beta preserves request/response bodies and normal billing (${streaming ? "streaming" : "buffered"})`, async () => {
+    const token = "pr_thinking_binding";
+    const model = "claude-fable-5-1";
+    const usage = {
+      input_tokens: 100,
+      output_tokens: 30,
+      cache_creation_input_tokens: 80,
+      cache_creation: { ephemeral_5m_input_tokens: 60, ephemeral_1h_input_tokens: 20 },
+      cache_read_input_tokens: 10,
+    };
+    const transformations = [{ type: "thinking_dropped", path: "messages.1.content.0", reason: "prefix_binding_mismatch" }];
+    const body = JSON.stringify({
+      model,
+      max_tokens: 4096,
+      stream: streaming,
+      thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+      messages: [
+        { role: "user", content: "Earlier question" },
+        { role: "assistant", content: [{ type: "thinking", thinking: "Earlier reasoning", signature: "test-signature" }, { type: "text", text: "Earlier answer" }] },
+        { role: "user", content: [{ type: "text", text: "Follow up", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+      ],
+    });
+    const payload = streaming
+      ? [
+        { type: "message_start", message: { model, usage: { ...usage, output_tokens: 0 }, input_transformations: transformations } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: usage.output_tokens } },
+        { type: "message_stop" },
+      ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
+      : JSON.stringify({ model, usage, input_transformations: transformations });
+    let forwarded = false;
+    const { handler, balances } = makeHandler(async (_url, init) => {
+      forwarded = true;
+      expect(new Headers(init.headers).get("anthropic-beta")).toBe("thinking-binding-controls-2026-08-01, context-management-2025-06-27");
+      expect(init.body).toBe(body);
+      return new Response(payload, { headers: { "content-type": streaming ? "text/event-stream" : "application/json" } });
+    });
+    const initial = 1_000_000;
+    balances.credit(hashToken(token), initial);
+    const response = await handler(new Request("https://proxy.local/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": token,
+        "anthropic-beta": " fast-mode-2026-02-01, thinking-binding-controls-2026-08-01, context-1m-2025-08-07, context-management-2025-06-27, thinking-binding-controls-2099-01-01, unknown-beta ",
+      },
+      body,
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(payload);
+    expect(forwarded).toBe(true);
+    // Only reported usage is charged: dropped input has no extra fee, cache rebuilds include the 1h tier,
+    // and thinking is already part of output_tokens. Response transformation metadata adds no charge.
+    expect(initial - balances.getBalance(hashToken(token))!).toBe(priceUsage(model, { ...usage, cache_creation_1h_input_tokens: 20 }));
+    expect(holdsCount(balances)).toBe(0);
+  });
+}
 
 test("a request with ONLY premium betas forwards no anthropic-beta at all", async () => {
   const token = "pr_beta2";
@@ -945,7 +1004,7 @@ test("/balance reports the token's own balance; unknown/missing token → 401", 
   expect((await handler(balanceReq(null))).status).toBe(401);
 });
 
-test("/balance accepts Bearer auth, prefers x-api-key, and falls back from a malformed Bearer header", async () => {
+test("/balance accepts either auth header, rejects conflicts, and ignores a non-Bearer header", async () => {
   const { handler, balances } = makeHandler(ok("claude-opus-4-8", {}));
   balances.credit(hashToken("pr_api_key"), 1_000_000);
   balances.credit(hashToken("pr_bearer"), 2_000_000);
@@ -956,7 +1015,14 @@ test("/balance accepts Bearer auth, prefers x-api-key, and falls back from a mal
     ((await (await get(headers)).json()) as { balance_usd: number }).balance_usd;
 
   expect(await usd({ authorization: "Bearer pr_bearer" })).toBe(2);
-  expect(await usd({ "x-api-key": "pr_api_key", authorization: "Bearer pr_bearer" })).toBe(1);
+  balances.credit(hashToken("pr_zero"), 0);
+  const zero = await get({ "x-api-key": "pr_zero", authorization: "Bearer pr_zero" });
+  expect(zero.status).toBe(200);
+  expect(await zero.json()).toEqual({ balance_usd: 0 });
+  const conflict = await get({ "x-api-key": "pr_api_key", authorization: "Bearer pr_bearer" });
+  expect(conflict.status).toBe(400);
+  expect(await conflict.json()).toEqual({ error: "conflicting_credentials" });
+  expect(await usd({ "x-api-key": "pr_api_key", authorization: "Bearer pr_api_key" })).toBe(1);
   expect(await usd({ "x-api-key": "pr_api_key", authorization: "Basic ignored" })).toBe(1);
   expect((await get({ authorization: "Basic ignored" })).status).toBe(401);
 });
@@ -1450,8 +1516,8 @@ test("F3: a 2xx with NEGATIVE usage never inflates the balance (cost floored at 
 });
 
 // --- multi-rail (task 4): /buy routes to the requested rail, tags the order, and /order-status renders it ---
-const RAIL_XMR: RailView = { name: "monero", createAddress: async () => ({ address: "8xmraddr", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` };
-const RAIL_BTC: RailView = { name: "bitcoin", createAddress: async () => ({ address: "bc1qtest", orderIndex: 0 }), rateUsd: async () => 60000, scale: 100_000_000, unit: "BTC", confirmations: 3, paymentUri: (a, amt) => `bitcoin:${a}?amount=${amt}` };
+const RAIL_XMR: RailView = { name: "monero", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "8xmraddr", orderIndex: 0 }), rateUsd: async () => 150, scale: 1_000_000_000_000, unit: "XMR", confirmations: 10, paymentUri: (a, amt) => `monero:${a}?tx_amount=${amt}` };
+const RAIL_BTC: RailView = { name: "bitcoin", paymentKind: "address", createPayment: async () => ({ paymentKind: "address", address: "bc1qtest", orderIndex: 0 }), rateUsd: async () => 60000, scale: 100_000_000, unit: "BTC", confirmations: 3, paymentUri: (a, amt) => `bitcoin:${a}?amount=${amt}` };
 
 test("multi-rail: /buy?rail=bitcoin routes to BTC, tags the order bitcoin, and /order-status renders BTC", async () => {
   const rails = new Map<string, RailView>([["monero", RAIL_XMR], ["bitcoin", RAIL_BTC]]);
@@ -1475,26 +1541,73 @@ test("multi-rail: /buy?rail=bitcoin routes to BTC, tags the order bitcoin, and /
   expect(s.expected).toBe("0.00057500");
 });
 
-test("multi-rail: /buy with a rail not in the registry → 400 unknown_rail, nothing stored", async () => {
-  const rails = new Map<string, RailView>([["monero", RAIL_XMR]]);
-  const { handler, orders } = makeHandler(ok("x", {}), { rails, defaultRail: "monero" });
-  const res = await handler(buyReq({ hash: "b".repeat(64), credit_usd: 30, rail: "litecoin" }));
-  expect(res.status).toBe(400);
-  expect(((await res.json()) as { error: string }).error).toBe("unknown_rail");
-  expect(orders.openCount()).toBe(0);
+test.each([null, false, true, 0, 42, [], ["monero"], {}, { name: "monero" }, "", "litecoin"].map((rail) => ({ rail })))("/buy rejects malformed or unknown rail %j before rate, wallet, or storage work", async ({ rail }) => {
+  const calls = { rate: 0, create: 0, readOrders: 0, insertOrder: 0 };
+  const store = openOrderStore(":memory:");
+  const { handler, orders, balances } = makeHandler(ok("x", {}), {
+    xmrUsd: async () => { calls.rate++; return 150; },
+    createAddress: async () => { calls.create++; return { address: "8unexpected", orderIndex: 0 }; },
+    orders: {
+      ...store,
+      openCount: () => { calls.readOrders++; return store.openCount(); },
+      tryAddOrder: (...args) => { calls.insertOrder++; return store.tryAddOrder(...args); },
+    },
+  });
+  try {
+    const res = await handler(buyReq({ hash: "b".repeat(64), credit_usd: 30, rail }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "unknown_rail" });
+    expect(calls).toEqual({ rate: 0, create: 0, readOrders: 0, insertOrder: 0 });
+    expect(store.openCount()).toBe(0);
+  } finally {
+    store.db.close();
+    orders.db.close();
+    balances.db.close();
+  }
 });
 
-test("GET /rails lists the active rails + the default (for the client coin picker)", async () => {
+test("/buy preserves the configured default when rail is omitted", async () => {
   const rails = new Map<string, RailView>([["monero", RAIL_XMR], ["bitcoin", RAIL_BTC]]);
-  const { handler } = makeHandler(ok("x", {}), { rails, defaultRail: "monero" });
+  const { handler, orders, balances } = makeHandler(ok("x", {}), { rails, defaultRail: "bitcoin" });
+  try {
+    const res = await handler(buyReq({ hash: "b".repeat(64), credit_usd: 30 }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ rail: "bitcoin", unit: "BTC", pay_to: "bc1qtest" });
+    expect(orders.openOrders()).toHaveLength(1);
+    expect(orders.openOrders()[0]!.rail).toBe("bitcoin");
+  } finally {
+    orders.db.close();
+    balances.db.close();
+  }
+});
+
+test("GET /rails lists active rails, the default, and live purchase terms without caching", async () => {
+  const rails = new Map<string, RailView>([["monero", RAIL_XMR], ["bitcoin", RAIL_BTC]]);
+  const { handler } = makeHandler(ok("x", {}), { rails, defaultRail: "monero", margin: 1.125 });
   const res = await handler(new Request("https://proxy.local/rails", { method: "GET" }));
   expect(res.status).toBe(200);
-  const body = (await res.json()) as { default: string; rails: { name: string; unit: string; confirmations: number }[] };
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  const body = (await res.json()) as {
+    default: string;
+    purchase: { min_usd: number; max_usd: number; markup_multiplier: number };
+    rails: { name: string; unit: string; confirmations: number; payment_kind: string; available: boolean }[];
+  };
   expect(body.default).toBe("monero");
+  expect(body.purchase).toEqual({ min_usd: 5, max_usd: 2000, markup_multiplier: 1.125 });
   expect(body.rails).toEqual([
-    { name: "monero", unit: "XMR", confirmations: 10 },
-    { name: "bitcoin", unit: "BTC", confirmations: 3 },
+    { name: "monero", unit: "XMR", confirmations: 10, payment_kind: "address", available: true },
+    { name: "bitcoin", unit: "BTC", confirmations: 3, payment_kind: "address", available: true },
   ]);
+});
+
+test("GET /rails keeps a throttled capability response out of caches", async () => {
+  const readRateLimit = makeTokenBucket({ capacity: 1, refillPerSec: 0, now: () => 0 });
+  const { handler } = makeHandler(ok("x", {}), { readRateLimit });
+  expect((await handler(new Request("https://proxy.local/rails"))).status).toBe(200);
+  const throttled = await handler(new Request("https://proxy.local/rails"));
+  expect(throttled.status).toBe(429);
+  expect(throttled.headers.get("retry-after")).toBe("1");
+  expect(throttled.headers.get("cache-control")).toBe("no-store");
 });
 
 // --- Mutation-surfaced gate edges ---

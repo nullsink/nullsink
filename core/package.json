@@ -1,11 +1,11 @@
 {
   "name": "nullsink",
-  "version": "1.14.1",
+  "version": "1.32.0",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nullsink/nullsink.git",
+    "url": "https://gitlab.com/c99e/nullsink.git",
     "directory": "core"
   },
   "homepage": "https://nullsink.is",
@@ -30,7 +30,7 @@
     "e2e:hold": "bun run scripts/e2e-hold.ts"
   },
   "devDependencies": {
-    "@types/bun": "^1.3.14",
+    "@types/bun": "^1.4.1",
     "fast-check": "^4.8.0",
     "typescript": "^6.0.0"
   }

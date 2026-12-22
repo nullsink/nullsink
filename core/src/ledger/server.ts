@@ -4,6 +4,9 @@ import { existsSync, statSync, unlinkSync } from "node:fs";
 import * as log from "../log";
 import type { BalanceStore } from "./db";
 import {
+  GATEWAY_OPEN_HOLD_PATH,
+  GATEWAY_SETTLE_HOLD_PATH,
+  GATEWAY_START_SESSION_PATH,
   LEDGER_BALANCE_PATH,
   LEDGER_MAX_BODY_BYTES,
   LEDGER_OPEN_HOLD_PATH,
@@ -47,6 +50,9 @@ export function createLedgerHandler(
     const path = new URL(req.url).pathname;
     if (req.method !== "POST" || ![
       LEDGER_START_SESSION_PATH,
+      GATEWAY_OPEN_HOLD_PATH,
+      GATEWAY_SETTLE_HOLD_PATH,
+      GATEWAY_START_SESSION_PATH,
       LEDGER_BALANCE_PATH,
       LEDGER_OPEN_HOLD_PATH,
       LEDGER_SETTLE_HOLD_PATH,
@@ -57,11 +63,11 @@ export function createLedgerHandler(
     const decoded = await readBody(req);
     if (decoded instanceof Response) return decoded;
 
-    if (path === LEDGER_START_SESSION_PATH) {
+    if (path === LEDGER_START_SESSION_PATH || path === GATEWAY_START_SESSION_PATH) {
       const body = parseStartSessionRequest(decoded);
       if (!body) return jsonError("invalid_request", 400);
-      const result = balances.beginSession(body.session_id, now());
-      if (result.outcome === "stale_session") return jsonError("stale_session", 409);
+      const result = balances.beginSession(body.session_id, now(), path === GATEWAY_START_SESSION_PATH);
+      if (result.outcome !== "started" && result.outcome !== "current") return jsonError(result.outcome, 409);
       await hooks.afterCommit?.("start_session");
       return Response.json({
         result: result.outcome,
@@ -80,10 +86,12 @@ export function createLedgerHandler(
         : Response.json({ result: "found", balance_micros: result.balance });
     }
 
-    if (path === LEDGER_OPEN_HOLD_PATH) {
+    if (path === LEDGER_OPEN_HOLD_PATH || path === GATEWAY_OPEN_HOLD_PATH) {
       const body = parseOpenHoldRequest(decoded);
       if (!body) return jsonError("invalid_request", 400);
-      const outcome = balances.openSessionHold(body.session_id, body.hash, body.micros, body.hold_id, now());
+      const outcome = balances.openSessionHold(body.session_id, body.hash, body.micros, body.hold_id, now(),
+        path === GATEWAY_OPEN_HOLD_PATH);
+      if (outcome === "gateway_blocked") return jsonError(outcome, 409);
       if (outcome === "opened") await hooks.afterCommit?.("open_hold");
       if (outcome === "opened" || outcome === "already_open") return Response.json({ result: outcome });
       if (outcome === "unknown_token") return jsonError(outcome, 404);
@@ -92,9 +100,9 @@ export function createLedgerHandler(
       return jsonError("invalid_request", 400);
     }
 
-    const body = parseSettleHoldRequest(decoded);
+    const body = parseSettleHoldRequest(decoded, path === GATEWAY_SETTLE_HOLD_PATH);
     if (!body) return jsonError("invalid_request", 400);
-    const outcome = balances.settleSessionHold(body.session_id, body.hold_id, body.charged_micros, now());
+    const outcome = balances.settleSessionHold(body.session_id, body.hold_id, body.charged_micros, now(), body.disposition);
     if (outcome === "settled") await hooks.afterCommit?.("settle_hold");
     if (outcome === "settled" || outcome === "already_settled") return Response.json({ result: outcome });
     if (outcome === "unknown_hold") return jsonError(outcome, 404);
