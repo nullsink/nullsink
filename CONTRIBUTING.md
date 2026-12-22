@@ -9,16 +9,22 @@ changes in an issue before implementation.
 
 ## Develop
 
-Requires [Bun](https://bun.sh) 1.4.4.
+Use [Bun](https://bun.sh) 1.4.4. For the full suite, put Node.js 22.12 or newer,
+Go 1.27.5, Python 3.14, ShellCheck 0.11.0, Caddy 2.11.4, Git, OpenSSH, SQLite
+and GNU tar on your path. In a Python virtual environment, prepare the local tools once.
 
 ```sh
-bun install
-bun run typecheck
-bun run test
-bun run test:e2e
-bun run lint
-bun run build
+bun install --frozen-lockfile
+bun run --cwd site playwright install --only-shell chromium
+python3 -m pip install -r infra/ansible/requirements.txt
 ```
+
+Run **`bun run check`** from the repository root. To repeat one suite, append
+`app` (types, tests and builds), `browser` (Chromium against a local preview),
+`go` (client fixtures) or `ops` (lint, infrastructure and web release fixtures).
+The GitHub checks run the same suites on Linux for every pull request, including
+drafts and title edits, on pushes to `main` and on manual runs. Use a Conventional
+Commit title even on drafts. The PR result is **Required checks**.
 
 Use a Conventional Commit merge-request title and squash merge. Match the surrounding
 code and keep comments focused on invariants or non-obvious constraints.
@@ -35,7 +41,7 @@ See the [operations guide](core/deploy/README.md) for host setup, application de
 component upgrades, backups, recovery and configuration ownership. The
 [Ansible entry point](infra/ansible/README.md) covers conventional edge configuration and its render checks.
 
-## CI and releases
+## GitLab CI and releases
 
 Open a merge request, including a draft, to run CI for a feature branch. Pushing a branch
 without an MR does not start CI; a manual pipeline remains available when needed. Ordinary
