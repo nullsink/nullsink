@@ -20,8 +20,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$verify_timeout" = 90s ] || exit 80
-[ "$identity" = 'https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main' ] || exit 81
-[ "$issuer" = 'https://gitlab.com' ] || exit 82
 [ -f "$bundle" ] && [ -f "$blob" ] || exit 83
 digest="$(sha256sum "$blob")"; digest="${digest%% *}"
 cmp -s "$bundle" <(printf '{"testOnlyDigest":"%s","identity":"%s","issuer":"%s"}\n' "$digest" "$identity" "$issuer") || exit 84
@@ -32,10 +30,20 @@ STUB
 }
 
 fixture_release_bundle() {
-  local digest
+  local digest identity issuer
+  case "${FIXTURE_SIGNER:-gitlab}" in
+    gitlab)
+      identity='https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main'
+      issuer='https://gitlab.com'
+      ;;
+    github)
+      identity='https://github.com/nullsink/nullsink/.github/workflows/release.yml@refs/heads/main'
+      issuer='https://token.actions.githubusercontent.com'
+      ;;
+    *) return 1 ;;
+  esac
   digest="$(sha256sum "$1/SHA256SUMS")"; digest="${digest%% *}"
-  printf '{"testOnlyDigest":"%s","identity":"%s","issuer":"%s"}\n' "$digest" \
-    'https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main' 'https://gitlab.com' \
+  printf '{"testOnlyDigest":"%s","identity":"%s","issuer":"%s"}\n' "$digest" "$identity" "$issuer" \
     > "$1/SHA256SUMS.sigstore.json"
 }
 

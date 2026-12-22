@@ -29,6 +29,28 @@ jobs:
         with:
           bun-version: '1.4.4'
           no-cache: true
+      - name: Verify generated release metadata
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          versions() {
+            git show "$1:core/package.json" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["version"]))' || return 1
+            git show "$1:core/deploy/setup.sh" | grep '^RELEASE_TAG='
+          }
+          base=$(versions "$PR_BASE")
+          head=$(versions "$PR_HEAD")
+          release_title='^chore\(main\):[[:blank:]]+release([[:blank:]]|$)'
+          if [[ "$GITHUB_HEAD_REF" == codex/release-main || "$PR_TITLE" =~ $release_title || "$base" != "$head" ]]; then
+            # Run only main's verifier, outside the PR tree and before installing dependencies.
+            git show refs/remotes/origin/main:.gitlab/scripts/check-release-metadata.ts > "$RUNNER_TEMP/check-release-metadata.ts"
+            cd "$RUNNER_TEMP"
+            bun ./check-release-metadata.ts
+          fi
       - run: sudo apt-get update && sudo apt-get install -y openssh-client python3 sqlite3
       - &install
         run: bun install --frozen-lockfile

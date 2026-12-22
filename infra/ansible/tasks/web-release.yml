@@ -5,6 +5,13 @@
     that: nullsink_web_tag is match('^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z')
     fail_msg: Choose an explicit release tag; the signature verifier enforces the complete version policy.
 
+- name: Select the release source with the trusted verifier
+  ansible.builtin.command:
+    argv: [bash, "{{ nullsink_web_tools }}/verify-release.sh", --source, "{{ nullsink_web_tag }}"]
+  register: nullsink_web_source
+  changed_when: false
+  failed_when: nullsink_web_source.rc != 0 or nullsink_web_source.stdout not in ['gitlab', 'github-fallback', 'github']
+
 - name: Inspect the website base and active pointer
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -33,8 +40,15 @@
     - {path: "{{ nullsink_web_cache }}/{{ nullsink_web_tag }}", mode: '0700'}
 
 - name: Download missing immutable release files
+  vars:
+    # The edge has always used GitLab alone for historical tags, even for the app's fallback set.
+    nullsink_web_github: "{{ nullsink_web_source.stdout == 'github' }}"
+    nullsink_web_public_release_url: >-
+      {{ 'https://github.com/nullsink/nullsink/releases/download' if nullsink_web_github
+         else 'https://gitlab.com/c99e/nullsink/-/releases' }}
+    nullsink_web_release_url: "{{ nullsink_web_public_release_url }}"
   ansible.builtin.get_url:
-    url: "{{ nullsink_web_release_url }}/{{ nullsink_web_tag }}/downloads/{{ item }}"
+    url: "{{ nullsink_web_release_url }}/{{ nullsink_web_tag }}{{ '' if nullsink_web_github else '/downloads' }}/{{ item }}"
     dest: "{{ nullsink_web_cache }}/{{ nullsink_web_tag }}/{{ item }}"
     owner: "{{ nullsink_web_owner }}"
     group: "{{ nullsink_web_group }}"

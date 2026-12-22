@@ -41,6 +41,12 @@ it does not establish signature validity, predicted file changes or HTTP health.
 
 ## Installation and verification
 
+The trusted verifier selects the download source and required signer from the explicit tag. The edge
+uses GitLab for supported tags through `v1.32.0` and GitHub Releases for higher versions, including
+`v1.32.1-rc.1`. A missing asset or wrong signer stops the apply without switching release sources.
+To use a mirror, pass `-e nullsink_web_release_url=https://mirror.example/releases` and preserve
+the selected source’s URL layout.
+
 The playbook provisions the pinned Cosign when absent; an existing verifier is a trusted host prerequisite.
 An incompatible verifier fails verification. Missing artifacts are downloaded into a root-private cache
 at `/var/lib/nullsink-edge/releases/<tag>`. Every apply authenticates the cached manifest and verifies

@@ -250,6 +250,9 @@ describe("GitLab release pipeline", () => {
     expect(workflow).toContain('bootstrap-gitlab-release.sh > SHA256SUMS');
     expect(publisher).toContain('"bootstrap-gitlab-release.sh"');
     expect(publisher).not.toContain('"verify-release.sh"');
+    const boundary = bootstrap.indexOf('bash "$script_dir/verify-release.sh" --source "$tag")" = gitlab');
+    expect(boundary).toBeGreaterThan(-1);
+    expect(boundary).toBeLessThan(bootstrap.indexOf('fetch "$archive"'));
     expect(bootstrap).toContain('fetch SHA256SUMS.sigstore.json');
     expect(bootstrap).toContain('archive="deploy-${tag}.tar.gz"');
     expect(bootstrap).toContain('fetch "$archive"');

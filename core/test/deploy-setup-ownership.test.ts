@@ -14,6 +14,7 @@ function runGuard(operation: Operation, options: {
   lock?: "acquire" | "contended" | "adopt";
   installedContract?: boolean;
   cosign?: boolean;
+  tag?: string;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "nullsink-setup-ownership-"));
   try {
@@ -72,6 +73,7 @@ deploy_main
         APP_DIR: app,
         HOST_CONFIG_OWNER_FILE: owner,
         DEPLOY_LOCK_FILE: lockFile,
+        RELEASE_TAG: options.tag,
         GUARD_LOG: log,
         GUARD_LOCK: options.lock ?? "acquire",
       },
@@ -101,6 +103,13 @@ test("setup requires trusted Cosign before its first package operation", () => {
   const result = runGuard("setup", { cosign: false });
   expect(result.status, result.output).toBe(1);
   expect(result.output).toContain("trusted cosign is required");
+  expect(result.operations).toEqual(["flock -n 9"]);
+});
+
+test("setup rejects an unsupported release before changing packages", () => {
+  const result = runGuard("setup", { tag: "v1.14.8" });
+  expect(result.status, result.output).toBe(1);
+  expect(result.output).toContain("unsupported release tag");
   expect(result.operations).toEqual(["flock -n 9"]);
 });
 

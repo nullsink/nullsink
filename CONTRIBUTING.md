@@ -85,13 +85,36 @@ component upgrades, backups, recovery and configuration ownership. The
 
 ## Releases and maintenance
 
-Release preparation and publishing are paused. Download existing artifacts from
-their original [GitHub](https://github.com/nullsink/nullsink/releases) or
+**Publishing is paused.** Download existing artifacts from their original
+[GitHub](https://github.com/nullsink/nullsink/releases) or
 [GitLab](https://gitlab.com/c99e/nullsink/-/releases) release pages.
-[v1.32.0](https://gitlab.com/c99e/nullsink/-/releases/v1.32.0) is on GitLab.
-For signed GitLab releases, follow the
-[release verification procedure](core/deploy/README.md#release-verification).
-Keep the original files and signature bundles together.
+[v1.32.0](https://gitlab.com/c99e/nullsink/-/releases/v1.32.0) is the last GitLab release.
+Follow the [verification procedure](core/deploy/README.md#release-verification)
+before extracting anything. Keep the original files and signature bundles together.
+
+### Prepare a release for review
+
+When a release is approved for preparation, start in a clean, full clone of current
+GitHub `main` with all tags. Run these commands at the repository root.
+
+```sh
+git switch -c codex/release-main
+bun .gitlab/scripts/prepare-release.ts
+git diff
+```
+
+An empty result means there is nothing to release. Otherwise use the printed
+version in place of `X.Y.Z`. Review the new changelog section, package version and
+setup default. For the PR description, run `bun .gitlab/scripts/release-notes.ts X.Y.Z`.
+
+Commit exactly `CHANGELOG.md`, `core/package.json` and `core/deploy/setup.sh` together
+on the same UTC day. Use `chore(main): release vX.Y.Z` for both the commit subject
+and the draft PR title. Open it from this repository’s `codex/release-main` to `main`.
+The app suite regenerates the three files from current main and checks the single
+PR commit. If main advances, regenerate from the new base. All suites still test
+the merge result. This process does not tag, sign, publish or deploy anything.
+
+### Manual maintenance
 
 The four-hour price check and Monday 06:00 UTC pin check are paused.
 To check pins manually, run `(cd core && bash scripts/check-pins.sh)`. For a price

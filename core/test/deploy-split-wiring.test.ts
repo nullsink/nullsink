@@ -303,7 +303,9 @@ test("redeploy requires the finalized three-service release floor before any mut
   expect(binary).toBeGreaterThan(suspend);
   expect(stageTree).toBeGreaterThan(transaction);
   expect(stageTree).toBeLessThan(suspend);
-  expect(tree).toBeGreaterThan(binary);
+  const nsk = deployScript.indexOf('install_nsk "$REF"');
+  expect(nsk).toBeGreaterThan(binary);
+  expect(tree).toBeGreaterThan(nsk);
   expect(apply).toBeGreaterThan(tree);
   expect(restart).toBeGreaterThan(apply);
   expect(timers).toBeGreaterThan(restart);

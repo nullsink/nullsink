@@ -53,40 +53,12 @@ check_host_config_ownership() {  # re-read AFTER acquiring the deployment/adopti
 }
 SERVICE_ISOLATION_FINALIZED_MARKER="${SERVICE_ISOLATION_FINALIZED_MARKER:-/etc/nullsink-service-isolation.finalized}"
 
-# Public GitLab Release base used by every nullsink artifact fetch. Env-overridable so a public fork or
-# mirror can point elsewhere without editing this file. The GitHub base is a read-only compatibility path
-# for tags published before the forge migration; new releases are published only on GitLab.
+# Keep the historical GitLab and original GitHub mirror settings separate from new GitHub releases.
 RELEASE_BASE_URL="${RELEASE_BASE_URL:-https://gitlab.com/c99e/nullsink/-/releases}"
 LEGACY_RELEASE_BASE_URL="${LEGACY_RELEASE_BASE_URL:-https://github.com/nullsink/nullsink/releases/download}"
+GITHUB_RELEASE_BASE_URL="${GITHUB_RELEASE_BASE_URL:-https://github.com/nullsink/nullsink/releases/download}"
 RELEASE_FETCH_CONNECT_TIMEOUT_SECONDS=10
 RELEASE_FETCH_MAX_TIME_SECONDS=600
-
-artifact_source_contract_for_tag() {  # $1=release tag — immutable forge boundary
-  # Only releases actually published on the retired forge may use it as a compatibility source. v1.14.2
-  # through v1.14.7 still use the legacy UI layout, but were published after the GitLab migration and are
-  # GitLab-only.
-  # Never infer source provenance from UI layout or from a GitLab miss.
-  local tag="$1" major minor
-  case "$tag" in
-    v1.14.0|v1.14.0-rc.1|v1.14.0-rc.2|v1.14.1)
-      echo github-fallback
-      return 0
-      ;;
-    v1.14.2|v1.14.3|v1.14.4|v1.14.5|v1.14.6|v1.14.7)
-      echo gitlab-only
-      return 0
-      ;;
-  esac
-  [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]] \
-    || return 1
-  major="${BASH_REMATCH[1]}"
-  minor="${BASH_REMATCH[2]}"
-  if [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 15 ]; }; then
-    echo gitlab-only
-    return 0
-  fi
-  return 1
-}
 
 # Download one release asset with bounded waits and useful interactive progress. Non-interactive deploys keep
 # curl quiet so their logs contain only the stable per-asset line and any actionable error. A failed curl may
@@ -96,6 +68,7 @@ fetch_release_asset_url() {  # $1=source label $2=asset $3=url $4=destination
   local -a curl_args=(
     --fail
     --location
+    --proto '=https' --proto-redir '=https'
     --show-error
     --connect-timeout "$RELEASE_FETCH_CONNECT_TIMEOUT_SECONDS"
     --max-time "$RELEASE_FETCH_MAX_TIME_SECONDS"
@@ -114,22 +87,28 @@ fetch_release_asset_url() {  # $1=source label $2=asset $3=url $4=destination
   return 1
 }
 
-# Fetch one PUBLIC Release asset $2 for tag $1 into dir $3. GitLab's direct asset links are backed by its
-# Generic Package registry and need no auth. Only releases through v1.14.1 may fall back to GitHub; every
-# GitLab-era release is GitLab-only and a GitLab miss fails closed. Every installer must then call
-# verify_release_assets; source compatibility never permits unsigned assets.
+# Fetch one public asset $2 for tag $1 into dir $3. Every installer must then call verify_release_assets.
 fetch_asset() {
   local tag="$1" asset="$2" dest="$3/$2" contract
-  contract="$(artifact_source_contract_for_tag "$tag")" || {
+  require_release_helper || return 1
+  contract="$(bash "$DEPLOY_LIBRARY_DIR/verify-release.sh" --source "$tag")" || {
     rm -f -- "$dest"
     echo "    !! release $tag has no supported artifact-source contract" >&2
     return 1
   }
+  case "$contract" in
+    github)
+      fetch_release_asset_url GitHub "$asset" "$GITHUB_RELEASE_BASE_URL/$tag/$asset" "$dest" || return 1
+      return 0
+      ;;
+    gitlab|github-fallback) ;;
+    *) return 1 ;;
+  esac
   if fetch_release_asset_url \
     GitLab "$asset" "$RELEASE_BASE_URL/$tag/downloads/$asset" "$dest"; then
     return 0
   fi
-  if [ "$contract" = gitlab-only ]; then
+  if [ "$contract" = gitlab ]; then
     echo "    !! GitLab-only release $tag is unavailable; retired GitHub fallback is disabled" >&2
     return 1
   fi
@@ -139,11 +118,15 @@ fetch_asset() {
 
 # Always use the verifier from the already trusted installed/reviewed deploy tree. A downloaded helper
 # cannot establish its own authenticity. This prerequisite is also checked before setup mutates the host.
-require_release_verifier() {
+require_release_helper() {
   if [ ! -f "$DEPLOY_LIBRARY_DIR/verify-release.sh" ] || [ -L "$DEPLOY_LIBRARY_DIR/verify-release.sh" ]; then
     echo "    !! trusted deploy/verify-release.sh is required; review and install the verification tooling first" >&2
     return 1
   fi
+}
+
+require_release_verifier() {
+  require_release_helper || return 1
   command -v cosign >/dev/null 2>&1 || {
     echo "    !! trusted cosign is required; provision it before installing release assets" >&2
     return 1
@@ -151,6 +134,7 @@ require_release_verifier() {
 }
 
 verify_release_assets() {  # $1=tag $2=download directory $3...=every asset this operation will install
+  [ "$#" -ge 3 ] || return 1
   require_release_verifier || return 1
   # Explicit failure propagation remains necessary when an installer is called inside if/||, where Bash
   # suspends errexit throughout the call chain. The standalone verifier itself exits on any failed gate.

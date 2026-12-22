@@ -55,58 +55,66 @@ a positive wallet RPC height alone does not establish current synchronization.
 
 ## Release verification
 
-Release installation requires a trusted Cosign executable and the companion
-[verify-release.sh](./verify-release.sh). It authenticates `SHA256SUMS` with the published Sigstore
-bundle, then checks every requested file before extraction or activation. The accepted signer is
-`https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main`, issued by `https://gitlab.com`.
-The release pipeline signs on `main` before creating its version tag. Signed deployment and website
-archive names bind the manifest to the selected version; each requested entry must exist exactly once.
-Mirrors change download locations, never the accepted signer. A fork must deliberately review and
-change this source policy for its own CI identity; setting a mirror URL cannot do that.
+Use a trusted Cosign executable and [verify-release.sh](./verify-release.sh) from a reviewed
+checkout. The verifier selects the source and exact signing identity from the approved tag,
+authenticates `SHA256SUMS` with its Sigstore bundle and checks every requested file. Both the
+deployment and website archive names must bind the signed manifest to the requested version.
 
-Use a reviewed checkout or an already authenticated deploy tree to bootstrap verification. Running a
-verifier obtained from the same unauthenticated download would not establish trust. The shared
-[Cosign installer](./install-cosign.sh) checks the pinned upstream hash before installation on Linux
-x86_64; it is also used by release CI. Run it explicitly before setup or deployment:
+| Signed releases | Certificate identity | OIDC issuer |
+| --- | --- | --- |
+| GitLab through `v1.32.0` | `https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main` | `https://gitlab.com` |
+| Future GitHub releases | `https://github.com/nullsink/nullsink/.github/workflows/release.yml@refs/heads/main` | `https://token.actions.githubusercontent.com` |
+
+The new policy includes prereleases of higher versions such as `v1.32.1-rc.1`.
+A missing download or bad signature prevents installing that asset. Fresh setup can continue
+provisioning other components, so check its list of unfinished steps. HTTPS mirrors can change the base URL
+(`RELEASE_BASE_URL` for GitLab, `GITHUB_RELEASE_BASE_URL` for new GitHub releases) without
+changing the signer. Older GitHub archives retain their original verification procedures.
+The existing download fallback for `v1.14.0-rc.1`, `v1.14.0-rc.2`, `v1.14.0` and `v1.14.1`
+does not grant those archives the new GitHub signing identity.
+
+**First upgrade from GitLab.** Pin a reviewed checkout to an independently confirmed GitHub
+commit containing this policy. Start there for the first upgrade and any retry after restoring
+older tools. The installed `v1.32.0` launcher only understands GitLab for newer tags. Never use
+a verifier from the download it is meant to authenticate. On Linux x86_64 the reviewed
+[Cosign installer](./install-cosign.sh) checks the upstream hash before installation.
 
 ```sh
 sudo bash core/deploy/install-cosign.sh
 ```
 
-To authenticate a deployment archive from a trusted checkout (replace the example tag with the approved
-release), download into a private directory and verify before extracting:
+From that checkout, run the following in Bash, substituting the approved tag.
+For a node host, set `archive="nullsink-node-box-$tag.tar.gz"` instead and use only the
+authenticated `node-box/` directory. Keep the private download directory for recovery checks.
 
-```sh
-tag=vX.Y.Z
+```bash
+set -euo pipefail
 umask 077
+tag=vX.Y.Z
+archive="deploy-$tag.tar.gz"
+source core/deploy/lib.sh
 download_dir="$(mktemp -d)"
-for asset in SHA256SUMS SHA256SUMS.sigstore.json "deploy-$tag.tar.gz"; do
-  curl --fail --location --silent --show-error --connect-timeout 10 --max-time 600 \
-    --proto '=https' --proto-redir '=https' \
-    "https://gitlab.com/c99e/nullsink/-/releases/$tag/downloads/$asset" \
-    -o "$download_dir/$asset" || exit 1
+for asset in SHA256SUMS SHA256SUMS.sigstore.json "$archive"; do
+  fetch_asset "$tag" "$asset" "$download_dir"
 done
-bash core/deploy/verify-release.sh "$tag" "$download_dir" "deploy-$tag.tar.gz" || exit 1
-tar --no-same-owner -xzf "$download_dir/deploy-$tag.tar.gz" -C "$download_dir"
+verify_release_assets "$tag" "$download_dir" "$archive"
+tar --no-same-owner -xzf "$download_dir/$archive" -C "$download_dir"
 ```
 
-Then use the authenticated tree's `deploy.sh` for an existing compatible host or `setup.sh` for a fresh
-application host, following their preconditions above/below. For the first signature-enforcing upgrade,
-start from this authenticated tree rather than an older installed launcher. Keep the download directory
-and its manifest/bundle until the operation and recovery checks finish. The same verifier can check a
-website-only download by passing `nullsink-ui-$tag.tar.gz`; both signed version-binding records must
-still be present in the manifest, but only requested assets need downloading. A trusted controller may
-verify before transfer; check transferred bytes against that authenticated manifest before activation.
-For a dedicated edge, use the [native website playbook](../../infra/ansible/website-release.md).
-Do not run the application setup/deployer merely to install a website on an edge.
+For a compatible app host, launch `deploy.sh` from the authenticated `$download_dir/deploy/`
+tree with the same tag. For a fresh host use that tree’s `setup.sh` with `RELEASE_TAG` set.
+Follow the host preconditions in this guide. For website-only downloads select
+`nullsink-ui-$tag.tar.gz`. On a dedicated edge use the
+[native website playbook](../../infra/ansible/website-release.md).
+If a trusted controller verifies before transfer, check the transferred bytes against
+the authenticated manifest before activation.
 
 Missing Cosign, a missing or invalid signature, an unexpected signer, malformed manifest, wrong release
-or hash mismatch stops installation. There is no unsigned fallback. Synthetic test fixtures stub the
-Cosign command only inside their isolated test environment; that is not a staging deployment mode.
-Older forge signatures require a separate reviewed migration. Candidate deployment bundles must carry
-the verifier so installing an older bundle cannot silently remove the verification gate. Ordinary
-transaction rollback restores retained predecessor files and does not redownload them. If the first
-upgrade rolls back to older tooling, start the next attempt from the trusted external tree again.
+or hash mismatch blocks the affected asset. There is no unsigned fallback. Synthetic test fixtures stub the
+Cosign command only inside their isolated test environment. Always use real Cosign in staging.
+Every deployment bundle must carry the verifier. Transaction rollback restores retained predecessor
+files and leaves the databases in place. Qualify recovery with outstanding payments and wallet
+resync before rollout.
 
 The operator chooses the approved tag, including deliberate rollback; a valid signature does not prove
 that a release is the newest. Record the tag and authenticated manifest digest with deployment evidence.
@@ -151,7 +159,8 @@ For aggregate reporting from a copied report on the operator machine, use
   restarts Core, then prints the new app credential once. Run only in a private operator terminal;
   securely update the app configuration and verify connectivity. It does not update both hosts for you.
 - **Compatibility migrations:** [bootstrap-gitlab-release.sh](./bootstrap-gitlab-release.sh) is the
-  GitHub-to-GitLab release bridge. [migrate-service-isolation.sh](./migrate-service-isolation.sh) has
+  historical GitHub-to-GitLab bridge for GitLab releases only.
+  [migrate-service-isolation.sh](./migrate-service-isolation.sh) has
   explicit migration modes and provisioning reused by fresh setup. Consult their preconditions; neither
   is an ordinary update command, and the isolation helper is not disposable migration-only code.
 - **Development, catalog updates and publication:** use the package scripts and
