@@ -14,7 +14,7 @@ import (
 )
 
 func verifyReplica(ctx context.Context) (string, error) {
-	client, err := modelgateway.NewClient(ctx, "")
+	client, err := modelgateway.NewClient(ctx, "", false)
 	if err != nil {
 		return "", err
 	}

@@ -13,6 +13,7 @@ import { makeLedgerSocketClient } from "../src/ledger/client";
 import type { GatewayLedgerPort, MeteringLedgerPort } from "../src/ledger/port";
 import { createLedgerHandler } from "../src/ledger/server";
 import * as metrics from "../src/metrics";
+import { makeSealedGateway } from "../src/sealed-gateway";
 import { sealedHoldMicros } from "../src/sealed-pricing";
 import { makeSealedChat } from "../src/sealed-tinfoil";
 import { drainInflight } from "../src/shutdown";
@@ -92,6 +93,7 @@ async function fixture(serve: http.RequestListener, options: {
   timeoutMs?: number;
   shutdownSignal?: AbortSignal;
   isReplica?: (host: string) => Promise<boolean>;
+  prepareReroute?: ReturnType<typeof makeSealedGateway>["prepareReroute"];
   observeResponse?: (res: http.IncomingMessage) => void;
   tls?: ReturnType<typeof loopbackCert>;
 } = {}) {
@@ -131,7 +133,8 @@ async function fixture(serve: http.RequestListener, options: {
   const inflight = new Set<(reason?: "drain") => Promise<void>>();
   return {
     handle: makeSealedChat({ ...config, timeoutMs: options.timeoutMs ?? config.timeoutMs, balances, inflight,
-      ...(options.isReplica ? { route: "gateway" as const, isReplica: options.isReplica } : { route: "router" as const }),
+      ...(options.isReplica ? { route: "gateway" as const, isReplica: options.isReplica,
+        prepareReroute: options.prepareReroute ?? testGateway().prepareReroute } : { route: "router" as const }),
       shutdownSignal: options.shutdownSignal }, dial),
     destinations, hold, inflight, balance: () => store.getBalance(config.operatorKeyHash),
     allowance: () => store.db.query("SELECT * FROM gateway_allowance_status").get(),
@@ -141,6 +144,25 @@ async function fixture(serve: http.RequestListener, options: {
 
 const replicas = ["gpt-oss-120b-0.tinfoil.containers.tinfoil.dev", "gpt-oss-120b-1.tinfoil.containers.tinfoil.dev"];
 const isReplica = async (host: string) => replicas.includes(host);
+const model = "gpt-oss-120b";
+const project = "tinfoil-inference/" + model;
+const labelA = "A" + "a1".repeat(16);
+const labelB = "B" + "b2".repeat(16);
+function testGateway() {
+  return makeSealedGateway({ operatorKeyHash: config.operatorKeyHash, pickApiKey: config.apiKey }, async url => {
+    if (url.pathname === "/catalog") return Response.json({ [model]: { project, hosts: replicas } });
+    if (url.pathname === "/replica-attestation") {
+      return new Response("proof", { headers: { "x-tinfoil-seal": labelA, "x-tinfoil-project": project } });
+    }
+    return new Response("fresh proof");
+  });
+}
+
+function metadata(path: string) {
+  return new Request("https://nullsink.invalid/sealed-gateway/" + path + "?nonce=" + nonce, {
+    headers: { authorization: "Bearer " + operatorKey, "x-tinfoil-model": model },
+  });
+}
 function gatewayInput(replica: string, headers: Record<string, string | null> = {}, signal?: AbortSignal) {
   return input({ signal, headers: {
     [outputHeader]: "1024", "x-tinfoil-seal": replica, "x-tinfoil-enclave-url": `https://${replica}`, "x-tinfoil-model": "gpt-oss-120b", ...headers,
@@ -1280,3 +1302,96 @@ for (const { winner, ...tails } of terminalOrders) {
     });
   }
 }
+
+test("a settled label reroute permits proof and a separately funded retry only on the fixed gateway", async () => {
+  const gateway = testGateway();
+  const held: string[] = [];
+  const seen: string[] = [];
+  const f = await fixture((req, res) => {
+    const name = String(req.headers["x-tinfoil-seal"]);
+    seen.push(name);
+    expect(req.headers["x-tinfoil-enclave-url"]).toBe("https://" + name);
+    if (name === labelA) res.writeHead(412, { "x-tinfoil-seal": labelB }).end();
+    else res.writeHead(200, { [nonceHeader]: nonce, "content-type": "application/json", [usageHeader]: gatewayReport }).end(frame);
+  }, { ...gateway, ledger: local => ({ ...local,
+    openGatewayHold: (...args) => { held.push(args[2]); return local.openGatewayHold(...args); },
+    settleGatewayHold: async (...args) => {
+      if (held.length === 1) expect(await gateway.isReplica(labelB)).toBeFalse();
+      return local.settleGatewayHold(...args);
+    },
+  }) });
+  expect((await f.handle(gatewayInput(labelA))).status).toBe(400);
+  expect((await gateway.handleMetadata(metadata("replica-attestation"))).status).toBe(200);
+  expect((await f.handle(gatewayInput(labelA.toLowerCase()))).status).toBe(400);
+  expect((await f.handle(gatewayInput(labelB))).status).toBe(400);
+  expect(held).toEqual([]);
+  const reroute = await f.handle(gatewayInput(labelA));
+  expect(reroute.status).toBe(412);
+  expect(reroute.headers.get("x-tinfoil-seal")).toBe(labelB);
+  expect(f.openHolds()).toBe(0);
+  const proof = metadata(".well-known/tinfoil-attestation");
+  expect((await gateway.handleMetadata(new Request(proof.url + "&enclave=" + labelB, proof))).status).toBe(200);
+  const retry = await f.handle(gatewayInput(labelB));
+  expect(retry.status).toBe(200);
+  await retry.arrayBuffer();
+  expect(new Set(held).size).toBe(2);
+  expect(seen).toEqual([labelA, labelB]);
+  expect(f.destinations).toEqual(Array(2).fill("https://inference-gateway.tinfoil.sh" + path));
+  expect(f.allowance()).toMatchObject({ active: 0, remaining: 1, unresolved: 1, fault: 0 });
+  expect(f.balance()).toBe(f.hold - actual);
+  expect(f.openHolds()).toBe(0);
+});
+
+test("a 412 cannot publish a label across modes, after cancellation or on a billing fault", async () => {
+  for (const reason of ["catalog", "label", "project", "nonce", "duplicate", "oversized", "cancel", "fault", "settlement"]) {
+    const gateway = testGateway();
+    await gateway.handleMetadata(metadata("replica-attestation"));
+    const caller = new AbortController();
+    const f = await fixture((_req, res) => {
+      const next = reason === "label" ? replicas[1] : reason === "duplicate" ? [labelB, labelB] : labelB;
+      res.writeHead(412, { "x-tinfoil-seal": next,
+        ...(reason === "nonce" ? { [nonceHeader]: nonce } : {}),
+        ...(reason === "project" ? { "x-tinfoil-project": "another" } : {}),
+        ...(reason === "fault" ? { [usageHeader]: "invalid" } : {}),
+      });
+      res.end(reason === "oversized" ? Buffer.alloc(65_537) : "");
+    }, { ...gateway, ledger: local => ({ ...local, settleGatewayHold: async (...args) => {
+      if (reason === "cancel") caller.abort();
+      if (reason === "settlement") return false;
+      return local.settleGatewayHold(...args);
+    } }) });
+    const response = f.handle(gatewayInput(reason === "catalog" ? replicas[0] : labelA, {}, caller.signal));
+    if (reason === "settlement") await expect(response).rejects.toThrow("settlement unconfirmed");
+    else {
+      const reply = await response;
+      expect(reply.status).toBe(reason === "cancel" || reason === "fault" ? 503 : 502);
+      expect(reply.headers.has("x-tinfoil-seal")).toBeFalse();
+      expect(f.openHolds()).toBe(0);
+    }
+    expect(await gateway.isReplica(labelB)).toBeFalse();
+  }
+});
+
+test("a label expiring during upload is rejected before a hold", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(1_000);
+  try {
+    const gateway = testGateway();
+    await gateway.handleMetadata(metadata("replica-attestation"));
+    let holds = 0;
+    const f = await fixture((_req, res) => res.end(), { ...gateway, ledger: local => ({ ...local,
+      openGatewayHold: (...args) => { holds++; return local.openGatewayHold(...args); },
+    }) });
+    const req = gatewayInput(labelA);
+    const stream = new ReadableStream({
+      pull(controller) {
+        clock.mockReturnValue(301_000);
+        controller.enqueue(frame);
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const response = await f.handle(new Request(req.url, { method: "POST", headers: req.headers, body: stream }));
+    expect(response.status).toBe(400);
+    expect(holds).toBe(0);
+    expect(f.destinations).toEqual([]);
+  } finally { clock.mockRestore(); }
+});

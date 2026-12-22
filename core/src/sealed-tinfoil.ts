@@ -6,7 +6,7 @@ import type { GatewayLedgerPort, MeteringLedgerPort } from "./ledger/port";
 import type { GatewayDisposition } from "./ledger/wire";
 import * as log from "./log";
 import * as metrics from "./metrics";
-import { GATEWAY_ORIGIN, makeSealedOperatorAuth } from "./sealed-gateway";
+import { GATEWAY_ORIGIN, makeSealedOperatorAuth, type makeSealedGateway } from "./sealed-gateway";
 import { SEALED_MODEL, SEALED_MAX_OUTPUT, sealedCharge, sealedHoldMicros } from "./sealed-pricing";
 
 const ROUTER = "https://inference.tinfoil.sh";
@@ -28,7 +28,7 @@ type SealedChatConfig = {
   shutdownSignal?: AbortSignal;
 } & (
   | { route?: "router"; balances: MeteringLedgerPort; isReplica?: never }
-  | { route: "gateway"; balances: GatewayLedgerPort; isReplica: (host: string) => Promise<boolean> }
+  | ({ route: "gateway"; balances: GatewayLedgerPort } & Pick<ReturnType<typeof makeSealedGateway>, "isReplica" | "prepareReroute">)
 );
 type OpenRequest = (url: URL, options: RequestOptions, onResponse: (res: IncomingMessage) => void) => ClientRequest;
 type TerminalCause = Exclude<metrics.SealedRefundReason, "invalid_report">;
@@ -142,11 +142,6 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
       const prefix = req.headers.get("x-tinfoil-cache-prefix");
       if (!replica || enclave !== `https://${replica}` || req.headers.get("x-tinfoil-model") !== SEALED_MODEL ||
           (prefix !== null && !HEX_32_BYTES.test(prefix))) return denyApi(provider, 400, "invalid_sealed_request");
-      try {
-        if (!await config.isReplica(replica)) return denyApi(provider, 400, "invalid_sealed_request");
-      } catch {
-        return denyApi(provider, 503, "sealed_pilot_unavailable");
-      }
       routing["x-tinfoil-seal"] = replica;
       routing["x-tinfoil-enclave-url"] = enclave;
       if (prefix !== null) routing["x-tinfoil-cache-prefix"] = prefix;
@@ -163,6 +158,16 @@ export function makeSealedChat(config: SealedChatConfig, openRequest: OpenReques
     if (body === null) return denyApi(provider, 413, "payload_too_large");
     if (req.signal.aborted || !hasChatFrames(body)) return denyApi(provider, 400, "invalid_sealed_request");
 
+    // Check membership after the upload so a slow sender cannot outlive a label.
+    if (config.route === "gateway") {
+      try {
+        if (!await config.isReplica(routing["x-tinfoil-seal"]) || req.signal.aborted) {
+          return denyApi(provider, 400, "invalid_sealed_request");
+        }
+      } catch {
+        return denyApi(provider, 503, "sealed_pilot_unavailable");
+      }
+    }
     let amount: number;
     try {
       // The visible limit never reduces the full-model reservation.
@@ -304,7 +309,7 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
     // EHBP passes a nonce-less 412 to the SDK; only the new replica name is needed.
     // Drain the bounded control response for billing trailers before permitting a fresh funded POST.
     const next = response.headers["x-tinfoil-seal"];
-    let reroute = false;
+    let publish: (() => void) | undefined;
     try {
       let size = 0;
       for await (const chunk of response) {
@@ -312,16 +317,20 @@ async function reserveAndForwardChat(req: Request, body: Buffer, key: string, ro
         if (size > MAX_REROUTE_BODY_BYTES) break;
       }
       if (size <= MAX_REROUTE_BODY_BYTES && response.complete && !stop.signal.aborted &&
-          typeof next === "string" && next !== routing["x-tinfoil-seal"]) reroute = await config.isReplica(next);
+          response.headers["ehbp-response-nonce"] === undefined && typeof next === "string") {
+        const project = response.headers["x-tinfoil-project"];
+        if (!Array.isArray(project)) publish = await config.prepareReroute(routing["x-tinfoil-seal"], next, project);
+      }
     } catch {
       // An interrupted response or unavailable catalog cannot authorize a reroute.
     }
-    if (!reroute || typeof next !== "string") {
+    if (!publish || typeof next !== "string") {
       await cancel("upstream_error");
       return denyApi(provider, 502, "invalid_sealed_response");
     }
     await finish("gateway_reroute");
     if (stop.signal.aborted || req.signal.aborted || hold.unavailable()) return denyApi(provider, 503, "sealed_pilot_unavailable");
+    publish();
     return new Response(null, { status, headers: { "x-tinfoil-seal": next, "cache-control": "no-store", "x-should-retry": "false" } });
   }
   const nonce = responseNonce(response);

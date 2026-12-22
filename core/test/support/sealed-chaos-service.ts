@@ -49,7 +49,7 @@ if (role === "state") {
   const { recoveredHolds, recoveredMicros } = await balances.startSession();
   const chat = makeSealedChat({
     ...(gateway
-      ? { route: "gateway" as const, isReplica: async (host: string) => host === "replica.test" }
+      ? { route: "gateway" as const, isReplica: async (host: string) => host === "replica.test", prepareReroute: async () => undefined }
       : { route: "router" as const }),
     apiKey: providerKey, operatorKeyHash: hashToken(operatorKey), balances, inflight: new Set(),
     maxBodyBytes: 32 * 1024 * 1024, timeoutMs: 30_000,

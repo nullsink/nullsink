@@ -249,7 +249,8 @@ async function exerciseHealthyEdge(): Promise<void> {
   }
   got = await request(sealedChat + "/extra", { method: "POST" });
   expectResponse(got, 404, "not found\n", "sealed chat subpath uses the static fallback");
-  for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"], ["POST", "v1/chat/completions"]] as const) {
+  for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"],
+    ["GET", "replica-attestation"], ["GET", "replica-attestation/timestamped"], ["POST", "v1/chat/completions"]] as const) {
     got = await request("/sealed-gateway/" + path, { method });
     expectResponse(got, 404, "not found\n", `private gateway ${method} ${path} stays off the public edge`);
   }

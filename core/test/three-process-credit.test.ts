@@ -102,7 +102,8 @@ test("sealed startup validates before ledger takeover and ordinary Tinfoil can b
     expect(new TextDecoder().decode(ready.value)).toContain("listening on");
     const base = `http://127.0.0.1:${port}`;
     expect((await fetch(base + "/sealed/v1/chat/completions", { method: "POST" })).status).toBe(404);
-    for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"], ["POST", "v1/chat/completions"]] as const) {
+    for (const [method, path] of [["GET", "catalog"], ["GET", ".well-known/tinfoil-attestation"],
+      ["GET", "replica-attestation"], ["POST", "v1/chat/completions"]] as const) {
       expect((await fetch(base + "/sealed-gateway/" + path, { method })).status).toBe(404);
     }
     const models = await fetch(base + "/v1/models");
@@ -114,8 +115,9 @@ test("sealed startup validates before ledger takeover and ordinary Tinfoil can b
   }
 }, 10_000);
 
-test.each(["disabled", "exhausted"])("payments and metering work with the gateway %s", async mode => {
-  const enabled = mode === "exhausted";
+test.each(["disabled", "exhausted", "exhausted with replica selection"])("payments and metering work with the gateway %s", async mode => {
+  const enabled = mode !== "disabled";
+  const pick = mode === "exhausted with replica selection";
   dir = mkdtempSync("/tmp/nullsink-3proc-");
   const balancesDb = `${dir}/balances.db`;
   const pendingDb = `${dir}/pending.db`;
@@ -193,6 +195,7 @@ test.each(["disabled", "exhausted"])("payments and metering work with the gatewa
     TINFOIL_API_KEY: "synthetic-provider-key",
     TINFOIL_SEALED_OPERATOR_KEY_HASH: enabled ? hashToken("sealed-operator") : undefined,
     TINFOIL_SEALED_GATEWAY_OPERATOR_KEY_HASH: enabled ? hashToken("gateway-operator") : undefined,
+    TINFOIL_SEALED_GATEWAY_PICK: pick ? "1" : undefined,
   });
   // The independent sender must keep delivering even while the on-chain poll is unresolved.
   spawn(PAYMENTS, {
@@ -232,6 +235,11 @@ test.each(["disabled", "exhausted"])("payments and metering work with the gatewa
   const routerChat = "sealed/v1/chat/completions";
   const gatewayChat = "sealed-gateway/v1/chat/completions";
   const evidence = "sealed-gateway/.well-known/tinfoil-attestation";
+  const selection = "sealed-gateway/replica-attestation";
+  expect((await request("GET", selection, token)).status).toBe(pick ? 401 : 404);
+  expect((await request("GET", selection, "gateway-operator")).status).toBe(pick ? 400 : 404);
+  expect((await request("POST", selection, "gateway-operator")).status).toBe(404);
+  expect((await request("GET", selection + "/timestamped", "gateway-operator")).status).toBe(404);
   for (const [method, path] of [["POST", routerChat], ["GET", "sealed-gateway/catalog"], ["GET", evidence], ["POST", gatewayChat]] as const) {
     expect((await request(method, path, token)).status).toBe(enabled ? 401 : 404);
     if (enabled) {

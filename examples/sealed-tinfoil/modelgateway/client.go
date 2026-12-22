@@ -23,7 +23,7 @@ const (
 	Project = "tinfoil-inference/gpt-oss-120b"
 )
 
-// The catalog supplies candidate replicas. Only the hardware-bound config
+// Discovery supplies candidate replicas. Only the hardware-bound config
 // from the SDK verifier can satisfy the project's identity check.
 func checkProject(cfg verify.ConfigVerification, present bool) error {
 	if !present {
@@ -39,18 +39,21 @@ func checkProject(cfg verify.ConfigVerification, present bool) error {
 	return nil
 }
 
-func NewClient(ctx context.Context, mount string) (*tinfoil.GatewayHTTPClient, error) {
-	// A nil Catalog switches the SDK to /replica-attestation. Supply a
-	// single snapshot so it challenges listed replicas with fresh nonces.
-	var catalog tinfoil.Catalog
-	client, err := tinfoil.NewGatewayHTTPClient(&tinfoil.GatewayOptions{
+func NewClient(ctx context.Context, mount string, gatewayPick bool) (*tinfoil.GatewayHTTPClient, error) {
+	opts := &tinfoil.GatewayOptions{
 		URL:       mount,
-		Catalog:   func() tinfoil.Catalog { return catalog },
 		ModelPins: map[string]tinfoil.ModelPin{Model: {Project: Project}},
 		VerificationCheck: func(facts *verify.VerifiedFacts) error {
 			return checkProject(facts.Config())
 		},
-	})
+	}
+	if gatewayPick {
+		// A nil Catalog lets the gateway suggest a replica for this caller.
+		return tinfoil.NewGatewayHTTPClient(opts)
+	}
+	var catalog tinfoil.Catalog
+	opts.Catalog = func() tinfoil.Catalog { return catalog }
+	client, err := tinfoil.NewGatewayHTTPClient(opts)
 	if err != nil {
 		return nil, err
 	}

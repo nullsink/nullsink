@@ -813,6 +813,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
     if (req.method === "GET" && url.pathname === "/v1/models") return endpoints.models(req);
     if (req.method === "POST" && url.pathname === "/sealed/v1/chat/completions") return d.sealedChat?.(req);
     if (req.method === "GET" && (url.pathname === "/sealed-gateway/catalog" ||
+        url.pathname === "/sealed-gateway/replica-attestation" ||
         url.pathname === "/sealed-gateway/.well-known/tinfoil-attestation")) return d.sealedGateway?.metadata(req);
     if (req.method === "POST" && url.pathname === "/sealed-gateway/v1/chat/completions") return d.sealedGateway?.chat(req);
 
