@@ -347,29 +347,39 @@ if systemctl is-enabled --quiet monero-wallet-rpc 2>/dev/null; then
   if [ -z "${MONERO_NODE:-}" ]; then
     warn "MONERO_NODE not set (cannot reach node to compare height) — check $NODE_ENV_FILE"
   else
-    # Tor circuits flake (~1 in 5 ticks in practice), so a single attempt false-pages. Retry up to 3× with
-    # distinct SOCKS credentials — Tor's IsolateSOCKSAuth (on by default) gives each attempt a fresh
-    # circuit. A failed Tor probe never switches to a direct connection.
+    # Give Tor's IsolateSOCKSAuth a distinct label for each run and attempt.
+    # A failed Tor probe never switches to a direct connection.
+    node_probe_id="$$-$RANDOM-$RANDOM"
     node_h=""
     network="${MONERO_NET_ARG:-mainnet}"
     for attempt in 1 2 3; do
-      transport=(--socks5-hostname "$TOR_SOCKS" --noproxy '' --proxy-user "hc:circuit$attempt")
+      transport=(--socks5-hostname "$TOR_SOCKS" --noproxy '' --proxy-user "hc:$node_probe_id-$attempt")
       if [[ "${MONERO_PROXY_ARG-default}" == "" && "$MONERO_NODE" != *.[oO][nN][iI][oO][nN]* ]]; then
         transport=(--noproxy '*')
       fi
       observed_at="$(date +%s)"
-      if node_resp="$(curl -q -fsS --max-time "$RPC_TIMEOUT" "${transport[@]}" \
-        --max-filesize 65536 -w '%{http_code}' \
+      node_curl_rc=0
+      node_resp="$(curl -q -fsS --max-time "$RPC_TIMEOUT" "${transport[@]}" \
+        --max-filesize 65536 -w '\n%{http_code}' \
         "http://$MONERO_NODE/json_rpc" -H 'content-type: application/json' \
-        -d '{"jsonrpc":"2.0","id":"0","method":"get_info"}' 2>/dev/null)" &&
-        [[ "$node_resp" == *200 ]] &&
-        node_h="$(publish_monero_tip "$observed_at" "${network#--}" <<<"${node_resp%200}")"; then
+        -d '{"jsonrpc":"2.0","id":"0","method":"get_info"}' 2>/dev/null)" || node_curl_rc=$?
+      # Only fixed categories and numeric codes may reach alerts. curl -f returns 22 for HTTP errors.
+      node_http="${node_resp##*$'\n'}"
+      [[ "$node_resp" == *$'\n'* && "$node_http" =~ ^[0-9]{3}$ ]] || node_http=000
+      if (( node_curl_rc != 0 && node_curl_rc != 22 )); then
+        node_failure=transport
+      elif (( node_curl_rc != 0 )) || [[ "$node_http" != 200 ]]; then
+        node_failure=HTTP
+      elif node_h="$(publish_monero_tip "$observed_at" "${network#--}" <<<"${node_resp%$'\n'*}")" && [ -n "$node_h" ]; then
         break
+      else
+        node_failure=checkpoint
       fi
-      sleep 5
+      node_h=""
+      [ "$attempt" -eq 3 ] || sleep 5
     done
     if [ -z "$node_h" ]; then
-      warn "Monero node unreachable, unsynchronized or unable to publish a valid checkpoint (check node transport and python3)"
+      warn "Monero node check failed after 3 attempts (last=$node_failure curl=$node_curl_rc HTTP=$node_http)"
     else
       ok "node height $node_h synchronized"
       if [ -n "${wallet_h:-}" ]; then
