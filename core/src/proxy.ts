@@ -9,7 +9,7 @@
 // test/trust-domain-isolation.test.ts in the source graph and by scripts/assert-trust-domains.ts in Bun metadata + binary.
 import { randomUUID } from "node:crypto";
 import { createProxyHandler } from "./handler";
-import { deny } from "./http";
+import { deny, noStore } from "./http";
 import { makeLedgerSocketClient, type FatalLedgerError } from "./ledger/client";
 import { byteBoundHold, makeCountTokensHold, ANTHROPIC_COUNT_OMIT, OPENAI_COUNT_OMIT } from "./hold";
 import { makeTokenBucket } from "./ratelimit";
@@ -206,7 +206,7 @@ const server = Bun.serve({
     // failure itself. Keep the journal event content-free (an unexpected Error may include request data),
     // but never return a 500 with no operator-visible signal.
     log.error("http", "unhandled proxy request error");
-    return deny(500, "proxy_error");
+    return noStore(deny(500, "proxy_error"));
   },
 });
 

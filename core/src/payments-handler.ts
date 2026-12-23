@@ -6,7 +6,7 @@
 // mirror of handler.ts's rule: each binary bundles only its own trust domain. The combined trust-domain router lives
 // in test/support/handler-combined.ts, which neither composition root imports.
 import { makePaymentsEndpoints } from "./endpoints/payments";
-import { deny } from "./http";
+import { deny, noStore } from "./http";
 import { BUILD_VERSION } from "./version";
 import type { LightningAdmission } from "./endpoints/types";
 import type { RailView } from "./rails/types";
@@ -68,8 +68,8 @@ export function buildPaymentsRoutes(d: PaymentsHandlerDeps): (req: Request, url:
   });
 
   return function paymentsRoutes(req: Request, url: URL): Promise<Response> | undefined {
-    if (req.method === "POST" && url.pathname === "/buy") return endpoints.buy(req);
-    if (req.method === "POST" && url.pathname === "/order-status") return endpoints.orderStatus(req);
+    if (req.method === "POST" && url.pathname === "/buy") return endpoints.buy(req).then(noStore);
+    if (req.method === "POST" && url.pathname === "/order-status") return endpoints.orderStatus(req).then(noStore);
     if (req.method === "GET" && url.pathname === "/rails") return endpoints.rails(req);
     return undefined;
   };

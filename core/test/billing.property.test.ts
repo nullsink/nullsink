@@ -1262,6 +1262,7 @@ test("/buy global rate limit sheds excess with 429 before any work (identity-fre
   expect(second.status).toBe(429);
   expect(((await second.json()) as { error: string }).error).toBe("rate_limited");
   expect(second.headers.get("retry-after")).toBe("1"); // callers can back off instead of hot-looping
+  expect(second.headers.get("cache-control")).toBe("no-store");
   expect(orders.openCount()).toBe(1); // the shed request created no order
 });
 
@@ -1287,6 +1288,7 @@ test("/balance + /order-status share one global read throttle: sheds with 429 + 
   expect(second.status).toBe(429); // shared bucket already drained by the /balance read
   expect(((await second.json()) as { error: string }).error).toBe("rate_limited");
   expect(second.headers.get("retry-after")).toBe("1");
+  expect(second.headers.get("cache-control")).toBe("no-store");
 });
 
 test("a tokenless metered request is rejected BEFORE the body is parsed (auth-before-buffer)", async () => {

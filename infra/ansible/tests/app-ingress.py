@@ -30,7 +30,12 @@ def run(argv, env):
 class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        body = json.dumps({"world": self.server.world, "forwarded_for": self.headers.get("X-Forwarded-For")}).encode()
+        body = json.dumps({
+            "world": self.server.world,
+            "forwarded_for": self.headers.get("X-Forwarded-For"),
+            "authorization": "Authorization" in self.headers,
+            "api_key": "X-Api-Key" in self.headers,
+        }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -179,21 +184,31 @@ with tempfile.TemporaryDirectory(prefix="nullsink-ingress-test-") as temp:
             assert request(port, "/rails")[0] == 200
             assert request(port, "/healthz")[0] == 404
         with caddy(private, "127.0.0.1/32", ports, work, env) as port:
-            for path, world in (("/v1/models", "proxy"), ("/balance", "proxy"), ("/rails", "payments"), ("/buy", "payments")):
-                status, headers, body = request(port, path, headers={"X-Forwarded-For": "203.0.113.99"})
-                assert status == 200 and json.loads(body) == {"world": world, "forwarded_for": None}, (path, status, body)
-                if path == "/balance":
+            routes = [("/v1/models", "proxy", None), ("/balance", "proxy", None), ("/rails", "payments", None),
+                      ("/buy", "payments", b"{}"), ("/order-status", "payments", b"{}")]
+            for path, world, payload in routes:
+                sent = {"X-Forwarded-For": "203.0.113.99"}
+                if path != "/v1/models":
+                    sent.update({"Authorization": "Bearer synthetic", "X-Api-Key": "synthetic"})
+                status, headers, body = request(port, path, payload, headers=sent)
+                expected = {"world": world, "forwarded_for": None, "authorization": path == "/balance", "api_key": path == "/balance"}
+                assert status == 200 and json.loads(body) == expected, (path, status, body)
+                if path == "/balance" or world == "payments":
                     assert headers.get("Cache-Control") == "no-store"
             for path in ("/", "/fund/", "/healthz", "/config/", "/v1/unknown"):
                 assert request(port, path)[0] == 404, path
-            status, _headers, body = request(port, "/buy", b"x" * 4097)
-            assert status == 413 and json.loads(body) == {"error": "payload_too_large"}
+            for path in ("/buy", "/order-status"):
+                status, headers, body = request(port, path, b"x" * 4097)
+                assert status == 413 and json.loads(body) == {"error": "payload_too_large"}
+                assert headers.get("Cache-Control") == "no-store"
             for backend in servers:
                 backend.shutdown()
                 backend.server_close()
             servers.clear()
-            status, _headers, body = request(port, "/v1/models")
-            assert status == 503 and json.loads(body) == {"error": "proxy_error"}
+            for path, world, payload in routes:
+                status, headers, body = request(port, path, payload)
+                assert status == 503 and json.loads(body) == {"error": world + "_error"}, (path, status, body)
+                assert headers.get("Cache-Control") == "no-store"
         with caddy(private, "127.0.0.2/32", ports, work, env) as port:
             for path in ("/rails", "/healthz"):
                 status, _headers, body = request(port, path, headers={"X-Forwarded-For": "127.0.0.2", "Forwarded": "for=127.0.0.2"})
@@ -202,5 +217,5 @@ with tempfile.TemporaryDirectory(prefix="nullsink-ingress-test-") as temp:
         for backend in servers:
             backend.shutdown()
             backend.server_close()
-    print("PASS: both origin modes and unchanged rerenders; missing/invalid inputs refused before writes; private listeners have no public TLS; loopback website/assets/API; tunnel bind and peer ACL; API routing, denied routes, forwarded-header stripping, balance cache, body cap and outage envelope.")
+    print("PASS: both origin modes and unchanged rerenders; missing/invalid inputs refused before writes; private listeners have no public TLS; loopback website/assets/API; tunnel bind and peer ACL; API routing, denied routes, header and cache policy, body cap and outage envelope.")
     print("Runtime tests use remapped loopback fixtures. Linux firewall behavior and staging handover are not exercised.")
