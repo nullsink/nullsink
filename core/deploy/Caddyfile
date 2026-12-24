@@ -155,23 +155,30 @@
 	}
 
 	# --- Credit purchase (called by the UI). Tiny JSON body. PAYMENTS TRUST DOMAIN (default :8081). ---
+	# Payment routes use a hash or public information. Keep customer credentials on the proxy side.
 	handle /buy {
+		header >Cache-Control "no-store"
 		request_body {
 			max_size 4KiB
 		}
 		reverse_proxy {$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081} {
 			header_up -X-Forwarded-For
+			header_up -Authorization
+			header_up -X-Api-Key
 		}
 	}
 
 	# --- Order status (the UI polls a pending payment's progress, keyed by the token HASH — never the
 	#     raw token). Tiny JSON body, same as /buy; reveals no balance. PAYMENTS TRUST DOMAIN (default :8081). ---
 	handle /order-status {
+		header >Cache-Control "no-store"
 		request_body {
 			max_size 4KiB
 		}
 		reverse_proxy {$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081} {
 			header_up -X-Forwarded-For
+			header_up -Authorization
+			header_up -X-Api-Key
 		}
 	}
 
@@ -179,8 +186,11 @@
 	#     we accept — already public on the marketing pages). Tiny GET, no body, no balance.
 	#     PAYMENTS TRUST DOMAIN (default :8081). ---
 	handle /rails {
+		header >Cache-Control "no-store"
 		reverse_proxy {$NULLSINK_PAYMENTS_UPSTREAM:127.0.0.1:8081} {
 			header_up -X-Forwarded-For
+			header_up -Authorization
+			header_up -X-Api-Key
 		}
 	}
 }
@@ -211,6 +221,7 @@
 		expression {err.status_code} == 413
 	}
 	handle @payments_too_large {
+		header Cache-Control "no-store"
 		header Content-Type "application/json"
 		respond `{"error":"payload_too_large"}` 413
 	}
@@ -271,6 +282,7 @@
 		expression {err.status_code} >= 500 && {err.status_code} <600
 	}
 	handle @payments_outage {
+		header Cache-Control "no-store"
 		header Content-Type "application/json"
 		respond `{"error":"payments_error"}` 503
 	}

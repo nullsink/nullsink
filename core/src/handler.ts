@@ -15,7 +15,7 @@ import * as log from "./log";
 import * as metrics from "./metrics";
 import { selectProviders, resolveProvider, type Provider } from "./providers";
 import { makeProxyEndpoints } from "./endpoints/proxy";
-import { deny, denyApi, apiErrorBody, NO_API_KEY, CONFLICTING_CREDENTIALS, INSUFFICIENT_BALANCE, INFERENCE_BILLING_OUTCOME_HEADER, scrubRespHeaders, buildUpstreamHeaders } from "./http";
+import { deny, denyApi, apiErrorBody, NO_API_KEY, CONFLICTING_CREDENTIALS, INSUFFICIENT_BALANCE, INFERENCE_BILLING_OUTCOME_HEADER, scrubRespHeaders, buildUpstreamHeaders, noStore } from "./http";
 import { readProxyToken } from "./http/proxy-token";
 import { readBoundedText } from "./http/body";
 import { isValidHoldResult, type HoldEstimator, type HoldResult } from "./hold";
@@ -807,7 +807,7 @@ export function buildProxyRoutes(d: ProxyHandlerDeps): (req: Request, url: URL) 
   // payments trust domain routes; createProxyHandler turns it into the fail-closed 404).
   return function proxyRoutes(req: Request, url: URL): Promise<Response> | undefined {
     // This trust domain's free read: a token holder checks their own balance.
-    if (req.method === "GET" && url.pathname === "/balance") return endpoints.balance(req);
+    if (req.method === "GET" && url.pathname === "/balance") return endpoints.balance(req).then(noStore);
     // The one /v1 path that's a free read, not a metered forward: the served-model catalog. Matched here (a
     // GET) before the POST-only metered routing below, so it never reaches handleMetered.
     if (req.method === "GET" && url.pathname === "/v1/models") return endpoints.models(req);

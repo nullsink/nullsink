@@ -84,6 +84,7 @@ async function quote(
   const hash = hashToken(token);
   const response = await f.handler(post("/buy", { hash, credit_usd: CREDIT_USD, rail: "bitcoin" }));
   expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
   const body = await response.json() as {
     pay_to: string;
     pay_uri: string;
@@ -109,8 +110,25 @@ async function quote(
 async function status(f: ReturnType<typeof fixture>, hash: string, address: string) {
   const response = await f.handler(post("/order-status", { hash, address }));
   expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
   return response.json() as Promise<Record<string, unknown>>;
 }
+
+test("balance and funding rejections are not stored", async () => {
+  const { handler } = fixture();
+  for (const [request, status] of [
+    [get("/balance"), 401],
+    [get("/balance", { authorization: "Bearer first", "x-api-key": "other" }), 400],
+    [post("/buy", {}), 400],
+    [post("/order-status", {}), 400],
+    [post("/buy", "x".repeat(4096)), 413],
+    [post("/order-status", "x".repeat(4096)), 413],
+  ] as const) {
+    const response = await handler(request);
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  }
+});
 
 function poll(
   f: ReturnType<typeof fixture>,
@@ -226,6 +244,7 @@ test("real funding endpoints progress from capability to quote to zero-confirmat
   drainCreditOutbox(f.orders, f.balances, order.created_at + 5_000);
   const balance = await f.handler(get("/balance", { "x-api-key": token }));
   expect(balance.status).toBe(200);
+  expect(balance.headers.get("cache-control")).toBe("no-store");
   expect(await balance.json()).toEqual({ balance_usd: CREDIT_USD });
   expect(f.orders.listUnackedCredits()).toEqual([]);
   expect(
