@@ -148,8 +148,10 @@ function startStub(world: "proxy" | "payments") {
           const headers = new Headers({ "content-type": "application/json" });
           const forwardedFor = req.headers.get("x-forwarded-for");
           if (forwardedFor !== null) headers.set("x-stub-forwarded-for", forwardedFor);
-          if (path === "/balance") headers.set("cache-control", "public, max-age=3600");
-          if (path === "/rails") headers.set("cache-control", "no-store");
+          for (const name of ["authorization", "x-api-key"]) {
+            if (req.headers.has(name)) headers.set(`x-stub-${name}`, "present");
+          }
+          if (path === "/balance" || world === "payments") headers.set("cache-control", "public, max-age=3600");
           if (status === 429) headers.set("retry-after", "7");
           const billingOutcome = req.headers.get("x-stub-billing-outcome");
           if (billingOutcome) {
@@ -271,26 +273,25 @@ async function exerciseHealthyEdge(): Promise<void> {
     const label = `${path} configured upstream and client identity`;
     got = await request(path, {
       method,
-      headers: { "x-forwarded-for": "192.0.2.1" },
+      headers: {
+        "x-forwarded-for": "192.0.2.1",
+        ...(path === "/v1/models" ? {} : { authorization: "Bearer synthetic", "x-api-key": "synthetic" }),
+      },
       ...(method === "POST" ? { body: smallBody } : {}),
     });
     expectResponse(got, 200, JSON.stringify({ ok: world }), label);
     expectHeaderAbsent(got, "x-stub-forwarded-for", label);
+    for (const name of ["x-stub-authorization", "x-stub-x-api-key"]) {
+      if (world === "proxy" && path !== "/v1/models") expectHeader(got, name, "present", label);
+      else expectHeaderAbsent(got, name, label);
+    }
+    if (world === "payments" || path === "/balance") expectHeader(got, "cache-control", "no-store", label);
   }
 
   // Static cache rules live in the fallback handle and must never leak onto an ordinary API response.
   got = await request("/v1/models");
   expectResponse(got, 200, '{"ok":"proxy"}', "model catalog API");
   expectHeaderAbsent(got, "cache-control", "model catalog API");
-
-  got = await request("/rails");
-  expectResponse(got, 200, '{"ok":"payments"}', "rails API");
-  expectHeader(got, "cache-control", "no-store", "rails API");
-
-  got = await request("/rails", { headers: { "x-stub-status": "429" } });
-  expectResponse(got, 429, '{"error":"upstream_429"}', "rails API throttling");
-  expectHeader(got, "retry-after", "7", "rails API throttling");
-  expectHeader(got, "cache-control", "no-store", "rails API throttling");
 
   // reverse_proxy treats an upstream HTTP response as a successful exchange regardless of status. Pin that
   // boundary so status-aware handle_errors matchers cannot accidentally mask application responses.
@@ -340,22 +341,18 @@ async function exerciseHealthyEdge(): Promise<void> {
     }
   }
 
-  got = await request("/buy", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-stub-status": "422" },
-    body: smallBody,
-  });
-  expectResponse(got, 422, '{"error":"upstream_422"}', "payments upstream 4xx passthrough");
-
-  // The deferred success-path header must override every upstream cache policy/status, including an ordinary
-  // upstream 500 which must remain a 500 rather than being mistaken for an edge outage.
-  for (const status of [200, 401, 429, 500]) {
-    const headers = status === 200 ? undefined : { "x-stub-status": String(status) };
-    got = await request("/balance", { headers });
-    const body = status === 200 ? '{"ok":"proxy"}' : `{"error":"upstream_${status}"}`;
-    expectResponse(got, status, body, `/balance upstream ${status}`);
-    expectHeader(got, "cache-control", "no-store", `/balance upstream ${status}`);
-    if (status === 429) expectHeader(got, "retry-after", "7", "/balance upstream 429");
+  // Override the stub's cache policy while preserving upstream errors and retry advice.
+  for (const path of ["/balance", "/rails", "/buy", "/order-status"]) {
+    for (const status of [401, 422, 429, 500]) {
+      const label = `${path} upstream ${status}`;
+      got = await request(path, {
+        headers: { "x-stub-status": String(status) },
+        ...(path === "/buy" || path === "/order-status" ? { method: "POST", body: smallBody } : {}),
+      });
+      expectResponse(got, status, `{"error":"upstream_${status}"}`, label);
+      expectHeader(got, "cache-control", "no-store", label);
+      if (status === 429) expectHeader(got, "retry-after", "7", label);
+    }
   }
 
   const large = new Uint8Array(32 * 1024 * 1024 + 1).fill(0x61);
@@ -397,6 +394,7 @@ async function exerciseHealthyEdge(): Promise<void> {
     const body = path === "/buy" ? paymentBody : streamedBytes(4 * 1024 + 1);
     got = await request(path, { method: "POST", body });
     expectResponse(got, 413, '{"error":"payload_too_large"}', `${path} edge body cap`);
+    expectHeader(got, "cache-control", "no-store", `${path} edge body cap`);
     expectJson(got, `${path} edge body cap`);
   }
 }
@@ -440,10 +438,12 @@ async function exerciseRefusedUpstreams(): Promise<void> {
   for (const path of ["/buy", "/order-status"]) {
     got = await request(path, { method: "POST", body: smallBody });
     expectResponse(got, 503, '{"error":"payments_error"}', `${path} edge outage`);
+    expectHeader(got, "cache-control", "no-store", `${path} edge outage`);
     expectJson(got, `${path} edge outage`);
   }
   got = await request("/rails");
   expectResponse(got, 503, '{"error":"payments_error"}', "/rails edge outage");
+  expectHeader(got, "cache-control", "no-store", "/rails edge outage");
   expectJson(got, "/rails edge outage");
 }
 

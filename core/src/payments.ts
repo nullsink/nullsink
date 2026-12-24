@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { openOrderStore, PENDING_DB_PATH } from "./ledger/orders";
 import { createPaymentsHandler, type RailView } from "./payments-handler";
-import { deny } from "./http";
+import { deny, noStore } from "./http";
 import { makeOrderStatus } from "./ledger/orderstatus";
 import { settle } from "./ledger/settle";
 import { makeSocketSender, drainCreditOutboxOverSocket, oldestUnackedAgeMs, makeCreditDrain } from "./credit-sender";
@@ -165,7 +165,7 @@ const server = Bun.serve({
     // Last-resort only; see proxy.ts. The error object itself may contain request data, so the alertable
     // journal line intentionally carries no interpolated detail.
     log.error("http", "unhandled payments request error");
-    return deny(500, "payments_error");
+    return noStore(deny(500, "payments_error"));
   },
 });
 // Only a validated, successfully bound service may pin deadlines for legacy quotes.
