@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.32.2](https://github.com/nullsink/nullsink/compare/v1.32.1...v1.32.2) (2026-12-24)
+
+### Bug Fixes
+
+* **funding:** apply consistent header and cache policies ([a352f33](https://github.com/nullsink/nullsink/commit/a352f330da4fd79e1642d6d8c186f0f59e39612c))
+* **monitor:** isolate Monero Tor retries across checks ([fe9b5bb](https://github.com/nullsink/nullsink/commit/fe9b5bb74dc007a3a5d9075322937a379bc4ae42))
+
 ## [1.32.1](https://github.com/nullsink/nullsink/compare/v1.32.0...v1.32.1) (2026-12-22)
 
 ### Bug Fixes
