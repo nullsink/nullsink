@@ -64,18 +64,24 @@ price syncs and `chore(deps)` for version-only updates. Both appear under
 **Maintenance** and can trigger a patch release on their own. Existing `deps`
 titles work the same way. Other chores do not trigger a release.
 
-## Open work on GitLab
+## GitLab archive
 
-GitLab repository writes and CI are frozen. The original discussions remain
-available. Preserve attribution and link any follow-up pull request to its source.
+The [public GitLab archive](https://gitlab.com/c99e/nullsink) preserves earlier
+discussions, releases and signature bundles. Use GitHub for new work. Link back
+to the original discussion when continuing an earlier proposal.
 
-- [!126 · Monitor retries and slow Tor connections](https://gitlab.com/c99e/nullsink/-/merge_requests/126)
-  conflicts in the monitor script. Preserve the safeguards from
-  [!194](https://gitlab.com/c99e/nullsink/-/merge_requests/194) when reconciling it.
-- [!149 · Version balance and funding routes](https://gitlab.com/c99e/nullsink/-/merge_requests/149)
-  needs the route changes, client documentation and API contract tests reconciled together.
-- [Issue 1 · Sealed Tinfoil chat pilot](https://gitlab.com/c99e/nullsink/-/work_items/1)
-  remains the tracking issue for the pilot.
+The two merge requests below informed fixes in
+[v1.32.2](https://github.com/nullsink/nullsink/releases/tag/v1.32.2).
+
+- [GitLab !126](https://gitlab.com/c99e/nullsink/-/merge_requests/126) led to
+  [PR #194](https://github.com/nullsink/nullsink/pull/194), which isolated Monero
+  Tor retries across checks and kept the existing timeout.
+- [GitLab !149](https://gitlab.com/c99e/nullsink/-/merge_requests/149) led to
+  [PR #193](https://github.com/nullsink/nullsink/pull/193), which improved privacy
+  on existing funding routes. API versioning remains deferred.
+- [GitLab issue 1](https://gitlab.com/c99e/nullsink/-/work_items/1) records the
+  sealed Tinfoil pilot. [Issue #197](https://github.com/nullsink/nullsink/issues/197)
+  tracks the remaining work before customer access.
 
 ## Operations
 
@@ -85,10 +91,11 @@ component upgrades, backups, recovery and configuration ownership. The
 
 ## Releases and maintenance
 
-**Publishing is paused.** Download existing artifacts from their original
-[GitHub](https://github.com/nullsink/nullsink/releases) or
-[GitLab](https://gitlab.com/c99e/nullsink/-/releases) release pages.
-[v1.32.0](https://gitlab.com/c99e/nullsink/-/releases/v1.32.0) is the last GitLab release.
+We resumed publishing on [GitHub Releases](https://github.com/nullsink/nullsink/releases)
+with [v1.32.1](https://github.com/nullsink/nullsink/releases/tag/v1.32.1).
+Download older releases from their original host.
+[v1.32.0](https://gitlab.com/c99e/nullsink/-/releases/v1.32.0) is the last
+[GitLab release](https://gitlab.com/c99e/nullsink/-/releases).
 Follow the [verification procedure](core/deploy/README.md#release-verification)
 before extracting anything. Keep the original files and signature bundles together.
 
@@ -116,13 +123,12 @@ the merge result. This process does not tag, sign, publish or deploy anything.
 
 ### Manual release workflow
 
-[Release](.github/workflows/release.yml) runs only on manual dispatch. Keep publishing
-paused until the signed rehearsal, upgrade, rollback and retry have been reviewed.
-The workflow never deploys. Use public-safe release files and notes. Actions artifacts
-can be downloaded by readers and Sigstore signing creates a public record.
+The [Release workflow](.github/workflows/release.yml) runs only on manual dispatch.
+Deployment is a separate step. Use public-safe release files and notes. Readers
+can download Actions artifacts and Sigstore signing creates a public record.
 
-Before dispatch, configure GitHub environments with individual required reviewers,
-restricted to `main`, with administrator bypass disabled and no secrets. Use
+Before dispatch, verify that both GitHub environments require individual reviewers,
+allow only `main`, disable administrator bypass and contain no secrets. Use
 `release-sign` for signing and a separate `release-publish` for publication.
 Only the signing job can request an OIDC token. Only the publication job can write
 repository contents. Missing approvals stop the workflow.
