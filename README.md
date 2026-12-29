@@ -32,7 +32,7 @@ Bitcoin Lightning (beta). See [Fund](https://nullsink.is/fund/) for current avai
 requests, and [report vulnerabilities privately](SECURITY.md). See
 [Contributing](CONTRIBUTING.md) for clone instructions, checks and pull requests.
 
-[Earlier GitLab discussions](CONTRIBUTING.md#open-work-on-gitlab) and
+[Earlier GitLab discussions](CONTRIBUTING.md#gitlab-archive) and
 [GitLab releases](https://gitlab.com/c99e/nullsink/-/releases) remain available at
 their original links.
 

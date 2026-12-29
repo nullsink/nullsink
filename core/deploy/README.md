@@ -92,9 +92,9 @@ deployment and website archive names must bind the signed manifest to the reques
 | Signed releases | Certificate identity | OIDC issuer |
 | --- | --- | --- |
 | GitLab through `v1.32.0` | `https://gitlab.com/c99e/nullsink//.gitlab-ci.yml@refs/heads/main` | `https://gitlab.com` |
-| Future GitHub releases | `https://github.com/nullsink/nullsink/.github/workflows/release.yml@refs/heads/main` | `https://token.actions.githubusercontent.com` |
+| GitHub from `v1.32.1` | `https://github.com/nullsink/nullsink/.github/workflows/release.yml@refs/heads/main` | `https://token.actions.githubusercontent.com` |
 
-The new policy includes prereleases of higher versions such as `v1.32.1-rc.1`.
+The GitHub policy includes prereleases of higher versions such as `v1.32.1-rc.1`.
 A missing download or bad signature prevents installing that asset. Fresh setup can continue
 provisioning other components, so check its list of unfinished steps. HTTPS mirrors can change the base URL
 (`RELEASE_BASE_URL` for GitLab, `GITHUB_RELEASE_BASE_URL` for new GitHub releases) without
